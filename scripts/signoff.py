@@ -8,7 +8,10 @@ Git parses trailers for both message files and introduced commits (merges includ
 through interpret-trailers --parse --no-divider with configuration isolated from
 system, global, repository and environment sources so trailer.<token>.key aliases
 never rewrite keys. Introduced commit messages are read in one UTF-8 git log call
-and judged by the same isolated parser.
+and judged by the same isolated parser. The commit-msg path passes only Git's
+effective comment prefix (core.commentChar or core.commentString, last set wins)
+to the isolated parser, while introduced commit messages parse with the default
+prefix.
 
 Tracking references of a configured remote R limit introduced commits only when
 every configured remote uses its default fetch refspec (+refs/heads/*:refs/remotes/<name>/*),
@@ -203,9 +206,29 @@ def trailer_values(text: str) -> list[str]:
     return values
 
 
-def message_values(message: str, cwd: str | None = None) -> list[str]:
+def effective_comment_prefix(cwd: str | None = None) -> str | None:
+    """Read the effective comment prefix from all Git configuration sources."""
+    command = ["config", "-z", "--get-regexp", r"^core\.comment(char|string)$"]
+    result = git(command, cwd=cwd, missing_ok=True)
+    if not result:
+        return None
+    entries = [e for e in result.split("\0") if e]
+    if not entries:
+        return None
+    last = entries[-1]
+    value = last.split("\n", 1)[1] if "\n" in last else ""
+    return value if value else None
+
+
+def message_values(
+    message: str,
+    cwd: str | None = None,
+    comment_prefix: str | None = None,
+) -> list[str]:
     """Extract literal Signed-off-by values through Git's config-isolated trailer parser."""
     command = ["-c", *SEPARATOR_PIN, "interpret-trailers", "--parse", "--no-divider"]
+    if comment_prefix is not None:
+        command = ["-c", f"core.commentChar={comment_prefix}", *command]
     return trailer_values(_run_git(command, message, cwd, env=_isolated_git_env()))
 
 
@@ -525,7 +548,13 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--message-path-stdin", action="store_true")
     args = parser.parse_args(argv)
     try:
-        reason = judge(message_values(read_message(args)), identity())
+        reason = judge(
+            message_values(
+                read_message(args),
+                comment_prefix=effective_comment_prefix(),
+            ),
+            identity(),
+        )
     except (OSError, UnicodeError, ValueError) as exc:
         print(f"signoff: cannot decide: {exc}; refusing (fail closed)", file=sys.stderr)
         return 2

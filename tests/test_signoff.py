@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess  # nosec B404 - fixed local Git/Python argv in isolated fixture repositories.
 import sys
 import tempfile
@@ -313,6 +314,99 @@ class MessageTest(GitFixture):
             err,
         )
         self.assertNotIn("--amend", err)
+
+    def _run_editor_commit(
+        self,
+        config_key: str,
+        prefix: str,
+        head_text: str,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run git commit with a scripted editor and commit-msg hook in the fixture."""
+        hook_dir = self.root / "hooks"
+        hook_dir.mkdir(exist_ok=True)
+        hook = hook_dir / "commit-msg"
+        hook.write_text(
+            "#!/bin/sh\n"
+            f"exec {shlex.quote(sys.executable)} -B "
+            f"{shlex.quote(str(ROOT / 'scripts' / 'signoff.py'))} "
+            f'--message-file "$1"\n',
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+        self.git("config", "core.hooksPath", str(hook_dir))
+        self.git("config", config_key, prefix)
+        editor_script = self.root / "editor.py"
+        editor_script.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "head = Path(sys.argv[0]).with_name('editor-head.txt')\n"
+            "head_text = head.read_text(encoding='utf-8')\n"
+            "p = sys.argv[1]\n"
+            "orig = Path(p).read_text(encoding='utf-8')\n"
+            "Path(p).write_text(head_text + orig, encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        (self.root / "editor-head.txt").write_text(head_text, encoding="utf-8")
+        editor_cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(editor_script))}"
+        env = {**self.env, "GIT_EDITOR": editor_cmd}
+        return subprocess.run(  # nosec B603 B607 - fixed local git in isolated fixture.
+            ["git", "commit", "--allow-empty"],
+            env=env,
+            cwd=self.root,
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+            timeout=30,
+        )
+
+    def test_editor_commit_honours_non_default_comment_prefix(self) -> None:
+        """A commit-msg hook accepts a valid sign-off when the comment prefix is non-default."""
+        head = "Subject\n\n" + TRAILER + "\n"
+        for key, prefix in [("core.commentChar", ";"), ("core.commentString", "//")]:
+            with self.subTest(key=key):
+                result = self._run_editor_commit(key, prefix, head)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                log = self.git("log", "-1", "--format=%B")
+                self.assertIn(TRAILER, log)
+                for line in log.splitlines():
+                    self.assertFalse(
+                        line.startswith(prefix),
+                        f"unexpected {prefix!r} line: {line!r}",
+                    )
+
+    def test_editor_commit_without_signoff_still_refused_with_prefix(self) -> None:
+        """A commit-msg hook refuses a message lacking sign-off under a non-default prefix."""
+        self.commit("initial")
+        before = self.git("rev-parse", "HEAD")
+        head = "Subject\n\n"
+        result = self._run_editor_commit("core.commentChar", ";", head)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no Signed-off-by trailer", result.stderr)
+        after = self.git("rev-parse", "HEAD")
+        self.assertEqual(before, after)
+
+    def test_message_values_comment_prefix_unit(self) -> None:
+        """message_values honours an explicit comment prefix and keeps aliases isolated."""
+        msg = "Subject\n\n" + TRAILER + "\n\n; Please enter the commit message\n; On branch main\n"
+        self.assertEqual(
+            signoff.message_values(msg, str(self.root), comment_prefix=";"),
+            [IDENTITY],
+        )
+        self.assertEqual(signoff.message_values(msg, str(self.root)), [])
+        self.git("config", "trailer.Approved-by.key", "Signed-off-by")
+        aliased = "Subject\n\nApproved-by: " + IDENTITY + "\n\n; comment\n"
+        self.assertEqual(
+            signoff.message_values(aliased, str(self.root), comment_prefix=";"),
+            [],
+        )
+
+    def test_effective_comment_prefix_last_set_wins(self) -> None:
+        """effective_comment_prefix returns the last-set value or None when unset."""
+        self.assertIsNone(signoff.effective_comment_prefix(str(self.root)))
+        self.git("config", "core.commentChar", ";")
+        self.assertEqual(signoff.effective_comment_prefix(str(self.root)), ";")
+        self.git("config", "core.commentString", "//")
+        self.assertEqual(signoff.effective_comment_prefix(str(self.root)), "//")
 
 
 class CommitRangeTest(GitFixture):

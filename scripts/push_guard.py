@@ -21,8 +21,10 @@ deadline starts. Remote configuration queries for repository discovery share a
         and REMOTE_URL equals Git's expanded fetch URL for REMOTE_NAME (excluding
         refs of any remote nested under REMOTE_NAME); otherwise, as for bare URLs,
         only the advertised head limits history. Refusal advice recommends --amend
-        only when the rejected commit is the checked-out HEAD. Then query its pull
-        requests through gh, newest first (fewer than 100). Non-GitHub remotes still
+        only when the pushed local ref is HEAD or the checked-out branch and the
+        rejected commit is its tip; other advice names the local history to rewrite,
+        not the destination. Then query its pull requests through gh, newest first
+        (fewer than 100). Non-GitHub remotes still
         require valid sign-offs; tags and branch deletions skip sign-off checks.
         These updates pass without querying GitHub. For each open pull request,
         read its reviews and issue comments in the pull request's base repository
@@ -494,17 +496,28 @@ def check_branch(
     return 0
 
 
-def branch_update(line: str) -> tuple[str, str, str] | None:
+def branch_update(line: str) -> tuple[str, str, str, str] | None:
     """Validate one update and select branch creations or updates, excluding deletions."""
     fields = line.removesuffix("\n").split(" ")
     if len(fields) != 4:
         raise ValueError("pre-push record must hold exactly four fields")
-    _, local_sha, remote_ref, remote_sha = fields
+    local_ref, local_sha, remote_ref, remote_sha = fields
     if not SHA.fullmatch(local_sha) or not SHA.fullmatch(remote_sha):
         raise ValueError("invalid pre-push SHA")
     if set(local_sha) == {"0"} or not remote_ref.startswith("refs/heads/"):
         return None
-    return remote_ref.removeprefix("refs/heads/"), local_sha, remote_sha
+    return remote_ref.removeprefix("refs/heads/"), local_sha, remote_sha, local_ref
+
+
+def rewrite_target(local_ref: str, head_ref: str | None) -> str:
+    """Name the local history a rewrite must change for the given local ref."""
+    if local_ref.startswith("refs/heads/"):
+        return f"branch {local_ref.removeprefix('refs/heads/')}"
+    if local_ref == "HEAD":
+        if head_ref and head_ref.startswith("refs/heads/"):
+            return f"branch {head_ref.removeprefix('refs/heads/')}"
+        return "detached HEAD"
+    return f"local source {local_ref}"
 
 
 def signoff_considered_remotes(
@@ -519,10 +532,14 @@ def check_signoff_update(line: str, considered_remotes: list[str] | None = None)
     update = branch_update(line)
     if update is None:
         return 0
-    branch, local_sha, remote_sha = update
+    branch, local_sha, remote_sha, local_ref = update
     reason = signoff.check_commits(local_sha, remote_sha, considered_remotes=considered_remotes)
     if reason:
-        repair = signoff.repair_text(reason, branch=branch, head_sha=signoff.checked_out_head())
+        head_ref = signoff.checked_out_ref()
+        amend_reaches = local_ref in ("HEAD", head_ref)
+        head_sha = signoff.checked_out_head() if amend_reaches else None
+        target = rewrite_target(local_ref, head_ref)
+        repair = signoff.repair_text(reason, rewrite_target=target, head_sha=head_sha)
         print(f"push_guard: refusing branch {branch}: {reason}; {repair}", file=sys.stderr)
         return 1
     return 0
@@ -538,7 +555,7 @@ def check_update(
     update = branch_update(line)
     if update is None:
         return 0
-    branch, _, remote_sha = update
+    branch, _, remote_sha, _ = update
     return check_branch(repository, branch, remote_sha, reader, activity)
 
 

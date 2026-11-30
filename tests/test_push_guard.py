@@ -99,8 +99,14 @@ def comment(login: str = HUMAN, created: object = ANSWERED) -> dict:
     return {"id": 9, "user": user, "body": "Answered.", "created_at": created}
 
 
-def update(remote_sha: str = ZERO, local_sha: str = LOCAL, ref: str = BRANCH) -> str:
-    return f"refs/heads/local {local_sha} refs/heads/{ref} {remote_sha}\n"
+def update(
+    remote_sha: str = ZERO,
+    local_sha: str = LOCAL,
+    ref: str = BRANCH,
+    local_ref: str = "refs/heads/local",
+) -> str:
+    """Return one pre-push stdin line: local ref, local sha, destination branch ref, remote sha."""
+    return f"{local_ref} {local_sha} refs/heads/{ref} {remote_sha}\n"
 
 
 def guard(
@@ -1682,6 +1688,7 @@ class PrePushRecordTest(unittest.TestCase):
             ("has_default_fetch_refspecs", True),
             ("remote_fetch_url", REMOTE),
             ("checked_out_head", "x"),
+            ("checked_out_ref", "refs/heads/local"),
         ):
             patcher = unittest.mock.patch.object(push_guard.signoff, attr, return_value=value)
             patcher.start()
@@ -1749,6 +1756,67 @@ class SignoffPushTest(GitFixture):
                 "origin",
                 remote,
             )
+
+    def test_pre_push_other_local_ref_at_head_gets_no_amend_advice(self) -> None:
+        """Pushing a non-checked-out branch at HEAD gets history rewrite, not amend."""
+        self.commit("signed base", signed=True)
+        unsigned = self.commit("unsigned U", signed=False)
+        self.git("branch", "topic")
+        self.reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
+        status, _, err = self.run_guard(
+            update(local_sha=unsigned, ref="review", local_ref="refs/heads/topic")
+        )
+        self.assertEqual(status, 1, err)
+        self.assertIn("refusing branch review:", err)
+        self.assertIn("rewrite it in the history of branch topic", err)
+        self.assertNotIn("--amend", err)
+        self.assertNotIn("history of branch review", err)
+
+    def test_pre_push_checked_out_local_ref_gets_amend_advice(self) -> None:
+        """Pushing the checked-out branch at HEAD gets amend advice."""
+        self.commit("signed base", signed=True)
+        unsigned = self.commit("unsigned U", signed=False)
+        self.git("branch", "topic")
+        self.git("checkout", "-q", "topic")
+        self.reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
+        status, _, err = self.run_guard(
+            update(local_sha=unsigned, ref="review", local_ref="refs/heads/topic")
+        )
+        self.assertEqual(status, 1, err)
+        self.assertIn("git commit --amend --signoff", err)
+        status, _, err = self.run_guard(update(local_sha=unsigned, ref="review", local_ref="HEAD"))
+        self.assertEqual(status, 1, err)
+        self.assertIn("git commit --amend --signoff", err)
+
+    def test_pre_push_unsigned_ancestor_names_local_branch(self) -> None:
+        """Unsigned ancestor in a non-checked-out branch names that branch."""
+        unsigned = self.commit("unsigned U", signed=False)
+        tip = self.commit("signed tip", signed=True)
+        self.git("branch", "topic")
+        self.reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
+        status, _, err = self.run_guard(
+            update(local_sha=tip, ref="review", local_ref="refs/heads/topic")
+        )
+        self.assertEqual(status, 1, err)
+        self.assertIn("rewrite it in the history of branch topic", err)
+        self.assertNotIn("history of branch review", err)
+        self.assertIn(f"commit {unsigned} is not the checked-out tip of the pushed history", err)
+        self.assertNotIn("--amend", err)
+
+    def test_rewrite_target_names(self) -> None:
+        """rewrite_target names the correct local history for each ref form."""
+        self.assertEqual(
+            push_guard.rewrite_target("refs/heads/topic", "refs/heads/main"),
+            "branch topic",
+        )
+        self.assertEqual(
+            push_guard.rewrite_target("HEAD", "refs/heads/main"),
+            "branch main",
+        )
+        self.assertEqual(push_guard.rewrite_target("HEAD", None), "detached HEAD")
+        self.assertEqual(
+            push_guard.rewrite_target("HEAD~1", "refs/heads/main"), "local source HEAD~1"
+        )
 
     def test_planted_merge_refused_before_reader(self) -> None:
         """A merge without sign-off fails with its SHA before any PR reader call."""
@@ -1939,16 +2007,25 @@ class SignoffPushTest(GitFixture):
         ancestor = self.commit("unsigned ancestor", signed=False)
         tip = self.commit("signed tip", signed=True)
         self.reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
-        status, _, err = self.run_guard(update(local_sha=tip, ref=BRANCH))
+        status, _, err = self.run_guard(
+            update(local_sha=tip, ref=BRANCH, local_ref="refs/heads/main")
+        )
         self.assertEqual(status, 1, err)
-        self.assertIn(f"commit {ancestor} is not the checked-out HEAD", err)
-        self.assertIn(f"rewrite it in the history of branch {BRANCH}", err)
+        self.assertIn(f"commit {ancestor} is not the checked-out tip of the pushed history", err)
+        self.assertIn("rewrite it in the history of branch main", err)
         self.assertNotIn("--amend", err)
         head_unsigned = self.commit("unsigned head", signed=False)
-        status, _, err = self.run_guard(update(local_sha=head_unsigned, remote_sha=tip, ref=BRANCH))
+        status, _, err = self.run_guard(
+            update(
+                local_sha=head_unsigned,
+                remote_sha=tip,
+                ref=BRANCH,
+                local_ref="refs/heads/main",
+            )
+        )
         self.assertEqual(status, 1, err)
         self.assertIn("amend with the sign-off option (git commit --amend --signoff)", err)
-        self.assertNotIn("is not the checked-out HEAD", err)
+        self.assertNotIn("is not the checked-out tip", err)
 
 
 class SignoffDeadlinePhaseTest(unittest.TestCase):

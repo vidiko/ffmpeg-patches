@@ -412,6 +412,13 @@ class MessageTest(GitFixture):
 class CommitRangeTest(GitFixture):
     """Check ordinary and merge commits through real bounded Git history reads."""
 
+    def test_checked_out_ref_branch_and_detached(self) -> None:
+        """checked_out_ref returns the branch ref or None when detached."""
+        self.commit()
+        self.assertEqual(signoff.checked_out_ref(str(self.root)), "refs/heads/main")
+        self.git("checkout", "-q", "--detach")
+        self.assertIsNone(signoff.checked_out_ref(str(self.root)))
+
     def test_signed_ordinary_commit(self) -> None:
         """Accept one correctly signed-off ordinary commit on a new branch."""
         sha = self.commit()

@@ -24,7 +24,7 @@ remote list unions introduced commits across every configured remote, so any rem
 that fails the destination proof or lacks origin history widens the union.
 
 Refusal repair text follows the refusal site (commit-msg vs pre-push) and whether a
-rejected pushed commit equals the checked-out HEAD.
+rejected pushed commit is the checked-out tip of the pushed local ref.
 
 In the path-on-stdin mode the reader accepts only the file Git names as its commit
 message file or merge message file; any other path, a truncated prefix included,
@@ -232,19 +232,25 @@ def message_values(
     return trailer_values(_run_git(command, message, cwd, env=_isolated_git_env()))
 
 
-def checked_out_head(cwd: str | None = None) -> str | None:
-    """Return the commit SHA of HEAD, or None when HEAD is unborn or unreadable."""
+def _read_head(args: list[str], cwd: str | None) -> str | None:
+    """Run one read of HEAD; None when it prints nothing or fails, deadline errors raised."""
     call_timeout()
     try:
-        sha = git(
-            ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-            cwd=cwd,
-            missing_ok=True,
-        ).strip()
+        out = git(args, cwd=cwd, missing_ok=True).strip()
     except ValueError:
         call_timeout()
         return None
-    return sha or None
+    return out or None
+
+
+def checked_out_head(cwd: str | None = None) -> str | None:
+    """Return the commit SHA of HEAD, or None when HEAD is unborn or unreadable."""
+    return _read_head(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], cwd)
+
+
+def checked_out_ref(cwd: str | None = None) -> str | None:
+    """Return the full ref name of the checked-out branch, or None when detached or unreadable."""
+    return _read_head(["symbolic-ref", "--quiet", "HEAD"], cwd)
 
 
 def _rejected_commit_sha(reason: str) -> str:
@@ -259,7 +265,7 @@ def repair_text(
     reason: str,
     *,
     site: str = "pre-push",
-    branch: str | None = None,
+    rewrite_target: str | None = None,
     head_sha: str | None = None,
 ) -> str:
     """Choose the corrective instruction by refusal site and rejected commit position."""
@@ -267,12 +273,13 @@ def repair_text(
     if site == "commit-msg":
         return REPAIR_COMMIT_MSG_MISSING if missing else REPAIR_COMMIT_MSG_EDIT
     sha = _rejected_commit_sha(reason)
-    if branch is not None and (not sha or sha != head_sha):
+    if rewrite_target is not None and (not sha or sha != head_sha):
         return (
-            f"commit {sha} is not the checked-out HEAD, so amend does not reach it; "
-            f"rewrite it in the history of branch {branch} (for example an interactive "
-            "rebase from its parent that stops at it), give it exactly one Signed-off-by "
-            "trailer with the expected identity, then push again"
+            f"commit {sha} is not the checked-out tip of the pushed history, so amend "
+            f"does not reach it; rewrite it in the history of {rewrite_target} (for "
+            "example an interactive rebase from its parent that stops at it), give it "
+            "exactly one Signed-off-by trailer with the expected identity, then push "
+            "again"
         )
     return REPAIR_MISSING if missing else REPAIR_EDIT
 

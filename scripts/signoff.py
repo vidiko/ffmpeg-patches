@@ -7,8 +7,10 @@ Exit status: 0 for a valid message, 1 for a refused message, 2 when undecidable.
 Git parses trailers for both message files and introduced commits (merges included)
 through interpret-trailers --parse --no-divider with configuration isolated from
 system, global, repository and environment sources so trailer.<token>.key aliases
-never rewrite keys. Introduced commit messages are read in one UTF-8 git log call
-and judged by the same isolated parser. The commit-msg path passes only Git's
+never rewrite keys. Introduced commit messages stream from one UTF-8 git log
+process one bounded record at a time; each record is judged by the same isolated
+parser as it arrives, and a refusal, an oversized record, malformed output or
+the deadline kills and reaps the process. The commit-msg path passes only Git's
 effective comment prefix (core.commentChar or core.commentString, last set wins)
 to the isolated parser, while introduced commit messages parse with the default
 prefix.
@@ -43,13 +45,29 @@ import contextvars
 import os
 import subprocess  # nosec B404 - fixed local Git argv, no shell, explicit timeouts.
 import sys
+import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
+from typing import IO
 
 MAX_COMMITS = 1000
 MAX_TRAILERS = 1000
 MAX_MESSAGE_CHARS = 1024 * 1024
+LOG_CHUNK = 64 * 1024
+MAX_FIELD_BYTES = 4 * MAX_MESSAGE_CHARS
+LOG_ARGS = (
+    "log",
+    "--no-walk=unsorted",
+    "--no-show-signature",
+    "--no-patch",
+    "--no-notes",
+    "--encoding=UTF-8",
+    "-z",
+    "--format=%H%x00%B",
+    "--stdin",
+)
 MAX_STDIN_PATH_BYTES = 4096
 MAX_REMOTES = 1000
 GIT_TIMEOUT = 10
@@ -478,6 +496,88 @@ def introduced_commits(
     return union
 
 
+def _start_log(commits: Sequence[str], cwd: str | None) -> subprocess.Popen[bytes]:
+    """Start a bounded git log process reading SHAs from a temporary file."""
+    with tempfile.TemporaryFile() as tmp:
+        tmp.write(("\n".join(commits) + "\n").encode("ascii"))
+        tmp.seek(0)
+        try:
+            process = subprocess.Popen(  # nosec B603 B607 - fixed Git executable, argv data, no shell.
+                ["git", "--no-replace-objects", *LOG_ARGS],
+                stdin=tmp,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                cwd=cwd,
+                env=None,
+            )
+        except OSError as exc:
+            raise ValueError(f"git log failed: {type(exc).__name__}") from exc
+    return process
+
+
+def _log_fields(stream: IO[bytes], count: int) -> Iterator[bytes]:
+    """Yield NUL-terminated fields from a byte stream, bounded by MAX_FIELD_BYTES."""
+    total = count * 2
+    buf = bytearray()
+    yielded = 0
+    for _ in range(count * (MAX_FIELD_BYTES + 1) * 2 + 2):
+        chunk = stream.read1(LOG_CHUNK)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        for _ in range(total - yielded):
+            idx = buf.find(b"\0")
+            if idx < 0:
+                break
+            field = bytes(buf[:idx])
+            del buf[: idx + 1]
+            yielded += 1
+            yield field
+        if yielded >= total:
+            if buf or stream.read1(1):
+                raise ValueError("cannot parse Git commit trailer records")
+            return
+        if len(buf) > MAX_FIELD_BYTES:
+            raise ValueError(f"message exceeds {MAX_MESSAGE_CHARS} characters")
+
+
+def _log_records(stream: IO[bytes], commits: Sequence[str]) -> Iterator[tuple[str, str]]:
+    """Pair log fields into (sha, message) records with order and size checks."""
+    fields = _log_fields(stream, len(commits))
+    for index in range(len(commits)):
+        try:
+            sha = next(fields).decode("utf-8")
+            message = next(fields).decode("utf-8")
+        except StopIteration:
+            raise ValueError("cannot parse Git commit trailer records") from None
+        except UnicodeDecodeError as exc:
+            raise ValueError("cannot decode Git commit record") from exc
+        if sha != commits[index]:
+            raise ValueError("Git returned unexpected commit order")
+        if len(message) > MAX_MESSAGE_CHARS:
+            raise ValueError(f"message exceeds {MAX_MESSAGE_CHARS} characters")
+        yield (sha, message)
+    if next(fields, None) is not None:
+        raise ValueError("cannot parse Git commit trailer records")
+
+
+def _finish_log(process: subprocess.Popen[bytes], completed: bool) -> None:
+    """Kill or wait on the log process, reap it, and close its stdout pipe."""
+    try:
+        if not completed:
+            process.kill()
+        try:
+            process.wait(timeout=GIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise ValueError("git log did not exit") from None
+        if completed and process.returncode:
+            raise ValueError(f"git log exited {process.returncode}")
+    finally:
+        if process.stdout:
+            process.stdout.close()
+
+
 def check_commits(
     local_sha: str,
     remote_sha: str,
@@ -486,7 +586,7 @@ def check_commits(
     considered_remotes: list[str] | None = None,
     excluded_remotes: Sequence[str] = (),
 ) -> str | None:
-    """Return the first invalid introduced commit and reason using one bounded log read."""
+    """Return the first invalid introduced commit and reason using one streamed log process."""
     commits = introduced_commits(
         local_sha,
         remote_sha,
@@ -497,35 +597,32 @@ def check_commits(
     if not commits:
         return None
     expected = identity(cwd)
-    raw = git(
-        [
-            "log",
-            "--no-walk=unsorted",
-            "--no-show-signature",
-            "--no-patch",
-            "--no-notes",
-            "--encoding=UTF-8",
-            "-z",
-            "--format=%H%x00%B",
-            "--stdin",
-        ],
-        "\n".join(commits) + "\n",
-        cwd,
-    )
-    fields = raw.split("\0")
-    if len(fields) != 2 * len(commits) + 1 or fields[-1] != "":
-        raise ValueError("cannot parse Git commit trailer records")
-    for index in range(MAX_COMMITS):
-        if index == len(commits):
-            break
-        sha, message = fields[2 * index : 2 * index + 2]
-        if sha != commits[index]:
-            raise ValueError("Git returned unexpected commit order")
-        if len(message) > MAX_MESSAGE_CHARS:
-            raise ValueError(f"message exceeds {MAX_MESSAGE_CHARS} characters")
-        reason = judge(message_values(message, cwd), expected)
-        if reason:
-            return f"commit {sha}: {reason}"
+    deadline = call_timeout(SIGNOFF_DEADLINE)
+    process = _start_log(commits, cwd)
+    deadline_hit = threading.Event()
+
+    def on_deadline() -> None:
+        """Mark the deadline as passed and kill Git."""
+        deadline_hit.set()
+        process.kill()
+
+    timer = threading.Timer(deadline, on_deadline)
+    timer.daemon = True
+    timer.start()
+    completed = False
+    try:
+        for sha, message in _log_records(process.stdout, commits):
+            reason = judge(message_values(message, cwd), expected)
+            if reason:
+                return f"commit {sha}: {reason}"
+        completed = True
+    except ValueError as exc:
+        if deadline_hit.is_set():
+            raise ValueError("sign-off check deadline passed while reading git log") from exc
+        raise
+    finally:
+        timer.cancel()
+        _finish_log(process, completed)
     return None
 
 

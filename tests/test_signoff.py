@@ -4,13 +4,16 @@
 
 from __future__ import annotations
 
+import io
 import os
 import shlex
 import subprocess  # nosec B404 - fixed local Git/Python argv in isolated fixture repositories.
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
+from collections.abc import Sequence
 from pathlib import Path
 
 from scripts import signoff
@@ -500,22 +503,27 @@ class CommitRangeTest(GitFixture):
         """Read all selected commits in one log call and skip log reads for an empty range."""
         sha = self.commit()
         self.commit("second")
-        with unittest.mock.patch.object(signoff, "git", wraps=signoff.git) as git:
+        with unittest.mock.patch.object(signoff, "_start_log", wraps=signoff._start_log) as log:
             self.assertIsNone(
                 signoff.check_commits(self.git("rev-parse", "HEAD"), ZERO, str(self.root))
             )
-        logs = [call for call in git.call_args_list if call.args[0][0] == "log"]
-        self.assertEqual(len(logs), 1)
+        self.assertEqual(log.call_count, 1)
         self.git("remote", "add", "origin", "https://example.invalid/origin.git")
         self.git("update-ref", "refs/remotes/origin/main", sha)
-        with unittest.mock.patch.object(signoff, "git", wraps=signoff.git) as git:
+        with unittest.mock.patch.object(signoff, "_start_log", wraps=signoff._start_log) as log:
             self.assertIsNone(signoff.check_commits(sha, ZERO, str(self.root)))
-        self.assertFalse(any(call.args[0][0] == "log" for call in git.call_args_list))
+        self.assertEqual(log.call_count, 0)
 
     def test_malformed_log_fails_closed(self) -> None:
         """Refuse incomplete or unexpected commit records instead of trusting partial output."""
         sha = self.commit()
-        for raw in ("", f"{sha}\0{IDENTITY}", f"{'f' * 40}\0{IDENTITY}\0"):
+        cases = (
+            "",
+            f"{sha}\0{IDENTITY}",
+            f"{'f' * 40}\0{IDENTITY}\0",
+            f"{sha}\0{TRAILER}\0extra",
+        )
+        for raw in cases:
             with (
                 self.subTest(raw=raw),
                 unittest.mock.patch.object(
@@ -526,8 +534,10 @@ class CommitRangeTest(GitFixture):
                         f"{sha}\n",
                         "Signoff Fixture\n",
                         "signoff@example.invalid\n",
-                        raw,
                     ],
+                ),
+                unittest.mock.patch.object(
+                    signoff, "_start_log", return_value=FakeLogProcess(raw.encode("utf-8"))
                 ),
                 self.assertRaises(ValueError),
             ):
@@ -587,11 +597,19 @@ class CommitRangeTest(GitFixture):
         """Refuse malformed log records once the committer identity read succeeded."""
         sha = self.commit()
         ident = f"{IDENTITY} 1700000000 +0000\n"
-        for raw in ("", f"{sha}\0{TRAILER}", f"{'f' * 40}\0{TRAILER}\0"):
+        signed_msg = f"subject\n\n{TRAILER}\n"
+        cases = (
+            "",
+            f"{sha}\0{TRAILER}",
+            f"{'f' * 40}\0{TRAILER}\0",
+            f"{sha}\0{signed_msg}\0extra",
+        )
+        for raw in cases:
             with (
                 self.subTest(raw=raw),
+                unittest.mock.patch.object(signoff, "git", side_effect=["", f"{sha}\n", ident]),
                 unittest.mock.patch.object(
-                    signoff, "git", side_effect=["", f"{sha}\n", ident, raw]
+                    signoff, "_start_log", return_value=FakeLogProcess(raw.encode("utf-8"))
                 ),
                 self.assertRaises(ValueError),
             ):
@@ -625,6 +643,137 @@ class CommitRangeTest(GitFixture):
         except ValueError as exc:
             self.fail(f"UTF-8 commit failed under logOutputEncoding: {exc}")
         self.assertIsNone(reason)
+
+    def test_oversized_log_record_stops_reading_and_kills_git(self) -> None:
+        """Stop reading and kill Git when a single field exceeds the byte limit."""
+        sha = self.commit()
+        raw = sha.encode() + b"\0" + b"x" * (4 * 1024 * 1024) + b"\0"
+        fake = FakeLogProcess(raw)
+        with (
+            unittest.mock.patch.object(signoff, "MAX_MESSAGE_CHARS", 64),
+            unittest.mock.patch.object(signoff, "MAX_FIELD_BYTES", 256),
+            unittest.mock.patch.object(signoff, "_start_log", return_value=fake),
+            self.assertRaisesRegex(ValueError, "message exceeds 64 characters"),
+        ):
+            signoff.check_commits(sha, ZERO, str(self.root))
+        self.assertTrue(fake.stdout.closed)
+        self.assertIsNotNone(fake.stdout.position_before_close)
+        self.assertLess(fake.stdout.position_before_close, len(raw))
+        self.assertTrue(fake.killed)
+        self.assertEqual(fake.waits, [signoff.GIT_TIMEOUT])
+
+    def test_log_refusal_reaps_real_git(self) -> None:
+        """Kill and reap the real Git process when a commit is refused."""
+        unsigned = self.commit("first", signed=False)
+        self.commit("second")
+        processes: list[subprocess.Popen[bytes]] = []
+        original = signoff._start_log
+
+        def spy(commits: Sequence[str], cwd: str | None) -> subprocess.Popen[bytes]:
+            """Call the real _start_log and record the process."""
+            proc = original(commits, cwd)
+            processes.append(proc)
+            return proc
+
+        with unittest.mock.patch.object(signoff, "_start_log", side_effect=spy):
+            result = signoff.check_commits(self.git("rev-parse", "HEAD"), ZERO, str(self.root))
+        self.assertEqual(result, f"commit {unsigned}: no Signed-off-by trailer")
+        self.assertEqual(len(processes), 1)
+        self.assertIsNotNone(processes[0].returncode)
+        self.assertTrue(processes[0].stdout.closed)
+
+    def test_log_nonzero_exit_fails_closed(self) -> None:
+        """Raise when the log process exits with a nonzero status."""
+        sha = self.commit()
+        msg = f"subject\n\n{TRAILER}\n"
+        fake = FakeLogProcess(f"{sha}\0{msg}\0".encode(), returncode=128)
+        with (
+            unittest.mock.patch.object(signoff, "_start_log", return_value=fake),
+            self.assertRaisesRegex(ValueError, "git log exited 128"),
+        ):
+            signoff.check_commits(sha, ZERO, str(self.root))
+
+    def test_deadline_kill_ends_log_read_and_reaps_git(self) -> None:
+        """Kill and reap Git when the deadline passes mid-read; refuse with the deadline text."""
+        sha = "a" * 40
+        fake = BlockingLogProcess()
+        with (
+            unittest.mock.patch.object(signoff, "introduced_commits", return_value=[sha]),
+            unittest.mock.patch.object(signoff, "identity", return_value=IDENTITY),
+            unittest.mock.patch.object(signoff, "call_timeout", return_value=0.05),
+            unittest.mock.patch.object(signoff, "_start_log", return_value=fake),
+            self.assertRaisesRegex(
+                ValueError, "sign-off check deadline passed while reading git log"
+            ),
+        ):
+            signoff.check_commits(sha, ZERO, str(self.root))
+        self.assertTrue(fake.killed)
+        self.assertEqual(fake.waits, [signoff.GIT_TIMEOUT])
+        self.assertTrue(fake.stdout.closed)
+
+    def test_log_records_order_and_count(self) -> None:
+        """Verify _log_records pairs fields, checks order, and enforces count."""
+        a = "a" * 40
+        b = "b" * 40
+        good = f"{a}\0msg-a\0{b}\0msg-b\0".encode()
+        records = list(signoff._log_records(io.BytesIO(good), [a, b]))
+        self.assertEqual(records, [(a, "msg-a"), (b, "msg-b")])
+        swapped = f"{b}\0msg-b\0{a}\0msg-a\0".encode()
+        with self.assertRaisesRegex(ValueError, "unexpected commit order"):
+            list(signoff._log_records(io.BytesIO(swapped), [a, b]))
+        short = f"{a}\0msg-a\0".encode()
+        with self.assertRaisesRegex(ValueError, "cannot parse"):
+            list(signoff._log_records(io.BytesIO(short), [a, b]))
+
+    def test_trailing_output_refused_as_trailing_at_once(self) -> None:
+        """Refuse output after the last expected record as trailing output, at any length."""
+        a = "a" * 40
+        with unittest.mock.patch.object(signoff, "MAX_FIELD_BYTES", 256):
+            with self.subTest("trailing longer than field limit"):
+                data = f"{a}\0msg-a\0" + "x" * 257
+                stream = io.BytesIO(data.encode())
+                with self.assertRaisesRegex(ValueError, "cannot parse Git commit trailer records"):
+                    list(signoff._log_records(stream, [a]))
+            with self.subTest("trailing single byte"):
+                data = f"{a}\0msg-a\0x"
+                stream = io.BytesIO(data.encode())
+                with self.assertRaisesRegex(ValueError, "cannot parse Git commit trailer records"):
+                    list(signoff._log_records(stream, [a]))
+            with self.subTest("trailing complete extra field"):
+                data = f"{a}\0msg-a\0extra\0"
+                stream = io.BytesIO(data.encode())
+                with self.assertRaisesRegex(ValueError, "cannot parse Git commit trailer records"):
+                    list(signoff._log_records(stream, [a]))
+
+    def test_refusal_returns_before_later_records(self) -> None:
+        """Return the first refusal before reading the records that follow it."""
+        self.commit("first")
+        self.commit("second")
+        head = self.git("rev-parse", "HEAD")
+        fakes: list[FakeLogProcess] = []
+        shas: list[str] = []
+        raws: list[bytes] = []
+
+        def build_fake(commits: Sequence[str], cwd: str | None) -> subprocess.Popen[bytes]:
+            """Build a FakeLogProcess from the commits list."""
+            shas.append(commits[0])
+            raw = commits[0].encode() + b"\0" + b"unsigned msg\n\0" + b"x" * (4 * 1024 * 1024)
+            raws.append(raw)
+            fake = FakeLogProcess(raw)
+            fakes.append(fake)
+            return fake
+
+        with (
+            unittest.mock.patch.object(signoff, "MAX_FIELD_BYTES", 256),
+            unittest.mock.patch.object(signoff, "_start_log", side_effect=build_fake),
+        ):
+            result = signoff.check_commits(head, ZERO, str(self.root))
+        self.assertEqual(result, f"commit {shas[0]}: no Signed-off-by trailer")
+        self.assertTrue(fakes[0].killed)
+        self.assertEqual(fakes[0].waits, [signoff.GIT_TIMEOUT])
+        self.assertTrue(fakes[0].stdout.closed)
+        self.assertIsNotNone(fakes[0].stdout.position_before_close)
+        self.assertLess(fakes[0].stdout.position_before_close, len(raws[0]))
 
 
 class MessagePathStdinTest(GitFixture):
@@ -812,6 +961,76 @@ class FakeClock:
     def __call__(self) -> float:
         """Return the current fake time."""
         return self.now
+
+
+class _PositionTrackingBytesIO(io.BytesIO):
+    """A BytesIO that records the read position before closing."""
+
+    def __init__(self, buf: bytes = b"") -> None:
+        """Initialize with the given buffer and set position to None."""
+        super().__init__(buf)
+        self.position_before_close: int | None = None
+
+    def close(self) -> None:
+        """Store the current position on first close; ignore subsequent closes."""
+        if self.closed:
+            return
+        self.position_before_close = self.tell()
+        super().close()
+
+
+class _BlockingStream:
+    """A stdout stand-in whose read1 blocks until the fake process is killed."""
+
+    def __init__(self) -> None:
+        """Create the release event; the stream starts open."""
+        self.released = threading.Event()
+        self.closed = False
+
+    def read1(self, size: int) -> bytes:
+        """Wait for the release, at most 5 seconds, then report end of stream."""
+        self.released.wait(timeout=5)
+        return b""
+
+    def close(self) -> None:
+        """Mark the stream closed."""
+        self.closed = True
+
+
+class FakeLogProcess:
+    """A fake Popen that serves pre-baked log output and records kill and wait calls."""
+
+    def __init__(self, raw: bytes, returncode: int = 0) -> None:
+        """Store the raw output and return code for the fake process."""
+        self.stdout = _PositionTrackingBytesIO(raw)
+        self.status = returncode
+        self.returncode: int | None = None
+        self.killed = False
+        self.waits: list[float | None] = []
+
+    def kill(self) -> None:
+        """Mark the process as killed."""
+        self.killed = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Record the timeout, set returncode, and return the stored status."""
+        self.waits.append(timeout)
+        self.returncode = self.status
+        return self.status
+
+
+class BlockingLogProcess(FakeLogProcess):
+    """A fake log process whose stdout blocks until kill releases it."""
+
+    def __init__(self) -> None:
+        """Serve a blocking stdout and no exit status."""
+        super().__init__(b"")
+        self.stdout = _BlockingStream()
+
+    def kill(self) -> None:
+        """Mark the process killed and release its stdout."""
+        super().kill()
+        self.stdout.released.set()
 
 
 def empty_run(clock: FakeClock | None = None, step: float = 0.0) -> unittest.mock.Mock:

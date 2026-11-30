@@ -668,7 +668,8 @@ class CommitRangeTest(GitFixture):
             reason = signoff.check_commits(sha, ZERO, str(self.root))
         except ValueError as exc:
             self.fail(f"UTF-8 commit failed under logOutputEncoding: {exc}")
-        self.assertIsNone(reason)
+        else:
+            self.assertIsNone(reason)
 
     def test_oversized_log_record_stops_reading_and_kills_git(self) -> None:
         """Stop reading and kill Git when a single field exceeds the byte limit."""

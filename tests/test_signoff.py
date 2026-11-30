@@ -461,16 +461,23 @@ class CommitRangeTest(GitFixture):
         )
         self.assertIsNone(signoff.check_commits(sha, ZERO, str(self.root)))
 
-    def test_remote_tracking_history_is_excluded(self) -> None:
-        """Exclude already-published history even if it contains an invalid old sign-off."""
+    def test_remote_tracking_ref_never_limits_history_but_tips_do(self) -> None:
+        """Count history behind tracking refs as introduced; only advertised tips exclude it."""
         self.git("remote", "add", "origin", "https://example.invalid/origin.git")
         old = self.commit("published without signoff", signed=False)
         self.git("update-ref", "refs/remotes/origin/main", old)
-        self.assertEqual(signoff.introduced_commits(old, ZERO, str(self.root)), [])
-        self.assertIsNone(signoff.check_commits(old, ZERO, str(self.root)))
+        self.assertEqual(signoff.introduced_commits(old, ZERO, str(self.root)), [old])
+        refused = signoff.check_commits(old, ZERO, str(self.root))
+        self.assertIsNotNone(refused)
+        self.assertIn(old, refused)
+        self.assertEqual(
+            signoff.introduced_commits(old, ZERO, str(self.root), tip_sets=[(old,)]), []
+        )
+        self.assertIsNone(signoff.check_commits(old, ZERO, str(self.root), tip_sets=[(old,)]))
         sha = self.commit("new signed work")
-        self.assertEqual(signoff.introduced_commits(sha, ZERO, str(self.root)), [sha])
-        self.assertIsNone(signoff.check_commits(sha, ZERO, str(self.root)))
+        self.assertEqual(
+            signoff.introduced_commits(sha, ZERO, str(self.root), tip_sets=[(old,)]), [sha]
+        )
 
     def test_remote_head_is_excluded_when_locally_known(self) -> None:
         """Exclude an advertised remote head even without any remote-tracking reference."""
@@ -508,11 +515,28 @@ class CommitRangeTest(GitFixture):
                 signoff.check_commits(self.git("rev-parse", "HEAD"), ZERO, str(self.root))
             )
         self.assertEqual(log.call_count, 1)
-        self.git("remote", "add", "origin", "https://example.invalid/origin.git")
-        self.git("update-ref", "refs/remotes/origin/main", sha)
         with unittest.mock.patch.object(signoff, "_start_log", wraps=signoff._start_log) as log:
-            self.assertIsNone(signoff.check_commits(sha, ZERO, str(self.root)))
+            self.assertIsNone(signoff.check_commits(sha, ZERO, str(self.root), tip_sets=[(sha,)]))
         self.assertEqual(log.call_count, 0)
+
+    def test_pushed_sha_must_be_a_local_commit(self) -> None:
+        """Refuse a pushed sha that is not a local commit instead of reporting no history."""
+        with self.subTest(tip_sets=()), self.assertRaisesRegex(ValueError, "is not a local commit"):
+            signoff.introduced_commits("e" * 40, ZERO, str(self.root))
+        fresh = self.commit()
+        with (
+            self.subTest(tip_sets=[(fresh,)]),
+            self.assertRaisesRegex(ValueError, "is not a local commit"),
+        ):
+            signoff.introduced_commits("e" * 40, ZERO, str(self.root), tip_sets=[(fresh,)])
+
+    def test_tip_missing_locally_is_ignored(self) -> None:
+        """Ignore an advertised tip that is not a local object; nothing is fetched."""
+        sha = self.commit()
+        self.assertEqual(
+            signoff.introduced_commits(sha, ZERO, str(self.root), tip_sets=[("f" * 40,)]),
+            [sha],
+        )
 
     def test_malformed_log_fails_closed(self) -> None:
         """Refuse incomplete or unexpected commit records instead of trusting partial output."""
@@ -530,7 +554,7 @@ class CommitRangeTest(GitFixture):
                     signoff,
                     "git",
                     side_effect=[
-                        "",
+                        f"{sha}\n",
                         f"{sha}\n",
                         "Signoff Fixture\n",
                         "signoff@example.invalid\n",
@@ -607,7 +631,9 @@ class CommitRangeTest(GitFixture):
         for raw in cases:
             with (
                 self.subTest(raw=raw),
-                unittest.mock.patch.object(signoff, "git", side_effect=["", f"{sha}\n", ident]),
+                unittest.mock.patch.object(
+                    signoff, "git", side_effect=[f"{sha}\n", f"{sha}\n", ident]
+                ),
                 unittest.mock.patch.object(
                     signoff, "_start_log", return_value=FakeLogProcess(raw.encode("utf-8"))
                 ),
@@ -861,90 +887,154 @@ class MessagePathStdinTest(GitFixture):
                 self.assertIn("allow-list", result.stderr)
 
 
-class ConsideredRemotesTest(GitFixture):
-    """Check introduced commits against per-remote tracking history."""
+class DestinationTipsTest(GitFixture):
+    """Judge introduced commits against the tips each push destination advertises."""
 
-    def test_fork_only_unsigned_refused_for_origin_scope(self) -> None:
-        """Refuse a fork-only unsigned commit when only origin is the considered remote."""
-        self.git("remote", "add", "origin", "https://example.invalid/origin.git")
-        self.git("remote", "add", "fork", "https://example.invalid/fork.git")
-        base = self.commit("origin base", signed=True)
-        self.git("update-ref", "refs/remotes/origin/main", base)
-        unsigned = self.commit("unsigned on fork", signed=False)
-        self.git("update-ref", "refs/remotes/fork/topic", unsigned)
-        signed_sha = self.commit("signed tip")
-        reason_origin = signoff.check_commits(
-            signed_sha, base, str(self.root), considered_remotes=["origin"]
-        )
-        self.assertIsNotNone(reason_origin)
-        self.assertIn(unsigned, reason_origin)
-        reason_all = signoff.check_commits(signed_sha, base, str(self.root))
-        self.assertIsNotNone(reason_all)
-        self.assertIn(unsigned, reason_all)
+    def bare(self, name: str) -> str:
+        """Create an empty bare repository under the fixture root and return its path."""
+        path = self.root / "remotes" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.git("init", "-q", "--bare", "-b", "main", str(path))
+        return str(path)
 
-    def test_unsigned_on_origin_tracking_passes(self) -> None:
-        """Pass when the unsigned commit is also reachable from origin tracking refs."""
-        self.git("remote", "add", "origin", "https://example.invalid/origin.git")
-        self.git("remote", "add", "fork", "https://example.invalid/fork.git")
+    def test_set_url_keeps_tracking_refs_but_the_new_destination_decides(self) -> None:
+        """Refuse an unsigned commit when the destination URL changed but tracking refs remain."""
+        a = self.bare("a.git")
+        b = self.bare("b.git")
         unsigned = self.commit("unsigned", signed=False)
-        self.git("update-ref", "refs/remotes/fork/topic", unsigned)
-        self.git("update-ref", "refs/remotes/origin/main", unsigned)
-        signed_sha = self.commit("signed", signed=True)
-        self.assertIsNone(
-            signoff.check_commits(
-                signed_sha, unsigned, str(self.root), considered_remotes=["origin"]
-            )
-        )
-        self.assertIsNone(signoff.check_commits(signed_sha, unsigned, str(self.root)))
-
-    def test_stale_second_remote_causes_documented_false_refusal(self) -> None:
-        """Refuse when a stale remote lacks unsigned history that origin already published."""
-        self.git("remote", "add", "origin", "https://example.invalid/origin.git")
-        self.git("remote", "add", "stale", "https://example.invalid/stale.git")
-        base = self.commit("stale base", signed=True)
-        self.git("update-ref", "refs/remotes/stale/main", base)
-        old_unsigned = self.commit("old unsigned", signed=False)
-        self.git("update-ref", "refs/remotes/origin/main", old_unsigned)
-        signed_sha = self.commit("new signed")
-        self.assertIsNone(
-            signoff.check_commits(
-                signed_sha, old_unsigned, str(self.root), considered_remotes=["origin"]
-            )
-        )
-        refused = signoff.check_commits(signed_sha, ZERO, str(self.root))
+        self.git("push", "-q", a, "main")
+        self.git("remote", "add", "origin", a)
+        self.git("fetch", "-q", "origin")
+        self.assertEqual(self.git("rev-parse", "refs/remotes/origin/main"), unsigned)
+        self.git("remote", "set-url", "origin", b)
+        signed_sha = self.commit("signed tip")
+        tips_b = signoff.destination_tips(b, str(self.root))
+        self.assertEqual(tips_b, ())
+        refused = signoff.check_commits(signed_sha, ZERO, str(self.root), tip_sets=[tips_b])
         self.assertIsNotNone(refused)
-        self.assertIn(old_unsigned, refused)
+        self.assertIn(unsigned, refused)
+        tips_a = signoff.destination_tips(a, str(self.root))
+        self.assertEqual(tips_a, (unsigned,))
+        self.assertIsNone(
+            signoff.check_commits(signed_sha, ZERO, str(self.root), tip_sets=[tips_a])
+        )
 
-    def test_no_remote_counts_every_commit_against_advertised_head(self) -> None:
-        """Treat every local commit as introduced with no remote and an unknown head."""
-        old_unsigned = self.commit("local unsigned", signed=False)
-        signed_sha = self.commit("local signed", signed=True)
-        refused = signoff.check_commits(signed_sha, ZERO, str(self.root))
+    def test_union_over_destinations(self) -> None:
+        """Union introduced commits across multiple destination tip sets."""
+        a = self.bare("a.git")
+        b = self.bare("b.git")
+        unsigned = self.commit("unsigned", signed=False)
+        self.git("push", "-q", a, "main")
+        signed_sha = self.commit("signed tip")
+        tips_a = signoff.destination_tips(a, str(self.root))
+        tips_b = signoff.destination_tips(b, str(self.root))
+        refused = signoff.check_commits(signed_sha, ZERO, str(self.root), tip_sets=[tips_a, tips_b])
         self.assertIsNotNone(refused)
-        self.assertIn(old_unsigned, refused)
-        self.assertIsNone(signoff.check_commits(signed_sha, old_unsigned, str(self.root)))
+        self.assertIn(unsigned, refused)
+        self.assertIsNone(
+            signoff.check_commits(signed_sha, ZERO, str(self.root), tip_sets=[tips_a, tips_a])
+        )
 
-    def test_remote_count_above_cap_fails_closed(self) -> None:
-        """Refuse when the considered-remote list exceeds the fixed remote cap."""
-        cap = signoff.MAX_REMOTES
-        names = [f"r{index}" for index in range(cap + 1)]
-        with self.assertRaisesRegex(ValueError, str(cap)):
-            signoff.check_commits(self.commit(), ZERO, str(self.root), considered_remotes=names)
+    def test_no_tip_set_means_only_the_head_limits(self) -> None:
+        """With no tips, only the advertised head limits which commits are introduced."""
+        unsigned = self.commit("unsigned", signed=False)
+        signed_sha = self.commit("signed tip")
+        for label, tip_sets in (("empty tuple", ()), ("one empty set", ((),))):
+            with self.subTest(label=label):
+                commits = signoff.introduced_commits(
+                    signed_sha, ZERO, str(self.root), tip_sets=tip_sets
+                )
+                self.assertEqual(commits, [signed_sha, unsigned])
+                commits_head = signoff.introduced_commits(
+                    signed_sha, unsigned, str(self.root), tip_sets=tip_sets
+                )
+                self.assertEqual(commits_head, [signed_sha])
 
-    def test_configured_remotes_list_refuses_above_cap_without_git_config(self) -> None:
-        """Raise from configured_remotes when a mocked remote list exceeds MAX_REMOTES."""
+    def test_destination_count_cap_and_boundary(self) -> None:
+        """Enforce the destination count cap and verify the boundary passes."""
         cap = signoff.MAX_REMOTES
-        output = "\n".join(f"r{index}" for index in range(cap + 1))
+        pushed = self.commit()
+        with unittest.mock.patch.object(
+            signoff, "_rev_list_introduced", return_value=[]
+        ) as mock_rev:
+            result = signoff.introduced_commits(pushed, ZERO, str(self.root), tip_sets=[()] * cap)
+            self.assertEqual(result, [])
+            self.assertEqual(mock_rev.call_count, cap)
+            mock_rev.reset_mock()
+            with self.assertRaisesRegex(ValueError, f"more than {cap} destinations"):
+                signoff.introduced_commits(pushed, ZERO, str(self.root), tip_sets=[()] * (cap + 1))
+            self.assertEqual(mock_rev.call_count, 0)
+
+    def test_destination_tips_branches_tags_peeled_and_deduplicated(self) -> None:
+        """Return branch and tag tips with peeled tag lines deduplicated."""
+        a = self.bare("a.git")
+        sha = self.commit()
+        self.git("tag", "v1")
+        self.git("tag", "-a", "v2", "-m", "annotated")
+        self.git("push", "-q", a, "main", "v1", "v2")
+        tag_obj = self.git("rev-parse", "v2")
+        self.assertEqual(signoff.destination_tips(a, str(self.root)), (sha, tag_obj))
+
+    def test_destination_tips_empty_missing_and_option_url(self) -> None:
+        """Handle empty repositories, missing paths, and option-like URLs."""
+        a = self.bare("a.git")
+        self.assertEqual(signoff.destination_tips(a, str(self.root)), ())
+        with self.subTest(label="missing path"), self.assertRaises(ValueError):
+            signoff.destination_tips(str(self.root / "remotes" / "nope.git"), str(self.root))
+        with self.subTest(label="option url"), self.assertRaises(ValueError):
+            signoff.destination_tips("-x", str(self.root))
+
+    def test_destination_tips_line_cap_and_allow_list(self) -> None:
+        """Enforce the line cap and reject lines outside the allow-list."""
+        sha = "a" * 40
+        lines = [f"{sha}\trefs/heads/b{index}" for index in range(signoff.MAX_TIPS)]
+        with unittest.mock.patch.object(signoff, "_run_git", return_value="\n".join(lines) + "\n"):
+            self.assertEqual(signoff.destination_tips("https://example.invalid/x.git"), (sha,))
+        overflow = lines + [f"{sha}\trefs/heads/b{signoff.MAX_TIPS}"]
         with (
-            unittest.mock.patch.object(signoff, "git", return_value=output + "\n"),
-            self.assertRaisesRegex(ValueError, str(cap)),
+            unittest.mock.patch.object(
+                signoff, "_run_git", return_value="\n".join(overflow) + "\n"
+            ),
+            self.assertRaisesRegex(ValueError, f"more than {signoff.MAX_TIPS} destination refs"),
         ):
-            signoff.configured_remotes(str(self.root))
+            signoff.destination_tips("https://example.invalid/x.git")
+        tag_sha = "b" * 64
+        with unittest.mock.patch.object(
+            signoff, "_run_git", return_value=f"{tag_sha}\trefs/tags/v1\n"
+        ):
+            self.assertEqual(signoff.destination_tips("https://example.invalid/x.git"), (tag_sha,))
+        bad_lines = [
+            f"{sha}\tHEAD",
+            f"{sha}\trefs/pull/1/head",
+            f"{'A' * 40}\trefs/heads/x",
+            f"{'a' * 39}\trefs/heads/x",
+            f"{sha} refs/heads/x",
+            f"{sha}\trefs/heads/x y",
+        ]
+        for line in bad_lines:
+            with (
+                self.subTest(line=line),
+                unittest.mock.patch.object(signoff, "_run_git", return_value=line + "\n"),
+                self.assertRaisesRegex(ValueError, "unexpected ls-remote output line"),
+            ):
+                signoff.destination_tips("https://example.invalid/x.git")
 
-    def test_leftover_remote_tracking_ref_refused_without_configured_remote(self) -> None:
-        """Refuse an unsigned commit hidden only by a stale remote-tracking ref."""
+    def test_destination_tips_disables_prompts_and_ends_options(self) -> None:
+        """Verify ls-remote uses --end-of-options and disables terminal prompts."""
+        url = "https://example.invalid/x.git"
+        with unittest.mock.patch.object(signoff, "_run_git", return_value="") as mock_run:
+            self.assertEqual(signoff.destination_tips(url), ())
+        args = mock_run.call_args[0][0]
+        self.assertEqual(args, ["ls-remote", "--branches", "--tags", "--end-of-options", url])
+        env = mock_run.call_args[1]["env"]
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_remote_tracking_ref_never_limits_history(self) -> None:
+        """Remote-tracking refs never limit history even when a configured remote exists."""
         unsigned = self.commit("stale unsigned", signed=False)
         self.git("update-ref", "refs/remotes/gone/main", unsigned)
+        self.git("remote", "add", "origin", "https://example.invalid/origin.git")
+        self.git("update-ref", "refs/remotes/origin/main", unsigned)
         signed_sha = self.commit("signed tip", signed=True)
         refused = signoff.check_commits(signed_sha, ZERO, str(self.root))
         self.assertIsNotNone(refused)
@@ -1045,6 +1135,21 @@ def empty_run(clock: FakeClock | None = None, step: float = 0.0) -> unittest.moc
     return unittest.mock.Mock(side_effect=run)
 
 
+def local_commit_run(clock: FakeClock | None = None, step: float = 0.0) -> unittest.mock.Mock:
+    """Stub subprocess.run: rev-parse answers a local commit, other Git calls print nothing."""
+
+    def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
+        """Serve a local-commit answer for rev-parse and empty output otherwise."""
+        if clock is not None:
+            clock.now += step
+        argv = args[0] if args else []
+        if "rev-parse" in argv:
+            return subprocess.CompletedProcess([], 0, stdout="a" * 40 + "\n", stderr="")
+        return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+    return unittest.mock.Mock(side_effect=run)
+
+
 class SignoffDeadlineTest(unittest.TestCase):
     """Run the sign-off Git calls under one total deadline."""
 
@@ -1083,36 +1188,36 @@ class SignoffDeadlineTest(unittest.TestCase):
         for used in (120, 121):
             with self.subTest(used=used):
                 clock = FakeClock()
-                run = empty_run()
+                run = local_commit_run()
                 with (
                     unittest.mock.patch("scripts.signoff.subprocess.run", run),
                     signoff.deadline_scope(clock=clock),
                 ):
                     clock.now = used
                     with self.assertRaises(ValueError) as caught:
-                        signoff.check_commits("a" * 40, ZERO, considered_remotes=["origin"])
+                        signoff.check_commits("a" * 40, ZERO)
                 self.assertIn("sign-off check deadline of 120 s passed", str(caught.exception))
                 run.assert_not_called()
 
     def test_one_deadline_spans_every_call_of_a_check(self) -> None:
-        """Refuse the third remote read once two reads used the whole deadline."""
+        """Refuse the third Git call once two calls used the whole deadline."""
         clock = FakeClock()
-        run = empty_run(clock, 60)
+        run = local_commit_run(clock, 60)
         with (
             unittest.mock.patch("scripts.signoff.subprocess.run", run),
             signoff.deadline_scope(clock=clock),
             self.assertRaisesRegex(ValueError, "sign-off check deadline of 120 s passed"),
         ):
-            signoff.check_commits("a" * 40, ZERO, considered_remotes=["one", "two", "three"])
+            signoff.check_commits("a" * 40, ZERO, tip_sets=[(), ()])
         self.assertEqual(run.call_count, 2)
 
     def test_default_keeps_the_fixed_timeout_on_every_call(self) -> None:
         """Pass GIT_TIMEOUT to every call of a check that runs without a deadline."""
-        run = empty_run()
+        run = local_commit_run()
         with unittest.mock.patch("scripts.signoff.subprocess.run", run):
-            signoff.check_commits("a" * 40, ZERO, considered_remotes=["one", "two"])
+            signoff.check_commits("a" * 40, ZERO, tip_sets=[(), ()])
         timeouts = [call.kwargs["timeout"] for call in run.call_args_list]
-        self.assertEqual(timeouts, [signoff.GIT_TIMEOUT] * 2)
+        self.assertEqual(timeouts, [signoff.GIT_TIMEOUT] * 4)
 
     def test_deadline_ends_with_its_scope(self) -> None:
         """Return to GIT_TIMEOUT for calls made after the scope ended."""

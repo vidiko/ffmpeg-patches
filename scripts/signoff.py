@@ -15,15 +15,15 @@ effective comment prefix (core.commentChar or core.commentString, last set wins)
 to the isolated parser, while introduced commit messages parse with the default
 prefix.
 
-Tracking references of a configured remote R limit introduced commits only when
-every configured remote uses its default fetch refspec (+refs/heads/*:refs/remotes/<name>/*),
-R is not nested under another configured remote's name, and R's push destination
-equals its fetch URL (REMOTE_URL in named mode, or a single push URL equal to its
-fetch URL in configuration mode); otherwise only the locally known advertised head
-limits history. When R's tracking history counts, refs of configured remotes nested
-under R's name are excluded so only refs owned by R count. Passing no considered
-remote list unions introduced commits across every configured remote, so any remote
-that fails the destination proof or lacks origin history widens the union.
+Introduced commits are those reachable from the pushed tip and absent from both the
+branch and tag tips the push destination advertises and the locally known advertised
+head. The caller reads the tips with one git ls-remote call per destination URL
+(destination_tips: prompts disabled, allow-listed output, at most MAX_TIPS refs) and
+passes one tip set per possible destination; introduced commits union across the tip
+sets, so a commit counts as present only when every possible destination advertises
+history containing it. Remote-tracking refs never limit history, because they need not
+come from a remote's current URL. Tips and heads missing locally are ignored, never
+fetched, and the pushed tip itself must be a local commit.
 
 Refusal repair text follows the refusal site (commit-msg vs pre-push) and whether a
 rejected pushed commit is the checked-out tip of the pushed local ref.
@@ -43,6 +43,7 @@ import argparse
 import contextlib
 import contextvars
 import os
+import re
 import subprocess  # nosec B404 - fixed local Git argv, no shell, explicit timeouts.
 import sys
 import tempfile
@@ -70,6 +71,8 @@ LOG_ARGS = (
 )
 MAX_STDIN_PATH_BYTES = 4096
 MAX_REMOTES = 1000
+MAX_TIPS = 10000
+_TIP_LINE = re.compile(r"(?P<sha>[0-9a-f]{40}|[0-9a-f]{64})\trefs/(?:heads|tags)/\S+")
 GIT_TIMEOUT = 10
 SIGNOFF_DEADLINE = 120
 SEPARATOR_PIN = ("trailer.separators=:",)
@@ -92,19 +95,6 @@ REPAIR_EDIT = (
 _DEADLINE: contextvars.ContextVar[tuple[Callable[[], float], float, float] | None] = (
     contextvars.ContextVar("signoff_deadline", default=None)
 )
-_EXCLUDED_REMOTES: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
-    "signoff_excluded_remotes", default=()
-)
-
-
-@contextlib.contextmanager
-def excluded_remotes_scope(excluded: tuple[str, ...]) -> Iterator[None]:
-    """Bind nested configured remote exclusions across one pre-push sign-off check."""
-    token = _EXCLUDED_REMOTES.set(excluded)
-    try:
-        yield
-    finally:
-        _EXCLUDED_REMOTES.reset(token)
 
 
 def seconds_left(
@@ -313,85 +303,30 @@ def judge(values: list[str], expected: str) -> str | None:
     return None
 
 
-def configured_remotes(cwd: str | None = None) -> list[str]:
-    """List configured remote names from one bounded git remote call."""
-    raw = git(["remote"], cwd=cwd)
-    names = raw.removesuffix("\n").split("\n") if raw else []
-    if len(names) > MAX_REMOTES:
-        raise ValueError(f"more than {MAX_REMOTES} remotes")
-    return names
-
-
-def remote_fetch_url(name: str, cwd: str | None = None) -> str:
-    """Return the expanded fetch URL Git reports for one configured remote."""
-    return git(["remote", "get-url", name], cwd=cwd).removesuffix("\n")
-
-
-def remote_push_urls(name: str, cwd: str | None = None) -> list[str]:
-    """Return bounded expanded push URLs Git reports for one configured remote."""
-    raw = git(["remote", "get-url", "--push", "--all", name], cwd=cwd)
-    urls = raw.removesuffix("\n").split("\n") if raw else []
-    if len(urls) > MAX_REMOTES:
-        raise ValueError(f"more than {MAX_REMOTES} remote push URLs")
-    return urls
-
-
-def has_default_fetch_refspecs(names: Sequence[str], cwd: str | None = None) -> bool:
-    """Tell whether every configured remote fetches only into its own tracking namespace."""
-    for name in names:
-        expected = f"+refs/heads/*:refs/remotes/{name}/*\n"
-        actual = git(["config", "--get-all", f"remote.{name}.fetch"], cwd=cwd, missing_ok=True)
-        if actual != expected:
-            return False
-    return True
-
-
-def _is_nested_remote(name: str, names: Sequence[str]) -> bool:
-    """Tell whether name sits under another configured remote's slash-delimited prefix."""
-    return any(name.startswith(f"{other}/") for other in names)
-
-
-def _nested_remotes(name: str, names: Sequence[str]) -> tuple[str, ...]:
-    """Return configured remotes whose tracking namespaces sit under name."""
-    return tuple(other for other in names if other.startswith(f"{name}/"))
-
-
-def _all_remotes_match_push_url(names: Sequence[str], cwd: str | None) -> bool:
-    """Tell whether every configured remote is top-level with push URL equal to fetch URL."""
-    for name in names:
-        if _is_nested_remote(name, names):
-            return False
-        if remote_push_urls(name, cwd) != [remote_fetch_url(name, cwd)]:
-            return False
-    return True
-
-
-def attributable_remotes(
-    cwd: str | None = None,
-    destination: tuple[str, str] | None = None,
-) -> tuple[list[str], tuple[str, ...]]:
-    """Prove which configured remotes limit history and list nested remotes to exclude."""
-    names = configured_remotes(cwd)
-    if not names:
-        return [], ()
-    if destination is not None:
-        remote_name, remote_url = destination
-        if (
-            remote_name not in names
-            or _is_nested_remote(remote_name, names)
-            or not has_default_fetch_refspecs(names, cwd)
-            or remote_fetch_url(remote_name, cwd) != remote_url
-        ):
-            return [], ()
-        return [remote_name], _nested_remotes(remote_name, names)
-    # In --from-config mode the introduced set stays the union over every configured remote.
-    # Any remote that fails the destination proof contributes the advertised-head-only set,
-    # and because the advertised-head-only set contains every per-remote set, one unproved
-    # remote makes the union equal to the advertised-head-only set.
-    if not has_default_fetch_refspecs(names, cwd) or not _all_remotes_match_push_url(names, cwd):
-        return [], ()
-    nested = tuple(child for name in names for child in _nested_remotes(name, names))
-    return names, nested
+def destination_tips(url: str, cwd: str | None = None) -> tuple[str, ...]:
+    """List branch and tag tips from the destination URL, no prompts, allow-listed."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    out = _run_git(
+        ["ls-remote", "--branches", "--tags", "--end-of-options", url],
+        cwd=cwd,
+        env=env,
+    )
+    if out.endswith("\n"):
+        out = out[:-1]
+    lines = out.split("\n") if out else []
+    if len(lines) > MAX_TIPS:
+        raise ValueError(f"more than {MAX_TIPS} destination refs")
+    tips: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        match = _TIP_LINE.fullmatch(line)
+        if match is None:
+            raise ValueError("unexpected ls-remote output line")
+        sha = match["sha"]
+        if sha not in seen:
+            seen.add(sha)
+            tips.append(sha)
+    return tuple(tips)
 
 
 def read_message_path_stdin() -> str:
@@ -424,30 +359,25 @@ def is_git_message_file(path: str) -> bool:
 def _rev_list_introduced(
     local_sha: str,
     remote_sha: str,
-    not_remotes: list[str] | None,
+    tips: Sequence[str],
     cwd: str | None,
-    excluded_remotes: Sequence[str] = (),
 ) -> list[str]:
-    """List commits absent from the owned remote histories and the known advertised head."""
-    args = ["rev-list", f"--max-count={MAX_COMMITS + 1}", local_sha]
-    exclusions: list[str] = []
-    if not_remotes is not None:
-        for remote in not_remotes:
-            for nested in excluded_remotes:
-                if nested.startswith(f"{remote}/"):
-                    exclusions.append(f"--exclude={nested}/*")
-            exclusions.append(f"--remotes={remote}")
+    """List commits reachable from local_sha but absent from the tips and advertised head."""
+    known = git(
+        ["rev-parse", "--verify", "--quiet", f"{local_sha}^{{commit}}"],
+        cwd=cwd,
+        missing_ok=True,
+    ).strip()
+    if not known:
+        raise ValueError(f"pushed commit {local_sha} is not a local commit")
+    lines = [local_sha, "--not", *tips]
     if set(remote_sha) != {"0"}:
-        known = git(
-            ["rev-parse", "--verify", "--quiet", f"{remote_sha}^{{commit}}"],
-            cwd=cwd,
-            missing_ok=True,
-        )
-        if known.strip():
-            exclusions.append(remote_sha)
-    if exclusions:
-        args.extend(["--not", *exclusions])
-    commits = git(args, cwd=cwd).splitlines()
+        lines.append(remote_sha)
+    commits = git(
+        ["rev-list", f"--max-count={MAX_COMMITS + 1}", "--ignore-missing", "--stdin"],
+        "\n".join(lines) + "\n",
+        cwd,
+    ).splitlines()
     if len(commits) > MAX_COMMITS:
         raise ValueError(f"more than {MAX_COMMITS} introduced commits")
     return commits
@@ -458,34 +388,16 @@ def introduced_commits(
     remote_sha: str,
     cwd: str | None = None,
     *,
-    considered_remotes: list[str] | None = None,
-    excluded_remotes: Sequence[str] = (),
+    tip_sets: Sequence[Sequence[str]] = ((),),
 ) -> list[str]:
-    """Union introduced commits absent from each attributable remote's owned tracking refs."""
-    if considered_remotes is None:
-        remotes, nested = attributable_remotes(cwd)
-    else:
-        remotes = considered_remotes
-        active_excluded = _EXCLUDED_REMOTES.get()
-        if len(remotes) > MAX_REMOTES or len(excluded_remotes) > MAX_REMOTES:
-            raise ValueError(f"more than {MAX_REMOTES} remotes")
-        nested = tuple(
-            sorted(
-                {
-                    *excluded_remotes,
-                    *active_excluded,
-                    *(r for name in remotes for r in _nested_remotes(name, remotes)),
-                }
-            )
-        )
-    if len(remotes) > MAX_REMOTES or len(nested) > MAX_REMOTES:
-        raise ValueError(f"more than {MAX_REMOTES} remotes")
-    if not remotes:
-        return _rev_list_introduced(local_sha, remote_sha, None, cwd)
+    """Union the commits each possible destination lacks, judged by its advertised tips and head."""
+    if len(tip_sets) > MAX_REMOTES:
+        raise ValueError(f"more than {MAX_REMOTES} destinations")
+    sets = tip_sets or ((),)
     union: list[str] = []
     seen: set[str] = set()
-    for remote in remotes:
-        introduced = _rev_list_introduced(local_sha, remote_sha, [remote], cwd, nested)
+    for tips in sets:
+        introduced = _rev_list_introduced(local_sha, remote_sha, tips, cwd)
         for commit in introduced:
             if commit in seen:
                 continue
@@ -583,16 +495,14 @@ def check_commits(
     remote_sha: str,
     cwd: str | None = None,
     *,
-    considered_remotes: list[str] | None = None,
-    excluded_remotes: Sequence[str] = (),
+    tip_sets: Sequence[Sequence[str]] = ((),),
 ) -> str | None:
     """Return the first invalid introduced commit and reason using one streamed log process."""
     commits = introduced_commits(
         local_sha,
         remote_sha,
         cwd,
-        considered_remotes=considered_remotes,
-        excluded_remotes=excluded_remotes,
+        tip_sets=tip_sets,
     )
     if not commits:
         return None

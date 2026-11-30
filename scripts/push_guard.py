@@ -15,17 +15,15 @@ deadline starts. Remote configuration queries for repository discovery share a
         Read Git pre-push ref updates from stdin. For each branch update,
         validate introduced commits (including merges) against the configured
         sign-off identity using Git's config-isolated literal trailer parser
-        before any GitHub query. Tracking refs of REMOTE_NAME limit introduced
-        commits only when REMOTE_NAME is configured, is not nested under another
-        configured remote, every configured remote uses its default fetch refspec,
-        and REMOTE_URL equals Git's expanded fetch URL for REMOTE_NAME (excluding
-        refs of any remote nested under REMOTE_NAME); otherwise, as for bare URLs,
-        only the advertised head limits history. Refusal advice recommends --amend
-        only when the pushed local ref is HEAD or the checked-out branch and the
-        rejected commit is its tip; other advice names the local history to rewrite,
-        not the destination. Then query its pull requests through gh, newest first
-        (fewer than 100). Non-GitHub remotes still
-        require valid sign-offs; tags and branch deletions skip sign-off checks.
+        before any GitHub query. Commits behind a branch or tag tip that REMOTE_URL
+        advertises (one git ls-remote, prompts disabled) or behind the advertised
+        head are not introduced; remote-tracking refs never limit history, because
+        a remote's URL can change after its refs were fetched. Refusal advice
+        recommends --amend only when the pushed local ref is HEAD or the checked-out
+        branch and the rejected commit is its tip; other advice names the local
+        history to rewrite, not the destination. Then query its pull requests
+        through gh, newest first (fewer than 100). Non-GitHub remotes still require
+        valid sign-offs; tags and branch deletions skip sign-off checks.
         These updates pass without querying GitHub. For each open pull request,
         read its reviews and issue comments in the pull request's base repository
         (at most 10 pages of 100 each) and refuse while a bot review with a body
@@ -34,13 +32,11 @@ deadline starts. Remote configuration queries for repository discovery share a
     push_guard.py --from-config
         Check each update against every GitHub repository in configured remote
         expanded push URLs because lefthook cannot safely pass the pushed remote.
-        Sign-off checks union introduced commits across every configured remote;
-        a remote's tracking history counts only when every configured remote has
-        its default fetch refspec, the remote is not nested under another
-        configured remote, and its expanded push URLs are a single URL equal to
-        its fetch URL, so any unproved or stale remote widens the checked set.
-        A matching closed PR head in another repository also refuses
-        the push (fail closed); rename the branch to proceed.
+        Sign-off checks union introduced commits across every distinct configured
+        push URL, each judged against the branch and tag tips that URL advertises;
+        remote-tracking refs never limit history. A matching closed PR head in
+        another repository also refuses the push (fail closed); rename the branch
+        to proceed.
         Known gap: a push to a bare URL absent from all configured remotes
         is not seen in this mode.
         The guard reads PR state and reviews once before Git updates the ref,
@@ -62,7 +58,7 @@ import subprocess  # nosec B404 - fixed git/gh argv, no shell, explicit timeout.
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TextIO
@@ -210,9 +206,8 @@ def validated_repository(url: str) -> str | None:
     return repository
 
 
-def config_repositories(reader: ConfigReader) -> list[str]:
-    """Collect distinct repositories from bounded, expanded remote push URLs."""
-    remotes = reader()
+def config_push_urls(remotes: dict[str, list[str]]) -> list[str]:
+    """Flatten bounded, expanded remote push URLs in configuration order."""
     if len(remotes) > MAX_REMOTES:
         raise ValueError(f"more than {MAX_REMOTES} remotes")
     urls: list[str] = []
@@ -224,6 +219,11 @@ def config_repositories(reader: ConfigReader) -> list[str]:
         if len(urls) + len(remote_urls) > MAX_CONFIG_ENTRIES:
             raise ValueError(f"more than {MAX_CONFIG_ENTRIES} remote push URLs")
         urls.extend(remote_urls)
+    return urls
+
+
+def url_repositories(urls: list[str]) -> list[str]:
+    """Collect distinct GitHub repositories from bounded push URLs."""
     repositories: list[str] = []
     seen: set[str] = set()
     for index in range(MAX_CONFIG_ENTRIES):
@@ -236,6 +236,11 @@ def config_repositories(reader: ConfigReader) -> list[str]:
             seen.add(repository.casefold())
             repositories.append(repository)
     return repositories
+
+
+def config_repositories(reader: ConfigReader) -> list[str]:
+    """Collect distinct repositories from bounded, expanded remote push URLs."""
+    return url_repositories(config_push_urls(reader()))
 
 
 def _gh_api(endpoint: str, timeout: float = 20.0) -> str:
@@ -520,20 +525,29 @@ def rewrite_target(local_ref: str, head_ref: str | None) -> str:
     return f"local source {local_ref}"
 
 
-def signoff_considered_remotes(
-    remote_name: str, remote_url: str, cwd: str | None
-) -> tuple[list[str], tuple[str, ...]]:
-    """Prove whether the destination remote limits history and list nested exclusions."""
-    return signoff.attributable_remotes(cwd, (remote_name, remote_url))
+def destination_tip_sets(urls: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+    """List the advertised branch and tag tips of each distinct destination URL, in order."""
+    distinct: list[str] = []
+    seen: set[str] = set()
+    for url in urls:
+        if url not in seen:
+            seen.add(url)
+            distinct.append(url)
+    if len(distinct) > signoff.MAX_REMOTES:
+        raise ValueError(f"more than {signoff.MAX_REMOTES} destinations")
+    tip_sets: list[tuple[str, ...]] = []
+    for url in distinct:
+        tip_sets.append(signoff.destination_tips(url))
+    return tuple(tip_sets)
 
 
-def check_signoff_update(line: str, considered_remotes: list[str] | None = None) -> int:
+def check_signoff_update(line: str, tip_sets: Sequence[Sequence[str]] = ((),)) -> int:
     """Check sign-offs once per branch update, independently of remote hosting."""
     update = branch_update(line)
     if update is None:
         return 0
     branch, local_sha, remote_sha, local_ref = update
-    reason = signoff.check_commits(local_sha, remote_sha, considered_remotes=considered_remotes)
+    reason = signoff.check_commits(local_sha, remote_sha, tip_sets=tip_sets)
     if reason:
         head_ref = signoff.checked_out_ref()
         amend_reaches = local_ref in ("HEAD", head_ref)
@@ -653,12 +667,23 @@ def read_update_lines(updates: TextIO) -> list[str]:
     return lines
 
 
-def check_signoffs(lines: list[str], considered_remotes: list[str] | None) -> int:
+def check_signoffs(lines: list[str], urls: Sequence[str] = ()) -> int:
     """Check every update's sign-offs under one sign-off deadline; the first refusal wins."""
     with signoff.deadline_scope():
         signoff.call_timeout()
-        for line in lines:
-            status = check_signoff_update(line, considered_remotes)
+        branch_lines = [line for line in lines if branch_update(line) is not None]
+        if not branch_lines:
+            return 0
+        try:
+            tip_sets = destination_tip_sets(urls)
+        except ValueError as exc:
+            print(
+                f"push_guard: cannot list destination tips: {exc}; refusing (fail closed)",
+                file=sys.stderr,
+            )
+            return 2
+        for line in branch_lines:
+            status = check_signoff_update(line, tip_sets)
             if status:
                 return status
     return 0
@@ -669,7 +694,7 @@ def check_updates(
     reader: APIReader,
     clock: Callable[[], float] = time.monotonic,
     activity: ActivityReader = read_review_activity,
-    considered_remotes: list[str] | None = None,
+    urls: Sequence[str] = (),
 ) -> int:
     """Check at most MAX_UPDATES ref updates, failing closed on input or API errors."""
     try:
@@ -677,7 +702,7 @@ def check_updates(
             raise ValueError(f"more than {MAX_REPOSITORIES} GitHub repositories")
         with signoff.deadline_scope():
             lines = read_update_lines(read_stdin())
-            status = check_signoffs(lines, considered_remotes)
+            status = check_signoffs(lines, urls)
         if status:
             return status
         start = clock()
@@ -708,8 +733,10 @@ def main(
     args = parse_arguments(argv)
     try:
         if args.from_config:
-            repositories = config_repositories(config_reader)
+            urls = config_push_urls(config_reader())
+            repositories = url_repositories(urls)
         else:
+            urls = [args.remote_url]
             repository = validated_repository(args.remote_url)
             repositories = [repository] if repository is not None else []
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
@@ -718,27 +745,12 @@ def main(
         return 2
     if not repositories:
         print("push_guard: non-GitHub remote; skipping pull request checks", file=sys.stderr)
-    with signoff.deadline_scope():
-        considered: list[str] | None = None
-        excluded: tuple[str, ...] = ()
-        if not args.from_config:
-            try:
-                considered, excluded = signoff_considered_remotes(
-                    args.remote_name, args.remote_url, None
-                )
-            except ValueError as exc:
-                print(
-                    f"push_guard: cannot read configured remotes: {exc}; refusing (fail closed)",
-                    file=sys.stderr,
-                )
-                return 2
-        with signoff.excluded_remotes_scope(excluded):
-            return check_updates(
-                repositories,
-                reader,
-                activity=activity_reader,
-                considered_remotes=considered,
-            )
+    return check_updates(
+        repositories,
+        reader,
+        activity=activity_reader,
+        urls=urls,
+    )
 
 
 if __name__ == "__main__":

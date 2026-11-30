@@ -22,7 +22,7 @@ from collections.abc import Callable
 from scripts import push_guard
 from tests.helpers import GIT_ENVIRONMENT_NAMES, capture_main
 from tests.helpers import isolated_git_environment as without_repository_variables
-from tests.test_signoff import FakeClock, GitFixture, empty_run
+from tests.test_signoff import FakeClock, GitFixture, empty_run, local_commit_run
 
 REPOSITORY = "vidiko/ffmpeg-patches"
 REMOTE = f"https://github.com/{REPOSITORY}.git"
@@ -40,6 +40,24 @@ BOT = "sourcery-ai[bot]"
 HUMAN = "lusoris"
 REVIEWED = "2026-11-09T05:50:50Z"
 ANSWERED = "2026-11-09T05:59:50Z"
+
+REAL_DESTINATION_TIPS = push_guard.signoff.destination_tips
+
+
+def offline_destination_tips(url: str, cwd: str | None = None) -> tuple[str, ...]:
+    """List tips of existing local repositories for real; other URLs advertise none here."""
+    if os.path.isdir(url):
+        return REAL_DESTINATION_TIPS(url, cwd=cwd)
+    return ()
+
+
+def setUpModule() -> None:
+    """Keep every test offline: patch destination tips for the whole module."""
+    patcher = unittest.mock.patch.object(
+        push_guard.signoff, "destination_tips", side_effect=offline_destination_tips
+    )
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def pull_request(
@@ -641,11 +659,6 @@ class PushGuardTest(unittest.TestCase):
         checker = unittest.mock.patch.object(push_guard.signoff, "check_commits", return_value=None)
         checker.start()
         self.addCleanup(checker.stop)
-        remotes = unittest.mock.patch.object(
-            push_guard.signoff, "configured_remotes", return_value=["origin"]
-        )
-        remotes.start()
-        self.addCleanup(remotes.stop)
 
     def test_merged_pr_absent_or_unchanged_remote_is_refused(self) -> None:
         for remote_sha in (ZERO, HEAD):
@@ -792,11 +805,6 @@ class BotReviewBodyTest(unittest.TestCase):
         checker = unittest.mock.patch.object(push_guard.signoff, "check_commits", return_value=None)
         checker.start()
         self.addCleanup(checker.stop)
-        remotes = unittest.mock.patch.object(
-            push_guard.signoff, "configured_remotes", return_value=["origin"]
-        )
-        remotes.start()
-        self.addCleanup(remotes.stop)
 
     def open_guard(self, reviews: list, comments: list) -> tuple[int, str, unittest.mock.Mock]:
         """Push a branch whose open pull request has the given activity."""
@@ -1123,11 +1131,6 @@ class StdinTest(unittest.TestCase):
         checker = unittest.mock.patch.object(push_guard.signoff, "check_commits", return_value=None)
         checker.start()
         self.addCleanup(checker.stop)
-        remotes = unittest.mock.patch.object(
-            push_guard.signoff, "configured_remotes", return_value=["origin"]
-        )
-        remotes.start()
-        self.addCleanup(remotes.stop)
 
     def test_stdin_deadline_fails_closed(self) -> None:
         release = threading.Event()
@@ -1212,11 +1215,6 @@ class RemoteTest(unittest.TestCase):
         checker = unittest.mock.patch.object(push_guard.signoff, "check_commits", return_value=None)
         checker.start()
         self.addCleanup(checker.stop)
-        remotes = unittest.mock.patch.object(
-            push_guard.signoff, "configured_remotes", return_value=["origin"]
-        )
-        remotes.start()
-        self.addCleanup(remotes.stop)
 
     def test_github_urls(self) -> None:
         for remote in (
@@ -1325,11 +1323,6 @@ class APIReaderTest(unittest.TestCase):
         checker = unittest.mock.patch.object(push_guard.signoff, "check_commits", return_value=None)
         checker.start()
         self.addCleanup(checker.stop)
-        remotes = unittest.mock.patch.object(
-            push_guard.signoff, "configured_remotes", return_value=["origin"]
-        )
-        remotes.start()
-        self.addCleanup(remotes.stop)
 
     def test_newest_head_query_hostname_and_timeout(self) -> None:
         """The API reader queries repository metadata and newest head pull requests."""
@@ -1579,16 +1572,16 @@ class APIReaderTest(unittest.TestCase):
                 self.assertLessEqual(t, 20)
 
 
-class RemoteReadFailClosedTest(unittest.TestCase):
-    """Refuse before sign-off checks when configured remotes cannot be read."""
+class DestinationTipsFailClosedTest(unittest.TestCase):
+    """Refuse before sign-off checks when destination tips cannot be listed."""
 
-    def test_configured_remotes_error_refuses_before_signoff(self) -> None:
-        """Return exit two and skip sign-off when git remote fails in named-remote mode."""
+    def test_destination_tips_error_refuses_before_signoff(self) -> None:
+        """Return exit two and skip sign-off when destination tips listing fails."""
         with (
             unittest.mock.patch.object(
                 push_guard.signoff,
-                "configured_remotes",
-                side_effect=ValueError("git remote failed: TimeoutExpired"),
+                "destination_tips",
+                side_effect=ValueError("git ls-remote exited 128"),
             ),
             unittest.mock.patch.object(
                 push_guard.signoff, "check_commits", side_effect=AssertionError("unexpected")
@@ -1597,96 +1590,97 @@ class RemoteReadFailClosedTest(unittest.TestCase):
         ):
             status, _, err = guard(unittest.mock.Mock(return_value="[]"), update())
         self.assertEqual(status, 2)
-        self.assertIn("push_guard: cannot read configured remotes:", err)
+        self.assertIn("push_guard: cannot list destination tips: git ls-remote exited 128", err)
         self.assertIn("refusing (fail closed)", err)
         checker.assert_not_called()
 
-    def test_configured_remotes_over_cap_refuses_before_signoff(self) -> None:
-        """Return exit two and skip sign-off when configured remotes exceed the cap."""
-        cap = push_guard.signoff.MAX_REMOTES
+    def test_destination_count_cap_and_boundary(self) -> None:
+        """Raise past the destination cap and call destination_tips once per distinct URL."""
+        with unittest.mock.patch.object(push_guard.signoff, "MAX_REMOTES", 2):
+            with unittest.mock.patch.object(
+                push_guard.signoff, "destination_tips", return_value=()
+            ) as tips:
+                result = push_guard.destination_tip_sets(["u1", "u2", "u1"])
+            self.assertEqual(result, ((), ()))
+            self.assertEqual(
+                tips.call_args_list, [unittest.mock.call("u1"), unittest.mock.call("u2")]
+            )
+            tips.reset_mock()
+            with self.assertRaisesRegex(ValueError, "more than 2 destinations"):
+                push_guard.destination_tip_sets(["u1", "u2", "u3"])
+            tips.assert_not_called()
+
+    def test_tag_deletion_and_empty_pushes_list_no_tips(self) -> None:
+        """Return zero without listing tips when no branch update is present."""
         with (
             unittest.mock.patch.object(
                 push_guard.signoff,
-                "configured_remotes",
-                side_effect=ValueError(f"more than {cap} remotes"),
+                "destination_tips",
+                side_effect=AssertionError("unexpected ls-remote"),
             ),
             unittest.mock.patch.object(
                 push_guard.signoff, "check_commits", side_effect=AssertionError("unexpected")
-            ) as checker,
-            unittest.mock.patch("sys.stdin", io.StringIO(update())),
+            ),
         ):
-            status, _, err = guard(unittest.mock.Mock(return_value="[]"), update())
-        self.assertEqual(status, 2)
-        self.assertIn("push_guard: cannot read configured remotes:", err)
-        self.assertIn("refusing (fail closed)", err)
-        checker.assert_not_called()
+            with self.subTest("empty stdin"):
+                status, _, _ = guard(
+                    unittest.mock.Mock(side_effect=AssertionError("unexpected PR read")), ""
+                )
+                self.assertEqual(status, 0)
+            with self.subTest("tag deletion and tag push"):
+                lines = update(local_sha=ZERO) + f"refs/tags/v1 {LOCAL} refs/tags/v1 {ZERO}\n"
+                status, _, _ = guard(
+                    unittest.mock.Mock(side_effect=AssertionError("unexpected PR read")), lines
+                )
+                self.assertEqual(status, 0)
 
 
-class SignoffConsideredRemotesTest(unittest.TestCase):
-    """Record which remote scope push_guard passes to the sign-off reader."""
+class SignoffTipSetsTest(unittest.TestCase):
+    """Record which destination tips push_guard passes to the sign-off reader."""
 
-    def test_named_remote_passes_destination_only(self) -> None:
-        """Pass only the push destination when it is a configured remote name."""
+    def test_named_remote_lists_tips_of_remote_url(self) -> None:
+        """List tips of the named remote URL and pass them as tip_sets to check_commits."""
+        tip = ("a" * 40,)
         with (
+            unittest.mock.patch.object(
+                push_guard.signoff, "destination_tips", return_value=tip
+            ) as tips,
             unittest.mock.patch.object(
                 push_guard.signoff, "check_commits", return_value=None
             ) as checker,
-            unittest.mock.patch.object(
-                push_guard.signoff, "configured_remotes", return_value=["origin", "fork"]
-            ),
-            unittest.mock.patch.object(
-                push_guard.signoff, "has_default_fetch_refspecs", return_value=True
-            ),
-            unittest.mock.patch.object(push_guard.signoff, "remote_fetch_url", return_value=REMOTE),
         ):
             status, _, _ = guard(unittest.mock.Mock(return_value="[]"), update())
         self.assertEqual(status, 0)
-        self.assertEqual(
-            checker.call_args.kwargs.get("considered_remotes"),
-            ["origin"],
-        )
+        tips.assert_called_once_with(REMOTE)
+        self.assertEqual(checker.call_args.kwargs["tip_sets"], (tip,))
 
-    def test_bare_url_passes_empty_considered_remote_list(self) -> None:
-        """Pass an empty considered-remote list for a bare URL not named in git remote."""
-        bare = "https://github.com/vidiko/ffmpeg-patches.git"
+    def test_from_config_lists_tips_of_each_distinct_push_url(self) -> None:
+        """List tips of each distinct push URL in configuration mode."""
+        tip = ("a" * 40,)
+        other = "https://github.com/o/r"
         with (
+            unittest.mock.patch.object(
+                push_guard.signoff, "destination_tips", return_value=tip
+            ) as tips,
             unittest.mock.patch.object(
                 push_guard.signoff, "check_commits", return_value=None
             ) as checker,
-            unittest.mock.patch.object(
-                push_guard.signoff, "configured_remotes", return_value=["origin"]
-            ),
-            unittest.mock.patch("sys.stdin", io.StringIO(update())),
         ):
-            status, _, _ = capture_main(
-                lambda argv: push_guard.main(argv, unittest.mock.Mock(return_value="[]")),
-                bare,
-                bare,
-            )
+            config = unittest.mock.Mock(return_value={"origin": [REMOTE, other], "fork": [REMOTE]})
+            status, _, _ = config_guard(unittest.mock.Mock(return_value="[]"), config, update())
         self.assertEqual(status, 0)
-        self.assertEqual(checker.call_args.kwargs.get("considered_remotes"), [])
-
-    def test_from_config_passes_no_considered_remote_list(self) -> None:
-        """Pass None as considered_remotes in --from-config mode."""
-        with unittest.mock.patch.object(
-            push_guard.signoff, "check_commits", return_value=None
-        ) as checker:
-            status, _, _ = config_guard(
-                unittest.mock.Mock(return_value="[]"), lambda: {"origin": [REMOTE]}, update()
-            )
-        self.assertEqual(status, 0)
-        self.assertIsNone(checker.call_args.kwargs.get("considered_remotes"))
+        self.assertEqual(
+            tips.call_args_list, [unittest.mock.call(REMOTE), unittest.mock.call(other)]
+        )
+        self.assertEqual(checker.call_args.kwargs["tip_sets"], (tip, tip))
 
 
 class PrePushRecordTest(unittest.TestCase):
     """Parse pre-push records on Git's ASCII space fields only."""
 
     def setUp(self) -> None:
-        """Stub remote discovery so the record tests need no Git checkout."""
+        """Stub checkout state so the record tests need no Git checkout."""
         for attr, value in (
-            ("configured_remotes", ["origin"]),
-            ("has_default_fetch_refspecs", True),
-            ("remote_fetch_url", REMOTE),
             ("checked_out_head", "x"),
             ("checked_out_ref", "refs/heads/local"),
         ):
@@ -1702,7 +1696,7 @@ class PrePushRecordTest(unittest.TestCase):
         ) as checker:
             status, _, err = guard(unittest.mock.Mock(return_value="[]"), update(ref=name))
         self.assertEqual(status, 1, err)
-        checker.assert_called_once_with(LOCAL, ZERO, considered_remotes=["origin"])
+        checker.assert_called_once_with(LOCAL, ZERO, tip_sets=((),))
         self.assertIn(f"refusing branch {name}:", err)
 
     def test_wrong_field_count_fails_closed(self) -> None:
@@ -1878,7 +1872,7 @@ class SignoffPushTest(GitFixture):
             self.assertEqual(config_guard(self.reader, config, update(local_sha=sha) * 2)[0], 0)
         self.assertEqual(
             checker.call_args_list,
-            [unittest.mock.call(sha, ZERO, considered_remotes=None)] * 2,
+            [unittest.mock.call(sha, ZERO, tip_sets=((), ()))] * 2,
         )
         self.assertEqual(self.reader.call_count, 4)
 
@@ -1888,75 +1882,73 @@ class SignoffPushTest(GitFixture):
         self.assertEqual(self.run_guard("invalid updates", "https://example.invalid/o/r")[0], 2)
         self.reader.assert_not_called()
 
-    def test_named_remote_requires_matching_fetch_url(self) -> None:
-        """Refuse tracking-ref exclusions when REMOTE_URL differs from the remote fetch URL."""
-        fetch_url = "https://example.invalid/fetch.git"
-        push_url = "https://example.invalid/push.git"
-        other_url = "https://example.invalid/other.git"
-        self.git("remote", "add", "origin", fetch_url)
-        unsigned = self.commit("unsigned on origin", signed=False)
-        self.git("update-ref", "refs/remotes/origin/main", unsigned)
-        tip = self.commit("signed tip", signed=True)
-        self.reader = unittest.mock.Mock(return_value="[]")
-        self.git("remote", "set-url", "--push", "origin", push_url)
-        status, _, err = self.run_guard(update(local_sha=tip), push_url)
-        self.assertEqual(status, 1, err)
-        self.assertIn(unsigned, err)
-        self.git("config", "--unset-all", "remote.origin.pushurl")
-        self.git("remote", "set-url", "--add", "--push", "origin", fetch_url)
-        self.git("remote", "set-url", "--add", "--push", "origin", other_url)
-        status, _, err = self.run_guard(update(local_sha=tip), other_url)
-        self.assertEqual(status, 1, err)
-        self.assertIn(unsigned, err)
-        self.git("config", "--unset-all", "remote.origin.pushurl")
-        self.git("config", f"url.{push_url}.pushInsteadOf", fetch_url)
-        status, _, err = self.run_guard(update(local_sha=tip), push_url)
-        self.assertEqual(status, 1, err)
-        self.assertIn(unsigned, err)
-        self.git("config", "--unset", f"url.{push_url}.pushInsteadOf")
-        status, _, err = self.run_guard(update(local_sha=tip), fetch_url)
-        self.assertEqual(status, 0, err)
+    def bare(self, name: str) -> str:
+        """Create an empty bare repository under the fixture root and return its path."""
+        path = self.root / "remotes" / name
+        self.git("init", "--bare", "-q", "-b", "main", str(path))
+        return str(path)
 
-    def test_from_config_requires_matching_single_push_url(self) -> None:
-        """Refuse tracking-ref exclusions in --from-config when push URL differs from fetch URL."""
-        fetch_url = "https://example.invalid/fetch.git"
-        push_url = "https://example.invalid/push.git"
-        self.git("remote", "add", "origin", fetch_url)
-        unsigned = self.commit("unsigned on origin", signed=False)
-        self.git("update-ref", "refs/remotes/origin/main", unsigned)
-        tip = self.commit("signed tip", signed=True)
-        self.reader = unittest.mock.Mock(return_value="[]")
+    def config_run(self, lines: str) -> tuple[int, str, str]:
+        """Run the real --from-config guard from the isolated fixture repository."""
         previous = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
-        self.git("remote", "set-url", "--push", "origin", push_url)
-        with unittest.mock.patch("sys.stdin", io.StringIO(update(local_sha=tip))):
-            status, _, err = capture_main(
+        with unittest.mock.patch("sys.stdin", io.StringIO(lines)):
+            return capture_main(
                 lambda argv: push_guard.main(argv, self.reader, activity_reader=no_activity),
                 "--from-config",
             )
+
+    def test_set_url_destination_decides_in_named_mode(self) -> None:
+        """After set-url to B, B's tips decide; A's leftover tracking ref excludes nothing."""
+        a = self.bare("a.git")
+        b = self.bare("b.git")
+        unsigned = self.commit("unsigned on origin", signed=False)
+        self.git("push", "-q", a, "main")
+        self.git("remote", "add", "origin", a)
+        self.git("fetch", "-q", "origin")
+        self.git("remote", "set-url", "origin", b)
+        tip = self.commit("signed tip", signed=True)
+        self.reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
+        status, _, err = self.run_guard(update(local_sha=tip), b)
         self.assertEqual(status, 1, err)
         self.assertIn(unsigned, err)
-        self.git("config", "--unset", "remote.origin.pushurl")
-        with unittest.mock.patch("sys.stdin", io.StringIO(update(local_sha=tip))):
-            status, _, err = capture_main(
-                lambda argv: push_guard.main(argv, self.reader, activity_reader=no_activity),
-                "--from-config",
-            )
+        status, _, err = self.run_guard(update(local_sha=tip), a)
         self.assertEqual(status, 0, err)
 
-    def test_non_default_fetch_refspec_disables_remote_exclusion(self) -> None:
-        """Refuse against origin when another remote fetches into origin's tracking namespace."""
-        origin_url = "https://example.invalid/origin.git"
-        second_url = "https://example.invalid/second.git"
-        self.git("remote", "add", "origin", origin_url)
-        self.git("remote", "add", "second", second_url)
+    def test_set_url_destination_decides_in_config_mode(self) -> None:
+        """In --from-config mode every configured push URL's tips decide, unioned."""
+        a = self.bare("a.git")
+        b = self.bare("b.git")
+        unsigned = self.commit("unsigned on origin", signed=False)
+        self.git("push", "-q", a, "main")
+        self.git("remote", "add", "origin", a)
+        self.git("fetch", "-q", "origin")
+        self.git("remote", "set-url", "origin", b)
+        tip = self.commit("signed tip", signed=True)
+        self.reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
+        status, _, err = self.config_run(update(local_sha=tip))
+        self.assertEqual(status, 1, err)
+        self.assertIn(unsigned, err)
+        self.git("remote", "set-url", "origin", a)
+        status, _, err = self.config_run(update(local_sha=tip))
+        self.assertEqual(status, 0, err)
+        self.git("remote", "add", "mirror", b)
+        status, _, err = self.config_run(update(local_sha=tip))
+        self.assertEqual(status, 1, err)
+        self.assertIn(unsigned, err)
+
+    def test_tracking_ref_never_limits_history(self) -> None:
+        """A tracking ref filled from another remote's fetch refspec excludes nothing."""
+        a = self.bare("a.git")
+        self.git("remote", "add", "origin", a)
+        self.git("remote", "add", "second", "https://example.invalid/second.git")
         self.git("config", "remote.second.fetch", "+refs/heads/*:refs/remotes/origin/*")
         unsigned = self.commit("unsigned from second", signed=False)
         self.git("update-ref", "refs/remotes/origin/main", unsigned)
         tip = self.commit("signed tip", signed=True)
-        self.reader = unittest.mock.Mock(return_value="[]")
-        status, _, err = self.run_guard(update(local_sha=tip), origin_url)
+        self.reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
+        status, _, err = self.run_guard(update(local_sha=tip), a)
         self.assertEqual(status, 1, err)
         self.assertIn(unsigned, err)
 
@@ -2038,7 +2030,7 @@ class SignoffDeadlinePhaseTest(unittest.TestCase):
         now = [0.0]
         budgets: list[float] = []
 
-        def checker(line: str, considered: list[str] | None = None) -> int:
+        def checker(line: str, tip_sets: object = ((),)) -> int:
             """Spend delay seconds, then answer like the next scripted result."""
             now[0] += delay
             return signoff_results.pop(0) if signoff_results else 0
@@ -2082,7 +2074,7 @@ class SignoffDeadlinePhaseTest(unittest.TestCase):
     def test_passed_signoff_deadline_refuses_with_its_own_text(self) -> None:
         """Refuse with status 2 naming the sign-off deadline, before any pull request read."""
         clock = FakeClock()
-        run = empty_run(clock, 121)
+        run = local_commit_run(clock, 121)
         reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
         scope = functools.partial(push_guard.signoff.deadline_scope, clock=clock)
         with (

@@ -541,6 +541,16 @@ def destination_tip_sets(urls: Sequence[str]) -> tuple[tuple[str, ...], ...]:
     return tuple(tip_sets)
 
 
+def _resolve_parents(sha: str, head_sha: str | None) -> tuple[tuple[str, ...] | None, str]:
+    """Read commit parents for repair advice, returning (parents, note)."""
+    if not sha or sha == head_sha:
+        return None, ""
+    try:
+        return signoff.commit_parents(sha), ""
+    except ValueError as exc:
+        return None, f" (commit shape could not be read: {exc})"
+
+
 def check_signoff_update(line: str, tip_sets: Sequence[Sequence[str]] = ((),)) -> int:
     """Check sign-offs once per branch update, independently of remote hosting."""
     update = branch_update(line)
@@ -553,7 +563,13 @@ def check_signoff_update(line: str, tip_sets: Sequence[Sequence[str]] = ((),)) -
         amend_reaches = local_ref in ("HEAD", head_ref)
         head_sha = signoff.checked_out_head() if amend_reaches else None
         target = rewrite_target(local_ref, head_ref)
-        repair = signoff.repair_text(reason, rewrite_target=target, head_sha=head_sha)
+        sha = signoff.rejected_commit_sha(reason)
+        parents, note = _resolve_parents(sha, head_sha)
+        repair = signoff.repair_text(
+            reason, rewrite_target=target, head_sha=head_sha, parents=parents
+        )
+        if note:
+            repair += note
         print(f"push_guard: refusing branch {branch}: {reason}; {repair}", file=sys.stderr)
         return 1
     return 0

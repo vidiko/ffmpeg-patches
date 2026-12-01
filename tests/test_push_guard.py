@@ -1795,6 +1795,7 @@ class SignoffPushTest(GitFixture):
         self.assertIn("rewrite it in the history of branch topic", err)
         self.assertNotIn("history of branch review", err)
         self.assertIn(f"commit {unsigned} is not the checked-out tip of the pushed history", err)
+        self.assertIn("git rebase -i --root", err)
         self.assertNotIn("--amend", err)
 
     def test_rewrite_target_names(self) -> None:
@@ -2005,6 +2006,7 @@ class SignoffPushTest(GitFixture):
         self.assertEqual(status, 1, err)
         self.assertIn(f"commit {ancestor} is not the checked-out tip of the pushed history", err)
         self.assertIn("rewrite it in the history of branch main", err)
+        self.assertIn("git rebase -i --root", err)
         self.assertNotIn("--amend", err)
         head_unsigned = self.commit("unsigned head", signed=False)
         status, _, err = self.run_guard(
@@ -2018,6 +2020,38 @@ class SignoffPushTest(GitFixture):
         self.assertEqual(status, 1, err)
         self.assertIn("amend with the sign-off option (git commit --amend --signoff)", err)
         self.assertNotIn("is not the checked-out tip", err)
+
+    def test_pre_push_merge_ancestor_uses_rebase_merges(self) -> None:
+        """Merge ancestor repair uses rebase-merges with the first parent SHA."""
+        merge = self.merge(False)
+        first = self.git("rev-parse", f"{merge}^1")
+        tip = self.commit("signed tip", signed=True)
+        self.reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
+        status, _, err = self.run_guard(
+            update(local_sha=tip, ref=BRANCH, local_ref="refs/heads/main")
+        )
+        self.assertEqual(status, 1, err)
+        self.assertIn(f"commit {merge} is not the checked-out tip", err)
+        self.assertIn(f"git rebase -i --rebase-merges {first}", err)
+        self.assertIn("merge -c", err)
+        self.assertNotIn("--amend", err)
+
+    def test_pre_push_parent_read_failure_notes_error(self) -> None:
+        """Failed parent read appends the error to repair advice without amending."""
+        ancestor = self.commit("unsigned ancestor", signed=False)
+        tip = self.commit("signed tip", signed=True)
+        self.reader = unittest.mock.Mock(side_effect=AssertionError("unexpected PR read"))
+        with unittest.mock.patch.object(
+            push_guard.signoff, "commit_parents", side_effect=ValueError("probe")
+        ):
+            status, _, err = self.run_guard(
+                update(local_sha=tip, ref=BRANCH, local_ref="refs/heads/main")
+            )
+        self.assertEqual(status, 1, err)
+        self.assertIn("rewrite it in the history of branch main", err)
+        self.assertIn("probe", err)
+        self.assertIn(f"commit {ancestor} is not the checked-out tip of the pushed history", err)
+        self.assertNotIn("--amend", err)
 
 
 class SignoffDeadlinePhaseTest(unittest.TestCase):

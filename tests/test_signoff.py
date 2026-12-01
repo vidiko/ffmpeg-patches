@@ -18,6 +18,7 @@ from pathlib import Path
 
 from scripts import signoff
 from tests.helpers import capture_main
+from tests.revert_proof_helpers import configure_ssh_signing
 
 ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = "Signoff Fixture <signoff@example.invalid>"
@@ -217,6 +218,71 @@ class MessageTest(GitFixture):
             with self.subTest(reason=reason):
                 self.assertIn("exactly one Signed-off-by", signoff.repair_text(reason))
 
+    def test_repair_text_non_tip_parent_variants(self) -> None:
+        """Verify repair_text selects the correct rebase advice by parent count."""
+        sha = "d" * 40
+        missing = signoff.judge([], IDENTITY)
+        reason = f"commit {sha}: {missing}"
+        root_text = signoff.repair_text(
+            reason, rewrite_target="branch main", head_sha="other", parents=()
+        )
+        self.assertIn("git rebase -i --root", root_text)
+        self.assertIn(sha, root_text)
+        self.assertIn("branch main", root_text)
+        self.assertNotIn("--amend", root_text)
+        merge_text = signoff.repair_text(
+            reason,
+            rewrite_target="branch main",
+            head_sha="other",
+            parents=("e" * 40, "f" * 40),
+        )
+        self.assertIn(f"git rebase -i --rebase-merges {'e' * 40}", merge_text)
+        self.assertIn("merge -c", merge_text)
+        self.assertNotIn("--amend", merge_text)
+        single_text = signoff.repair_text(
+            reason, rewrite_target="branch main", head_sha="other", parents=("e" * 40,)
+        )
+        default_text = signoff.repair_text(reason, rewrite_target="branch main", head_sha="other")
+        self.assertEqual(single_text, default_text)
+        tip_root = signoff.repair_text(
+            reason, rewrite_target="branch main", head_sha=sha, parents=()
+        )
+        tip_default = signoff.repair_text(reason, rewrite_target="branch main", head_sha=sha)
+        self.assertEqual(tip_root, tip_default)
+        tip_merge = signoff.repair_text(
+            reason,
+            rewrite_target="branch main",
+            head_sha=sha,
+            parents=("e" * 40, "f" * 40),
+        )
+        self.assertEqual(tip_merge, tip_default)
+
+    def test_commit_parents(self) -> None:
+        """Verify commit_parents returns correct parent tuples for root, linear, and merge."""
+        root = self.commit("root")
+        self.assertEqual(signoff.commit_parents(root, cwd=str(self.root)), ())
+        second = self.commit("second")
+        self.assertEqual(signoff.commit_parents(second, cwd=str(self.root)), (root,))
+        merge = self.merge(True)
+        parents = signoff.commit_parents(merge, cwd=str(self.root))
+        self.assertEqual(len(parents), 2)
+        self.assertEqual(parents[0], self.git("rev-parse", f"{merge}^1"))
+        self.assertEqual(parents[1], self.git("rev-parse", f"{merge}^2"))
+        with self.assertRaises(ValueError):
+            signoff.commit_parents("0" * 40, cwd=str(self.root))
+
+    def test_commit_parents_ignores_show_signature(self) -> None:
+        """Verify commit_parents ignores log.showSignature and returns only parent SHAs."""
+        configure_ssh_signing(self.root, self.root)
+        self.git("config", "commit.gpgsign", "true")
+        self.git("config", "log.showSignature", "true")
+        merge = self.merge(True)
+        parents = signoff.commit_parents(merge, cwd=str(self.root))
+        self.assertEqual(
+            parents,
+            (self.git("rev-parse", f"{merge}^1"), self.git("rev-parse", f"{merge}^2")),
+        )
+
     def test_committer_identity_is_the_expected_identity(self) -> None:
         """Accept the committer-email trailer and refuse the user-email trailer."""
         self.git("config", "committer.email", "committer@example.invalid")
@@ -411,9 +477,79 @@ class MessageTest(GitFixture):
         self.git("config", "core.commentString", "//")
         self.assertEqual(signoff.effective_comment_prefix(str(self.root)), "//")
 
+    def test_effective_comment_prefix_auto_raises(self) -> None:
+        """effective_comment_prefix raises ValueError when the effective value is auto."""
+        for key, val in [
+            ("core.commentChar", "auto"),
+            ("core.commentString", "auto"),
+            ("core.commentChar", "AUTO"),
+        ]:
+            with self.subTest(key=key, val=val):
+                self.git("config", "--add", key, val)
+                with self.assertRaises(ValueError) as ctx:
+                    signoff.effective_comment_prefix(str(self.root))
+                self.assertIn("auto", str(ctx.exception))
+
+    def test_effective_comment_prefix_auto_then_explicit(self) -> None:
+        """effective_comment_prefix returns the explicit value when set after auto."""
+        self.git("config", "core.commentChar", "auto")
+        self.git("config", "core.commentString", "//")
+        self.assertEqual(signoff.effective_comment_prefix(str(self.root)), "//")
+
+    def test_editor_commit_auto_prefix_refused(self) -> None:
+        """A commit-msg hook refuses with cannot-decide when commentChar is auto."""
+        self.commit("initial")
+        before = self.git("rev-parse", "HEAD")
+        head = "# Please enter the commit message\n\n" + TRAILER + "\n"
+        result = self._run_editor_commit("core.commentChar", "auto", head)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot decide", result.stderr)
+        self.assertIn("auto", result.stderr)
+        after = self.git("rev-parse", "HEAD")
+        self.assertEqual(before, after)
+
 
 class CommitRangeTest(GitFixture):
     """Check ordinary and merge commits through real bounded Git history reads."""
+
+    def test_scissors_message_with_helper_prefix(self) -> None:
+        """Scissors line above sign-off is preserved when using a control-char prefix."""
+        msg = (
+            "Subject\n\n# ------------------------ >8 ------------------------\nkeep\n\n"
+            + TRAILER
+            + "\n"
+        )
+        prefix = signoff._pick_comment_prefix(msg)
+        self.assertEqual(
+            signoff.message_values(msg, str(self.root), comment_prefix=prefix), [IDENTITY]
+        )
+        self.assertEqual(signoff.message_values(msg, str(self.root)), [])
+
+    def test_pick_comment_prefix_boundary(self) -> None:
+        """Helper skips a candidate that starts a line and raises when all are used."""
+        msg = "\x01 note\n\n" + TRAILER + "\n"
+        prefix = signoff._pick_comment_prefix(msg)
+        self.assertEqual(prefix, "\x02")
+        self.assertEqual(
+            signoff.message_values(msg, str(self.root), comment_prefix=prefix), [IDENTITY]
+        )
+        all_used = "".join(f"{c} w{i}\n" for i, c in enumerate(signoff._COMMENT_PREFIX_CANDIDATES))
+        with self.assertRaises(ValueError):
+            signoff._pick_comment_prefix(all_used)
+
+    def test_check_commits_scissors_stored_commit(self) -> None:
+        """check_commits accepts a stored commit whose message contains a scissors line."""
+        self.git("config", "core.commentChar", ";")
+        msg = (
+            "Subject\n\n# ------------------------ >8 ------------------------\nkeep\n\n"
+            + TRAILER
+            + "\n"
+        )
+        path = self.root / "msg.txt"
+        path.write_text(msg, encoding="utf-8")
+        self.git("commit", "--allow-empty", "--cleanup=strip", "-F", str(path))
+        sha = self.git("rev-parse", "HEAD")
+        self.assertIsNone(signoff.check_commits(sha, ZERO, str(self.root)))
 
     def test_checked_out_ref_branch_and_detached(self) -> None:
         """checked_out_ref returns the branch ref or None when detached."""
@@ -518,6 +654,70 @@ class CommitRangeTest(GitFixture):
         with unittest.mock.patch.object(signoff, "_start_log", wraps=signoff._start_log) as log:
             self.assertIsNone(signoff.check_commits(sha, ZERO, str(self.root), tip_sets=[(sha,)]))
         self.assertEqual(log.call_count, 0)
+
+    def test_partial_clone_tip_does_not_trigger_lazy_fetch(self) -> None:
+        """Verify that a partial clone tip absent locally does not trigger a lazy fetch."""
+        source = self.root / "source.git"
+        self.git("init", "-q", "--bare", str(source))
+        self.git("-C", str(source), "config", "uploadpack.allowFilter", "true")
+        self.commit("base")
+        self.git("push", "-q", str(source), "HEAD:refs/heads/main")
+        clone = self.root / "clone"
+        self.git(
+            "-c",
+            "protocol.file.allow=always",
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            f"file://{source}",
+            str(clone),
+        )
+        self.git("-C", str(clone), "config", "user.name", "Signoff Fixture")
+        self.git("-C", str(clone), "config", "user.email", "signoff@example.invalid")
+        self.git("-C", str(clone), "config", "protocol.file.allow", "always")
+        self.git("-C", str(clone), "commit", "--allow-empty", "-qm", "local work", "--signoff")
+        local = self.git("-C", str(clone), "rev-parse", "HEAD")
+        remote_only = self.commit("remote only")
+        self.git("push", "-q", str(source), "HEAD:refs/heads/other")
+        probe_env = {**self.env, "GIT_NO_LAZY_FETCH": "1"}
+        probe = subprocess.run(  # nosec B603 B607 - local fixture argv, no shell, timeout set.
+            ["git", "-C", str(clone), "cat-file", "-e", remote_only],
+            env=probe_env,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertNotEqual(probe.returncode, 0)
+        trace_file = self.root / "trace.txt"
+        with unittest.mock.patch.dict(os.environ, {"GIT_TRACE": str(trace_file)}):
+            result = signoff.introduced_commits(local, ZERO, str(clone), tip_sets=[(remote_only,)])
+        self.assertIn(local, result)
+        trace_text = ""
+        if trace_file.exists():
+            trace_text = trace_file.read_text(encoding="utf-8")
+        self.assertFalse(any("fetch" in line for line in trace_text.splitlines()))
+        probe2 = subprocess.run(  # nosec B603 B607 - local fixture argv, no shell, timeout set.
+            ["git", "-C", str(clone), "cat-file", "-e", remote_only],
+            env=probe_env,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertNotEqual(probe2.returncode, 0)
+
+    def test_rev_list_introduced_passes_no_lazy_fetch_env(self) -> None:
+        """Verify that _rev_list_introduced passes GIT_NO_LAZY_FETCH in both git calls."""
+        sha = "a" * 40
+        with (
+            unittest.mock.patch.object(signoff, "_run_git", side_effect=[sha, ""]) as mock_run,
+            unittest.mock.patch.dict(os.environ, {"KEEP_ME": "1"}),
+        ):
+            signoff.introduced_commits(sha, ZERO, str(self.root))
+        self.assertEqual(mock_run.call_count, 2)
+        for call in mock_run.call_args_list:
+            env = call.kwargs.get("env") or {}
+            self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
+            self.assertEqual(env.get("KEEP_ME"), "1")
 
     def test_pushed_sha_must_be_a_local_commit(self) -> None:
         """Refuse a pushed sha that is not a local commit instead of reporting no history."""
@@ -736,6 +936,24 @@ class CommitRangeTest(GitFixture):
             signoff.check_commits(sha, ZERO, str(self.root))
         self.assertTrue(fake.killed)
         self.assertEqual(fake.waits, [signoff.GIT_TIMEOUT])
+        self.assertTrue(fake.stdout.closed)
+
+    def test_timeout_kill_reaps_git_and_raises_value_error(self) -> None:
+        """A timed-out wait is reaped with a second wait before raising ValueError."""
+        fake = FakeLogProcess(b"", timeout_waits=1)
+        with self.assertRaisesRegex(ValueError, "git log did not exit"):
+            signoff._finish_log(fake, True)
+        self.assertTrue(fake.killed)
+        self.assertEqual(fake.waits, [signoff.GIT_TIMEOUT, signoff.GIT_TIMEOUT])
+        self.assertTrue(fake.stdout.closed)
+
+    def test_double_timeout_still_raises_value_error(self) -> None:
+        """Two consecutive timed-out waits still raise ValueError, not TimeoutExpired."""
+        fake = FakeLogProcess(b"", timeout_waits=2)
+        with self.assertRaisesRegex(ValueError, "git log did not exit"):
+            signoff._finish_log(fake, True)
+        self.assertTrue(fake.killed)
+        self.assertEqual(fake.waits, [signoff.GIT_TIMEOUT, signoff.GIT_TIMEOUT])
         self.assertTrue(fake.stdout.closed)
 
     def test_log_records_order_and_count(self) -> None:
@@ -987,23 +1205,26 @@ class DestinationTipsTest(GitFixture):
 
     def test_destination_tips_line_cap_and_allow_list(self) -> None:
         """Enforce the line cap and reject lines outside the allow-list."""
+        url = "https://example.invalid/x.git"
         sha = "a" * 40
         lines = [f"{sha}\trefs/heads/b{index}" for index in range(signoff.MAX_TIPS)]
-        with unittest.mock.patch.object(signoff, "_run_git", return_value="\n".join(lines) + "\n"):
-            self.assertEqual(signoff.destination_tips("https://example.invalid/x.git"), (sha,))
+        with unittest.mock.patch.object(
+            signoff, "_run_git", side_effect=[url + "\n", "\n".join(lines) + "\n"]
+        ):
+            self.assertEqual(signoff.destination_tips(url), (sha,))
         overflow = lines + [f"{sha}\trefs/heads/b{signoff.MAX_TIPS}"]
         with (
             unittest.mock.patch.object(
-                signoff, "_run_git", return_value="\n".join(overflow) + "\n"
+                signoff, "_run_git", side_effect=[url + "\n", "\n".join(overflow) + "\n"]
             ),
             self.assertRaisesRegex(ValueError, f"more than {signoff.MAX_TIPS} destination refs"),
         ):
-            signoff.destination_tips("https://example.invalid/x.git")
+            signoff.destination_tips(url)
         tag_sha = "b" * 64
         with unittest.mock.patch.object(
-            signoff, "_run_git", return_value=f"{tag_sha}\trefs/tags/v1\n"
+            signoff, "_run_git", side_effect=[url + "\n", f"{tag_sha}\trefs/tags/v1\n"]
         ):
-            self.assertEqual(signoff.destination_tips("https://example.invalid/x.git"), (tag_sha,))
+            self.assertEqual(signoff.destination_tips(url), (tag_sha,))
         bad_lines = [
             f"{sha}\tHEAD",
             f"{sha}\trefs/pull/1/head",
@@ -1011,24 +1232,62 @@ class DestinationTipsTest(GitFixture):
             f"{'a' * 39}\trefs/heads/x",
             f"{sha} refs/heads/x",
             f"{sha}\trefs/heads/x y",
+            f"{sha}\trefs/heads/x\x7fy",
         ]
         for line in bad_lines:
             with (
                 self.subTest(line=line),
-                unittest.mock.patch.object(signoff, "_run_git", return_value=line + "\n"),
+                unittest.mock.patch.object(
+                    signoff, "_run_git", side_effect=[url + "\n", line + "\n"]
+                ),
                 self.assertRaisesRegex(ValueError, "unexpected ls-remote output line"),
             ):
-                signoff.destination_tips("https://example.invalid/x.git")
+                signoff.destination_tips(url)
 
     def test_destination_tips_disables_prompts_and_ends_options(self) -> None:
         """Verify ls-remote uses --end-of-options and disables terminal prompts."""
         url = "https://example.invalid/x.git"
-        with unittest.mock.patch.object(signoff, "_run_git", return_value="") as mock_run:
+        with unittest.mock.patch.object(
+            signoff, "_run_git", side_effect=[url + "\n", ""]
+        ) as mock_run:
             self.assertEqual(signoff.destination_tips(url), ())
-        args = mock_run.call_args[0][0]
-        self.assertEqual(args, ["ls-remote", "--branches", "--tags", "--end-of-options", url])
-        env = mock_run.call_args[1]["env"]
-        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(mock_run.call_count, 2)
+        get_url_args = mock_run.call_args_list[0][0][0]
+        self.assertEqual(get_url_args, ["ls-remote", "--get-url", "--end-of-options", url])
+        list_args = mock_run.call_args_list[1][0][0]
+        self.assertEqual(list_args, ["ls-remote", "--heads", "--tags", "--end-of-options", url])
+        for call in mock_run.call_args_list:
+            self.assertEqual(call[1]["env"]["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_destination_tips_accepts_nobreak_space_in_ref(self) -> None:
+        """Accept a ref name containing U+00A0 (NO-BREAK SPACE)."""
+        url = "https://example.invalid/x.git"
+        sha = "c" * 40
+        line = f"{sha}\trefs/heads/a\u00a0b"
+        with unittest.mock.patch.object(signoff, "_run_git", side_effect=[url + "\n", line + "\n"]):
+            self.assertEqual(signoff.destination_tips(url), (sha,))
+
+    def test_destination_tips_refuses_insteadof_rewrite(self) -> None:
+        """Refuse when insteadOf rewrites the destination URL to a different path."""
+        a = self.bare("a.git")
+        b = self.bare("b.git")
+        self.git("config", f"url.{b}.insteadOf", a)
+        with self.assertRaisesRegex(ValueError, "insteadOf"):
+            signoff.destination_tips(a, str(self.root))
+        self.assertEqual(signoff.destination_tips(b, str(self.root)), ())
+
+    def test_destination_tips_refuses_when_get_url_differs(self) -> None:
+        """Raise ValueError when --get-url output differs from the given URL."""
+        url = "https://example.invalid/x.git"
+        rewritten = "https://example.invalid/y.git"
+        with (
+            unittest.mock.patch.object(
+                signoff, "_run_git", side_effect=[rewritten + "\n"]
+            ) as mock_run,
+            self.assertRaisesRegex(ValueError, "insteadOf"),
+        ):
+            signoff.destination_tips(url)
+        self.assertEqual(mock_run.call_count, 1)
 
     def test_remote_tracking_ref_never_limits_history(self) -> None:
         """Remote-tracking refs never limit history even when a configured remote exists."""
@@ -1091,21 +1350,32 @@ class _BlockingStream:
 class FakeLogProcess:
     """A fake Popen that serves pre-baked log output and records kill and wait calls."""
 
-    def __init__(self, raw: bytes, returncode: int = 0) -> None:
-        """Store the raw output and return code for the fake process."""
-        self.stdout = _PositionTrackingBytesIO(raw)
+    def __init__(
+        self,
+        raw: bytes,
+        returncode: int = 0,
+        *,
+        stdout: _PositionTrackingBytesIO | _BlockingStream | None = None,
+        timeout_waits: int = 0,
+    ) -> None:
+        """Store the raw output, return code, and optional stdout and timeout behaviour."""
+        self.stdout = stdout if stdout is not None else _PositionTrackingBytesIO(raw)
         self.status = returncode
         self.returncode: int | None = None
         self.killed = False
         self.waits: list[float | None] = []
+        self._timeout_waits = timeout_waits
 
     def kill(self) -> None:
         """Mark the process as killed."""
         self.killed = True
 
     def wait(self, timeout: float | None = None) -> int:
-        """Record the timeout, set returncode, and return the stored status."""
+        """Record the timeout, optionally raise, set returncode, and return status."""
         self.waits.append(timeout)
+        if self._timeout_waits > 0:
+            self._timeout_waits -= 1
+            raise subprocess.TimeoutExpired(cmd="git", timeout=timeout)
         self.returncode = self.status
         return self.status
 
@@ -1115,8 +1385,7 @@ class BlockingLogProcess(FakeLogProcess):
 
     def __init__(self) -> None:
         """Serve a blocking stdout and no exit status."""
-        super().__init__(b"")
-        self.stdout = _BlockingStream()
+        super().__init__(b"", stdout=_BlockingStream())
 
     def kill(self) -> None:
         """Mark the process killed and release its stdout."""

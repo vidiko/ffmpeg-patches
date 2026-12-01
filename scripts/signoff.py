@@ -72,10 +72,11 @@ LOG_ARGS = (
 MAX_STDIN_PATH_BYTES = 4096
 MAX_REMOTES = 1000
 MAX_TIPS = 10000
-_TIP_LINE = re.compile(r"(?P<sha>[0-9a-f]{40}|[0-9a-f]{64})\trefs/(?:heads|tags)/\S+")
+_TIP_LINE = re.compile(r"(?P<sha>[0-9a-f]{40}|[0-9a-f]{64})\trefs/(?:heads|tags)/[^\x00-\x20\x7f]+")
 GIT_TIMEOUT = 10
 SIGNOFF_DEADLINE = 120
 SEPARATOR_PIN = ("trailer.separators=:",)
+_COMMENT_PREFIX_CANDIDATES = ("\x01", "\x02", "\x03")
 IDENTITY_PIN = ("user.useConfigOnly=true",)
 REASON_MISSING = "no Signed-off-by trailer"
 REPAIR_COMMIT_MSG_MISSING = (
@@ -225,7 +226,23 @@ def effective_comment_prefix(cwd: str | None = None) -> str | None:
         return None
     last = entries[-1]
     value = last.split("\n", 1)[1] if "\n" in last else ""
-    return value if value else None
+    if not value:
+        return None
+    if value.lower() == "auto":
+        raise ValueError(
+            "core.commentChar/core.commentString is set to 'auto'; "
+            "the hook cannot see the editor buffer Git picks the prefix from; "
+            "set an explicit core.commentChar or core.commentString"
+        )
+    return value
+
+
+def _pick_comment_prefix(message: str) -> str:
+    """Return a control-character prefix that starts no line of the message."""
+    for candidate in _COMMENT_PREFIX_CANDIDATES:
+        if not any(line.startswith(candidate) for line in message.splitlines()):
+            return candidate
+    raise ValueError("no safe comment prefix candidate found")
 
 
 def message_values(
@@ -261,12 +278,49 @@ def checked_out_ref(cwd: str | None = None) -> str | None:
     return _read_head(["symbolic-ref", "--quiet", "HEAD"], cwd)
 
 
-def _rejected_commit_sha(reason: str) -> str:
+def rejected_commit_sha(reason: str) -> str:
     """Extract the commit SHA prefix added by check_commits, if present."""
     prefix, separator, _ = reason.partition(": ")
     if separator and prefix.startswith("commit "):
         return prefix.removeprefix("commit ")
     return ""
+
+
+def commit_parents(sha: str, cwd: str | None = None) -> tuple[str, ...]:
+    """Return the parent SHAs of one commit in Git parent order, empty for a root."""
+    output = git(
+        ["log", "--format=%P", "-1", "--no-show-signature", "--end-of-options", sha],
+        cwd=cwd,
+    )
+    return tuple(output.split())
+
+
+def _non_tip_repair(sha: str, target: str, parents: Sequence[str] | None) -> str:
+    """Build the repair text for a rejected commit that is not the checked-out tip."""
+    if parents is None or len(parents) == 1:
+        return (
+            f"commit {sha} is not the checked-out tip of the pushed history, so amend "
+            f"does not reach it; rewrite it in the history of {target} (for "
+            "example an interactive rebase from its parent that stops at it), give it "
+            "exactly one Signed-off-by trailer with the expected identity, then push "
+            "again"
+        )
+    if not parents:
+        return (
+            f"commit {sha} is not the checked-out tip of the pushed history, so amend "
+            f"does not reach it; rewrite it in the history of {target} (for example "
+            "git rebase -i --root, mark that commit for reword or edit), give it "
+            "exactly one Signed-off-by trailer with the expected identity, then push "
+            "again"
+        )
+    return (
+        f"commit {sha} is not the checked-out tip of the pushed history, so amend "
+        f"does not reach it; rewrite it in the history of {target} (for example "
+        f"git rebase -i --rebase-merges {parents[0]}, change that merge's "
+        "merge -C todo line to merge -c so its message opens for editing; a plain "
+        "interactive rebase drops merges), give it exactly one Signed-off-by trailer "
+        "with the expected identity, then push again"
+    )
 
 
 def repair_text(
@@ -275,20 +329,15 @@ def repair_text(
     site: str = "pre-push",
     rewrite_target: str | None = None,
     head_sha: str | None = None,
+    parents: Sequence[str] | None = None,
 ) -> str:
     """Choose the corrective instruction by refusal site and rejected commit position."""
     missing = REASON_MISSING in reason
     if site == "commit-msg":
         return REPAIR_COMMIT_MSG_MISSING if missing else REPAIR_COMMIT_MSG_EDIT
-    sha = _rejected_commit_sha(reason)
+    sha = rejected_commit_sha(reason)
     if rewrite_target is not None and (not sha or sha != head_sha):
-        return (
-            f"commit {sha} is not the checked-out tip of the pushed history, so amend "
-            f"does not reach it; rewrite it in the history of {rewrite_target} (for "
-            "example an interactive rebase from its parent that stops at it), give it "
-            "exactly one Signed-off-by trailer with the expected identity, then push "
-            "again"
-        )
+        return _non_tip_repair(sha, rewrite_target, parents)
     return REPAIR_MISSING if missing else REPAIR_EDIT
 
 
@@ -304,10 +353,18 @@ def judge(values: list[str], expected: str) -> str | None:
 
 
 def destination_tips(url: str, cwd: str | None = None) -> tuple[str, ...]:
-    """List branch and tag tips from the destination URL, no prompts, allow-listed."""
+    """List branch and tag tips from the destination URL, refusing insteadOf rewrites."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    resolved = _run_git(
+        ["ls-remote", "--get-url", "--end-of-options", url],
+        cwd=cwd,
+        env=env,
+    ).rstrip("\n")
+    if resolved != url:
+        raise ValueError(f"URL rewritten by insteadOf: {url!r} -> {resolved!r}")
+    # --heads: Git 2.32+ spelling; deprecated since 2.46, pinned by argv test.
     out = _run_git(
-        ["ls-remote", "--branches", "--tags", "--end-of-options", url],
+        ["ls-remote", "--heads", "--tags", "--end-of-options", url],
         cwd=cwd,
         env=env,
     )
@@ -363,20 +420,25 @@ def _rev_list_introduced(
     cwd: str | None,
 ) -> list[str]:
     """List commits reachable from local_sha but absent from the tips and advertised head."""
-    known = git(
+    # Prevent lazy fetch from promisor remotes; an absent tip is ignored (over-includes, safe).
+    no_fetch_env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    known = _run_git(
         ["rev-parse", "--verify", "--quiet", f"{local_sha}^{{commit}}"],
-        cwd=cwd,
+        None,
+        cwd,
         missing_ok=True,
+        env=no_fetch_env,
     ).strip()
     if not known:
         raise ValueError(f"pushed commit {local_sha} is not a local commit")
     lines = [local_sha, "--not", *tips]
     if set(remote_sha) != {"0"}:
         lines.append(remote_sha)
-    commits = git(
+    commits = _run_git(
         ["rev-list", f"--max-count={MAX_COMMITS + 1}", "--ignore-missing", "--stdin"],
         "\n".join(lines) + "\n",
         cwd,
+        env=no_fetch_env,
     ).splitlines()
     if len(commits) > MAX_COMMITS:
         raise ValueError(f"more than {MAX_COMMITS} introduced commits")
@@ -482,6 +544,10 @@ def _finish_log(process: subprocess.Popen[bytes], completed: bool) -> None:
             process.wait(timeout=GIT_TIMEOUT)
         except subprocess.TimeoutExpired:
             process.kill()
+            try:
+                process.wait(timeout=GIT_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                raise ValueError("git log did not exit") from None
             raise ValueError("git log did not exit") from None
         if completed and process.returncode:
             raise ValueError(f"git log exited {process.returncode}")
@@ -522,7 +588,8 @@ def check_commits(
     completed = False
     try:
         for sha, message in _log_records(process.stdout, commits):
-            reason = judge(message_values(message, cwd), expected)
+            prefix = _pick_comment_prefix(message)
+            reason = judge(message_values(message, cwd, comment_prefix=prefix), expected)
             if reason:
                 return f"commit {sha}: {reason}"
         completed = True

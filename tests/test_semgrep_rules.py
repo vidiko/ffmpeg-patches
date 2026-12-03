@@ -4,16 +4,20 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import json
 import os
 import re
 import shutil
 import subprocess  # nosec B404 - subprocess run for semgrep CLI tool.
+import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
+
+import yaml
 
 from scripts import upstream_lint
 from tests.helpers import isolated_git_environment
@@ -21,6 +25,43 @@ from tests.helpers import isolated_git_environment
 ROOT = Path(__file__).resolve().parent.parent
 # Semgrep prints a rule configuration warning on stderr and still exits 0.
 RULE_WARNING_RE = re.compile(r"^Rule \S+ contains .*$", re.MULTILINE)
+
+# CPython Lib/argparse.py: 3.13.15 lines 1427, 2391 and 3.14.8 lines 1465, 2473.
+# argparse reads -U0, -U3, -O2, -v, and -I. as options
+# on Python 3.9 through 3.15 (measured 2026-12-03).
+# Value, rule match, argparse rejection before 3.14, argparse rejection from 3.14.
+ARGPARSE_VALUE_CASES = (
+    ("-DFOO=1", True, True, True),
+    ("-DFOO", True, True, True),
+    ("-Wall", True, True, True),
+    ("-I/usr/include", True, True, True),
+    ("-I.", True, True, True),
+    ("-x=1", True, True, True),
+    ("-D\t", True, True, True),
+    ("-1x", True, True, False),
+    ("-1=file", True, True, False),
+    ("-12suffix", True, True, False),
+    ("-.5x", True, True, False),
+    ("-1.5x", True, True, False),
+    ("-5", False, False, False),
+    ("-12", False, False, False),
+    ("-0.5", False, False, False),
+    ("-1.5", False, False, False),
+    ("-.5", False, False, False),
+    ("-", False, False, False),
+    ("-DFOO=1 -DBAR=2", False, False, False),
+    ("-x y", False, False, False),
+    ("-DFOO=1 ", False, False, False),
+    ("-1=a b", False, False, False),
+    # These shapes can also appear as a following switch.
+    ("-z", False, True, True),
+    ("-rf", False, True, True),
+    ("-v", False, True, True),
+    ("-D", False, True, True),
+    ("-U0", False, True, True),
+    ("-U3", False, True, True),
+    ("-O2", False, True, True),
+)
 
 FIXTURE_SOURCE = """# SPDX-License-Identifier: EUPL-1.2
 \"\"\"Fixture functions for semgrep rule testing.\"\"\"
@@ -638,6 +679,21 @@ def case_flagged_call():
     run("before", "--dependency-json", "-1=file", "after")
 
 
+def case_flagged_define():
+    """An uppercase define can look like an option without an equals sign."""
+    run("--cflags", "-DFOO")
+
+
+def case_flagged_include():
+    """An attached include path looks like a separate option."""
+    run("--cflags", "-I/usr/include")
+
+
+def case_flagged_include_current_directory():
+    """A dot after an uppercase letter can also look like an option."""
+    run("--include", "-I.")
+
+
 def case_flagged_list():
     """A dash-letter assignment is a separate list element."""
     return ["before", "--opt", "-DFOO=1", "after"]
@@ -646,6 +702,16 @@ def case_flagged_list():
 def case_flagged_tuple():
     """A numeric prefix has a non-digit suffix in a tuple element."""
     return ("--opt", "-12suffix")
+
+
+def case_flagged_leading_dot():
+    """A leading-dot decimal prefix has a suffix in a list element."""
+    return ["--opt", "-.5x"]
+
+
+def case_flagged_decimal_suffix():
+    """A decimal prefix has a suffix in a tuple element."""
+    return ("--opt", "-1.5x")
 
 
 def case_flagged_list_loop():
@@ -672,9 +738,54 @@ def case_clean_negative_numbers():
     run("--opt", "-1.5")
 
 
+def case_clean_leading_dot():
+    """A plain decimal can start with a dot."""
+    run("--opt", "-.5")
+
+
+def case_clean_define_with_space():
+    """A space keeps multiple defines in one value."""
+    run("--cflags", "-DFOO=1 -DBAR=2")
+
+
+def case_clean_numeric_value_with_space():
+    """A space keeps a numeric-prefixed list element a value."""
+    return ["--opt", "-1=a b"]
+
+
 def case_clean_short_flag():
     """A short flag can follow a long flag."""
     run("--name-only", "-z")
+
+
+def case_clean_lowercase_switch():
+    """A group of lowercase short switches can follow a long switch."""
+    run("--quiet", "-rf")
+
+
+def case_clean_uppercase_switch():
+    """A lone uppercase letter can also be a short switch."""
+    run("--opt", "-D")
+
+
+def case_clean_git_switch_list():
+    """A git diff context switch can follow a long switch in a list."""
+    return ["--no-color", "-U0"]
+
+
+def case_clean_git_switch_tuple():
+    """Git diff context switches can appear in a tuple of tokens."""
+    return ("--stat", "-U0", "-U3")
+
+
+def case_clean_compiler_switch_call():
+    """A compiler optimization switch can follow a long switch in a call."""
+    run("--opt", "-O2")
+
+
+def case_clean_single_dash():
+    """A single dash can stand for standard input."""
+    run("--input", "-")
 
 
 def case_clean_loop_values():
@@ -824,6 +935,26 @@ def _should_run_semgrep_fixtures() -> bool:
     return os.environ.get("SEMGREP_FIXTURES_REQUIRED") == "1" or shutil.which("semgrep") is not None
 
 
+def _argparse_value_regex() -> str:
+    """Read the value regex directly from the Semgrep rule."""
+    config = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
+    rule = next(rule for rule in config["rules"] if rule["id"] == "argparse-separated-hyphen-value")
+    filters = (
+        pattern["metavariable-regex"]
+        for pattern in rule["patterns"]
+        if "metavariable-regex" in pattern
+    )
+    return next(entry["regex"] for entry in filters if entry["metavariable"] == "$VALUE")
+
+
+def _argparse_accepts_value(parser: argparse.ArgumentParser, value: str) -> bool:
+    """Check whether argparse consumes the separate argument as the option value."""
+    try:
+        return parser.parse_args(["--cflags", value]).cflags == value
+    except (argparse.ArgumentError, SystemExit):
+        return False
+
+
 class SemgrepFixtureAvailabilityTest(unittest.TestCase):
     """Verify when the semgrep fixture classes run."""
 
@@ -868,9 +999,14 @@ class SemgrepFixtureAvailabilityTest(unittest.TestCase):
             self.assertTrue(_should_run_semgrep_fixtures())
 
 
-@unittest.skipUnless(_should_run_semgrep_fixtures(), "semgrep not installed; make semgrep needs it")
 class SemgrepRulesTest(unittest.TestCase):
     """Verify repository semgrep rule behavior against test fixtures."""
+
+    def setUp(self) -> None:
+        """Require Semgrep for the scan fixtures."""
+        standalone_test = self.test_argparse_value_regex_matches_argparse.__name__
+        if not self.id().endswith(f".{standalone_test}") and not _should_run_semgrep_fixtures():
+            self.skipTest("semgrep not installed; make semgrep needs it")
 
     def test_oserror_swallowed_as_empty_rule(self) -> None:
         """Rule oserror-swallowed-as-empty flags swallowed errors unless reported."""
@@ -1013,6 +1149,17 @@ class SemgrepRulesTest(unittest.TestCase):
             ),
             _expected_flagged(ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE),
         )
+
+    def test_argparse_value_regex_matches_argparse(self) -> None:
+        """Compare rule matches and argparse rejection on this Python version."""
+        regex = _argparse_value_regex()
+        parser = argparse.ArgumentParser(exit_on_error=False)
+        parser.add_argument("--cflags")
+        for value, flagged, rejected_before_314, rejected_from_314 in ARGPARSE_VALUE_CASES:
+            with self.subTest(value=value):
+                self.assertEqual(re.search(regex, value) is not None, flagged)
+                rejected = rejected_before_314 if sys.version_info < (3, 14) else rejected_from_314
+                self.assertEqual(not _argparse_accepts_value(parser, value), rejected)
 
     def test_gate_scan_reaches_tests_folder(self) -> None:
         """The gate finds a planted dash-leading value in its default scan of tests/."""

@@ -81,13 +81,16 @@ rules:
           - focus-metavariable: $ARGV
 
   # A separate dash-leading value broke the Python 3.13 tests (pull request 399 review, 2026-12-03).
+  # Lowercase short flags and dash-uppercase-digit forms ("-U0", "-O2") and lone capitals ("-D") go unflagged.
+  # Git and compiler argv can have two switches in a row, such as "--no-color", "-U0".
   - id: argparse-separated-hyphen-value
     languages: [python]
     severity: ERROR
     message: >-
-      Before Python 3.14, argparse reads a separate value that starts with "-"
-      and is not a plain negative number as an option. Use the attached form
-      --opt=value.
+      argparse reads a separate dash-leading value as an option on every
+      Python version if a letter follows the dash, or before Python 3.14
+      if a digit follows (optionally after a dot), except for plain negative
+      numbers. A space exempts the value. Use the attached form --opt=value.
     patterns:
       - pattern-either:
           - pattern: $CALL(..., "$OPTION", "$VALUE", ...)
@@ -107,7 +110,7 @@ rules:
           regex: '^--[A-Za-z0-9_][A-Za-z0-9_-]*$'
       - metavariable-regex:
           metavariable: $VALUE
-          regex: '^-(?![0-9]+(?:\.[0-9]+)?$)(?:[0-9]+[^0-9]|[A-Za-z][^=]*=)'
+          regex: '^-(?![^ ]* )(?:(?!(?:[0-9]+|[0-9]*\.[0-9]+)(?![\s\S]))\.?[0-9]|[A-Za-z][^=]*=|[A-Z][^ 0-9])'
 
   - id: executable-from-environment
     languages: [python]

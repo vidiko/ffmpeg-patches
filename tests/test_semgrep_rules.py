@@ -16,6 +16,7 @@ import unittest.mock
 from pathlib import Path
 
 from scripts import upstream_lint
+from tests.helpers import isolated_git_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 # Semgrep prints a rule configuration warning on stderr and still exits 0.
@@ -631,6 +632,69 @@ NEGATED_STATUS_FIXTURE = (
 )
 
 
+ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE = '''\
+def case_flagged_call():
+    """A separate dash-leading value is a positional call argument."""
+    run("before", "--dependency-json", "-1=file", "after")
+
+
+def case_flagged_list():
+    """A dash-letter assignment is a separate list element."""
+    return ["before", "--opt", "-DFOO=1", "after"]
+
+
+def case_flagged_tuple():
+    """A numeric prefix has a non-digit suffix in a tuple element."""
+    return ("--opt", "-12suffix")
+
+
+def case_flagged_list_loop():
+    """A list iteration passes the dash-leading value to a call."""
+    for value in ["file", "-DFOO=1", "other"]:
+        run("--opt", value)
+
+
+def case_flagged_tuple_loop():
+    """A tuple iteration passes the dash-leading value to a call."""
+    for value in ("file", "-1=file"):
+        run("--opt", value)
+
+
+def case_clean_attached():
+    """An attached dash-leading value occupies one argument."""
+    run("--opt=-1=file")
+
+
+def case_clean_negative_numbers():
+    """Plain negative integers and decimals can be separate values."""
+    run("--opt", "-1")
+    run("--opt", "-12")
+    run("--opt", "-1.5")
+
+
+def case_clean_short_flag():
+    """A short flag can follow a long flag."""
+    run("--name-only", "-z")
+
+
+def case_clean_loop_values():
+    """Literal loop values without a dash can be separate arguments."""
+    for value in ("file", "other"):
+        run("--opt", value)
+
+
+def case_clean_nonadjacent():
+    """The dash-leading argument does not immediately follow the option."""
+    run("--opt", "file", "-1=file")
+
+
+def case_clean_unused_loop_value(inline):
+    """The call does not receive the dash-leading loop variable."""
+    for value in ("file", "-1=file"):
+        run("--opt", inline)
+'''
+
+
 def _negated_status_expected_lines() -> set[int]:
     """Return expected 1-based line numbers flagged in NEGATED_STATUS_FIXTURE."""
     lines = NEGATED_STATUS_FIXTURE.splitlines()
@@ -940,6 +1004,65 @@ class SemgrepRulesTest(unittest.TestCase):
             _flagged_in_fixture(ASSERT_RAISES_BODY_FIXTURE, "assert-raises-body-bare-raise"),
             _expected_flagged(ASSERT_RAISES_BODY_FIXTURE),
         )
+
+    def test_argparse_separated_hyphen_value_rule(self) -> None:
+        """Flag adjacent dash-leading values that argparse can mistake for options."""
+        self.assertEqual(
+            _flagged_in_fixture(
+                ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE, "argparse-separated-hyphen-value"
+            ),
+            _expected_flagged(ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE),
+        )
+
+    def test_gate_scan_reaches_tests_folder(self) -> None:
+        """The gate finds a planted dash-leading value in its default scan of tests/."""
+        ignore_file = ROOT / ".semgrepignore"
+        self.assertTrue(ignore_file.is_file(), f"Missing {ignore_file.name}")
+        semgrep_bin = shutil.which("semgrep")
+        self.assertIsNotNone(semgrep_bin, "semgrep executable not found on PATH")
+        with tempfile.TemporaryDirectory() as scratch_name:
+            scratch = Path(scratch_name)
+            env = {
+                key: value
+                for key, value in isolated_git_environment().items()
+                if not key.startswith("GIT_")
+            }
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            init = subprocess.run(  # nosec B603 B607 - fixed git init in a temporary directory.
+                ["git", "init"], cwd=scratch, env=env, timeout=30, capture_output=True, check=False
+            )
+            self.assertEqual(init.returncode, 0, init.stderr)
+
+            script = Path("scripts/semgrep_scan.sh")
+            (scratch / script.parent).mkdir()
+            planted_path = scratch / "tests/test_planted.py"
+            planted_path.parent.mkdir()
+            for relative in (Path(".semgrep.yml"), Path(ignore_file.name), script):
+                shutil.copyfile(ROOT / relative, scratch / relative)
+            planted_path.write_text('run("--dependency-json", "-1=file")\n', encoding="utf-8")
+
+            env.update(SEMGREP=str(semgrep_bin), TMPDIR=str(scratch), XDG_CONFIG_HOME=str(scratch))
+            proc = subprocess.run(  # nosec B603 B607 - fixed scan script argv, bounded timeout.
+                ["sh", str(script), "--json"],
+                cwd=scratch,
+                env=env,
+                timeout=300,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertFalse(RULE_WARNING_RE.search(proc.stderr), proc.stderr)
+            data = json.loads(proc.stdout)
+            flagged = {
+                scratch / item["path"]
+                for item in data.get("results", [])
+                if item["check_id"].endswith("argparse-separated-hyphen-value")
+            }
+            self.assertIn(planted_path, flagged, proc.stdout)
+            self.assertIn(
+                planted_path, {scratch / path for path in data.get("paths", {}).get("scanned", [])}
+            )
 
     def test_os_open_create_mode_wider_than_owner_rule(self) -> None:
         """Creation defaults and wide literal modes flag exactly the unsafe cases."""

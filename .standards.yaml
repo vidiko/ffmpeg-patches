@@ -46,3 +46,6 @@ register:
         kind: message
         format: json
         selector: invariants.*
+release:
+  e2e:
+    since: 1617a96b030381ee1465db7a55d91f55937747be

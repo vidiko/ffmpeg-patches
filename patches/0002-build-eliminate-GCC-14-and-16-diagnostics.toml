@@ -3,14 +3,20 @@ upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25111"
 consumers = ["vmafx"]
 origin = "vidiko/vmafx c61115a0723e ffmpeg-patches/0019-ffmpeg-eliminate-gcc-14-build-diagnostics.patch"
 notes = """
-Touches 50 files in libavcodec, libavfilter, libavformat, libswresample, \
+Touches 42 files in libavcodec, libavfilter, libavformat, libswresample, \
 tests and tools; an upstream submission needs one patch per area. \
 FFmpeg PR 25111 was closed on 2026-10-26 and split into one pull \
 request per code-owner area: 25468 to 25481 and 25483 (adpcm, \
 reworked); the svq1enc change was dropped because master a53f3f8613 \
 clears that warning. upstream-contributions.json records each of \
-them; drop 0002 once the pinned base contains all of them."""
-release_only = "split into 15 upstream pull requests (25468 to 25481, 25483), each tested on master by its own CI; the release form conflicts with master in libswresample/tests/swresample.c and tools/seek_print.c"
+them; drop 0002 once the pinned base contains all of them. \
+FFmpeg n9.1 carries the 16-bit vf_median fix in 54e7afd1 \
+(master 466465f9c48e). This patch extends its per-thread storage \
+to the lower bit depths. The libswresample/tests/swresample.c hunk builds \
+on n9.1 commits 755b6bdf, 739132b0 and 51919177. n9.1 carries the ffv1enc \
+float remap change in 7c27751f, so 0002 leaves out libavcodec/ffv1.h and \
+libavcodec/ffv1enc.c."""
+release_only = "split into 15 upstream pull requests (25468 to 25481, 25483), each tested on master by its own CI; the release form conflicts with master in libswresample/tests/swresample.c"
 
 [[exceptions]]
 rule = "HISS-04"
@@ -26,11 +32,11 @@ reason = "upstream function, 94 lines before the patch; the change inside it is 
 rule = "HISS-04"
 path = "libavcodec/aacenc.c"
 function = "aac_encode_frame"
-lines = 313
+lines = 467
 category = "D"
 entered = "2026-10-18"
 expires = "2027-02-15"
-reason = "upstream function, 307 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
+reason = "upstream function, 461 lines on n9.1 before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
 
 [[exceptions]]
 rule = "HISS-04"
@@ -41,26 +47,6 @@ category = "D"
 entered = "2026-10-18"
 expires = "2027-02-15"
 reason = "upstream function, 145 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
-
-[[exceptions]]
-rule = "HISS-04"
-path = "libavcodec/ffv1enc.c"
-function = "encode_init_internal"
-lines = 105
-category = "D"
-entered = "2026-10-18"
-expires = "2027-02-15"
-reason = "upstream function, 100 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
-
-[[exceptions]]
-rule = "HISS-04"
-path = "libavcodec/ffv1enc.c"
-function = "encode_float32_remap"
-lines = 100
-category = "D"
-entered = "2026-10-18"
-expires = "2027-02-15"
-reason = "upstream function, 97 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
 
 [[exceptions]]
 rule = "HISS-04"
@@ -76,11 +62,11 @@ reason = "upstream function, 99 lines before the patch; the change inside it is 
 rule = "HISS-04"
 path = "libavcodec/svq1enc.c"
 function = "encode_block"
-lines = 159
+lines = 161
 category = "D"
 entered = "2026-10-18"
 expires = "2027-02-15"
-reason = "upstream function, 152 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
+reason = "upstream function, 154 lines on n9.1 before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
 
 [[exceptions]]
 rule = "HISS-04"
@@ -134,16 +120,6 @@ reason = "upstream function, 344 lines before the patch; the change inside it is
 
 [[exceptions]]
 rule = "HISS-04"
-path = "libavfilter/median_template.c"
-function = "fn(filter_plane)"
-lines = 112
-category = "D"
-entered = "2026-10-18"
-expires = "2027-02-15"
-reason = "upstream function, 109 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
-
-[[exceptions]]
-rule = "HISS-04"
 path = "libavformat/dashenc.c"
 function = "output_segment_list"
 lines = 77
@@ -156,11 +132,11 @@ reason = "upstream function, 74 lines before the patch; the change inside it is 
 rule = "HISS-04"
 path = "libavformat/dashenc.c"
 function = "write_adaptation_set"
-lines = 89
+lines = 101
 category = "D"
 entered = "2026-10-18"
 expires = "2027-02-15"
-reason = "upstream function, 88 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
+reason = "upstream function, 100 lines on n9.1 before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
 
 [[exceptions]]
 rule = "HISS-04"
@@ -194,16 +170,6 @@ reason = "upstream function, 228 lines before the patch; the change inside it is
 
 [[exceptions]]
 rule = "HISS-04"
-path = "libavformat/jvdec.c"
-function = "read_packet"
-lines = 62
-category = "D"
-entered = "2026-10-18"
-expires = "2027-02-15"
-reason = "upstream function, 60 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
-
-[[exceptions]]
-rule = "HISS-04"
 path = "libavformat/matroskaenc.c"
 function = "mkv_write_trailer"
 lines = 217
@@ -221,16 +187,6 @@ category = "D"
 entered = "2026-10-18"
 expires = "2027-02-15"
 reason = "upstream function, 62 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
-
-[[exceptions]]
-rule = "HISS-04"
-path = "libavformat/nuv.c"
-function = "nuv_packet"
-lines = 73
-category = "D"
-entered = "2026-10-18"
-expires = "2027-02-15"
-reason = "upstream function, 72 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
 
 [[exceptions]]
 rule = "HISS-04"
@@ -256,11 +212,11 @@ reason = "upstream function, 83 lines before the patch; the change inside it is 
 rule = "HISS-04"
 path = "libswresample/tests/swresample.c"
 function = "main"
-lines = 208
+lines = 214
 category = "D"
 entered = "2026-11-04"
 expires = "2027-03-04"
-reason = "upstream function, 184 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
+reason = "upstream function, 198 lines on n9.1 before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
 
 [[exceptions]]
 rule = "HISS-04"
@@ -271,6 +227,16 @@ category = "D"
 entered = "2026-10-18"
 expires = "2027-02-15"
 reason = "upstream function, 123 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
+
+[[exceptions]]
+rule = "HISS-04"
+path = "tests/checkasm/sw_rgb.c"
+function = "check_interleaved_to_planar"
+lines = 62
+category = "D"
+entered = "2026-12-02"
+expires = "2027-04-01"
+reason = "upstream function, 45 lines on n9.1 before the patch; the diagnostic fix changes expressions inside it, and splitting the function would change the submitted form; category D, revisit when the split pull requests land or at the expiry"
 
 [[exceptions]]
 rule = "HISS-04"
@@ -286,11 +252,11 @@ reason = "upstream function, 102 lines before the patch; the change inside it is
 rule = "HISS-04"
 path = "tests/checkasm/sw_rgb.c"
 function = "checkasm_check_sw_rgb"
-lines = 208
+lines = 214
 category = "D"
 entered = "2026-10-18"
 expires = "2027-02-15"
-reason = "upstream function, 193 lines before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
+reason = "upstream function, 199 lines on n9.1 before the patch; the change inside it is part of the FFmpeg pull requests split from PR 25111, and splitting the function would change that form"
 
 [[exceptions]]
 rule = "HISS-04"

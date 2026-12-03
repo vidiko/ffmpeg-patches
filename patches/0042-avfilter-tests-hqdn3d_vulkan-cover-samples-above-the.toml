@@ -1,0 +1,28 @@
+status = "unsubmitted"
+upstream = ""
+consumers = ["vmafx", "pelorus"]
+origin = "test for the depth mask that 0021 adds to the hqdn3d_vulkan shaders, split from 0021 when the series moved to n9.1. The test requires the CPU mask from n9.1 commit 712ead75edd8"
+release_only = "the n9.1 release form needs this case separately, while the FFmpeg pull request 25879 master form recorded on 0021 (head f49edd92f8) already carries the case and its reference line, so applying it there would add the case twice"
+notes = """
+Adds a case to libavfilter/tests/hqdn3d_vulkan.c: a 2x2 yuv420p12 \
+frame whose luma rows hold 1000 and 5120 (5120 sets a bit above the \
+12-bit depth) runs through hqdn3d and hqdn3d_vulkan, and the outputs \
+must match. fate-filter-hqdn3d-vulkan prints one more line, \
+upper 0 2 2 same luma 1000 1022 1000 1021, 22 lines in all. The case \
+shares the frame allocation and the run with the negative-value case \
+of 0021. n9.1 carries the CPU mask in 712ead75edd8; without that change, hqdn3d indexes \
+past its lookup tables for 5120. Upstream, the test commit of pull \
+request 25879 (head f49edd92f8, pushed 2026-11-22) adds the same case. The \
+status stays unsubmitted because the series metadata has no form for \
+a later patch whose content rides in the master form of an earlier \
+patch; drop this patch with 0021 once 25879 is in the base."""
+
+[[exceptions]]
+rule = "HISS-04"
+path = "libavfilter/tests/hqdn3d_vulkan.c"
+function = "main"
+lines = 65
+category = "D"
+entered = "2026-11-14"
+expires = "2027-03-14"
+reason = "test program of FFmpeg pull request 25879 at its head, whose upper-bit call this release-only split restores after 0022 extends main; splitting the function would change the 25879 head form; category D, revisit at the 25879 merge or at a review round that touches the test program"

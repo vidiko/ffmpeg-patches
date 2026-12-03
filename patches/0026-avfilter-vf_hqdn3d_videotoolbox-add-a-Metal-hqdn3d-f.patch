@@ -47,12 +47,12 @@ index d386cc831d5e7265f8f73f42692a91ea57bdf4cb..0ebe83a5ae70d894b284b8715cc98628
  iccdetect_filter_deps="lcms2"
  iccgen_filter_deps="lcms2"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 37b9bcaebc7ff97fefa3158bd6cfa6649201ceb7..fcbb25ca0d56d0d2828392a269cab7f887f39ed9 100644
+index a35dff74798984bcc4b37610924967f1fe1d5a1f..5e66592322664b9236576be06ad5caa4445328f6 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -15857,6 +15857,39 @@ The filter accepts the same options as @ref{hqdn3d}:
- @subsection Commands
- This filter supports the same @ref{commands} as options.
+@@ -29280,6 +29280,39 @@ VideoToolbox filter depends on VideoToolbox framework, and is auto detected
+ when building ffmpeg for an Apple platform such as macOS. Add
+ @code{--enable-videotoolbox} to configure if autodetect is disabled.
  
 +@anchor{hqdn3d_videotoolbox}
 +@section hqdn3d_videotoolbox
@@ -87,9 +87,9 @@ index 37b9bcaebc7ff97fefa3158bd6cfa6649201ceb7..fcbb25ca0d56d0d2828392a269cab7f8
 +@subsection Commands
 +This filter supports the same @ref{commands} as options.
 +
- @anchor{hqdn3d_vulkan}
- @section hqdn3d_vulkan
+ @section scale_vt
  
+ Scale and convert the color parameters using VTPixelTransferSession.
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
 index 418da809cc0e7e8b67c81082dcad92725a99875d..7a32963404201eb6b58828679f971998480f3d7b 100644
 --- a/libavfilter/Makefile
@@ -458,7 +458,7 @@ index 0000000000000000000000000000000000000000..9bb8f7feb166e51dca331a9bc7371130
 +    }
 +}
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
-index 8050b17cefaf1665d0d608eec88f522d88673dd3..9ac064436c816bef93ac1625049a06367de49bb0 100644
+index f5f4ce23252b1708360559305a62964a9910c0e6..9f383cd94e85f5b35dd68e617b00fe7d61926b9c 100644
 --- a/libavfilter/tests/hqdn3d_vulkan.c
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
 @@ -111,6 +111,10 @@ static enum AVPixelFormat get_gpu_pix_fmt(enum AVHWDeviceType hw_type)
@@ -483,7 +483,7 @@ index 8050b17cefaf1665d0d608eec88f522d88673dd3..9ac064436c816bef93ac1625049a0636
  #endif
      default:
          return NULL;
-@@ -1131,6 +1139,8 @@ static enum AVHWDeviceType get_default_hw_type(void)
+@@ -1140,6 +1148,8 @@ static enum AVHWDeviceType get_default_hw_type(void)
      return AV_HWDEVICE_TYPE_CUDA;
  #elif CONFIG_HQDN3D_OPENCL_FILTER
      return AV_HWDEVICE_TYPE_OPENCL;
@@ -492,7 +492,7 @@ index 8050b17cefaf1665d0d608eec88f522d88673dd3..9ac064436c816bef93ac1625049a0636
  #else
      return AV_HWDEVICE_TYPE_NONE;
  #endif
-@@ -1171,6 +1181,17 @@ static int parse_device_arg(const char *arg, enum AVHWDeviceType *hw_type, const
+@@ -1180,6 +1190,17 @@ static int parse_device_arg(const char *arg, enum AVHWDeviceType *hw_type, const
  #endif
      }
  
@@ -510,9 +510,9 @@ index 8050b17cefaf1665d0d608eec88f522d88673dd3..9ac064436c816bef93ac1625049a0636
  #if CONFIG_HQDN3D_VULKAN_FILTER
      *hw_type = AV_HWDEVICE_TYPE_VULKAN;
      *dev_idx = strncmp(arg, "vk:", 3) == 0 ? arg + 3 : arg;
-@@ -1193,7 +1214,7 @@ int main(int argc, char **argv)
+@@ -1201,7 +1222,7 @@ int main(int argc, char **argv)
+     int first_same = 0;
      int refused_10 = 0, refused_444 = 0;
- 
      if (argc > 2) {
 -        fprintf(stderr, "Usage: %s [[vk:|cuda:|ocl:]device index]\n", argv[0]);
 +        fprintf(stderr, "Usage: %s [[vk:|cuda:|ocl:]device index | vt[:index]]\n", argv[0]);

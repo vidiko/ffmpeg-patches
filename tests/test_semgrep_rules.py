@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -16,8 +17,6 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
-
-import yaml
 
 from scripts import upstream_lint
 from tests.helpers import isolated_git_environment
@@ -935,8 +934,17 @@ def _should_run_semgrep_fixtures() -> bool:
     return os.environ.get("SEMGREP_FIXTURES_REQUIRED") == "1" or shutil.which("semgrep") is not None
 
 
+def _pyyaml_available() -> bool:
+    """Return whether PyYAML is available to this interpreter."""
+    try:
+        return importlib.util.find_spec("yaml") is not None
+    except ValueError:
+        return False
+
+
 def _argparse_value_regex() -> str:
     """Read the value regex directly from the Semgrep rule."""
+    yaml = importlib.import_module("yaml")
     config = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
     rule = next(rule for rule in config["rules"] if rule["id"] == "argparse-separated-hyphen-value")
     filters = (
@@ -957,6 +965,22 @@ def _argparse_accepts_value(parser: argparse.ArgumentParser, value: str) -> bool
 
 class SemgrepFixtureAvailabilityTest(unittest.TestCase):
     """Verify when the semgrep fixture classes run."""
+
+    def test_pyyaml_available_when_spec_found(self) -> None:
+        """Report PyYAML available when import discovery finds its spec."""
+        spec = importlib.util.spec_from_loader("yaml", loader=None)
+        with unittest.mock.patch.object(importlib.util, "find_spec", return_value=spec):
+            self.assertTrue(_pyyaml_available())
+
+    def test_pyyaml_unavailable_when_import_blocked(self) -> None:
+        """Report PyYAML unavailable when its module cache entry blocks import."""
+        with unittest.mock.patch.dict(sys.modules, {"yaml": None}):
+            self.assertFalse(_pyyaml_available())
+
+    def test_pyyaml_unavailable_when_spec_missing(self) -> None:
+        """Report PyYAML unavailable when import discovery finds no spec."""
+        with unittest.mock.patch.object(importlib.util, "find_spec", return_value=None):
+            self.assertFalse(_pyyaml_available())
 
     def test_unset_switch_skips_when_semgrep_is_missing(self) -> None:
         """Skip fixtures when the switch is unset and semgrep is missing."""
@@ -1152,6 +1176,11 @@ class SemgrepRulesTest(unittest.TestCase):
 
     def test_argparse_value_regex_matches_argparse(self) -> None:
         """Compare rule matches and argparse rejection on this Python version."""
+        if not _pyyaml_available():
+            self.skipTest(
+                "PyYAML not installed; the series job installs it from requirements-dev.txt "
+                "and runs this test"
+            )
         regex = _argparse_value_regex()
         parser = argparse.ArgumentParser(exit_on_error=False)
         parser.add_argument("--cflags")

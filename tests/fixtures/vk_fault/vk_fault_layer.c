@@ -196,25 +196,25 @@ static int parse_count(const char *s)
     return (int)val;
 }
 
-/* Select the numeric configuration field named by key, or NULL when unknown. */
-static int *config_slot(struct fault_config *cfg, const char *key)
+/* Select the numeric configuration field matching the key span. */
+static int *config_slot(struct fault_config *cfg, const char *key, size_t key_len)
 {
-    if (strcmp(key, "begin") == 0) {
+    if (key_len == sizeof("begin") - 1 && memcmp(key, "begin", key_len) == 0) {
         return &cfg->begin;
     }
-    if (strcmp(key, "submit") == 0) {
+    if (key_len == sizeof("submit") - 1 && memcmp(key, "submit", key_len) == 0) {
         return &cfg->submit;
     }
-    if (strcmp(key, "view") == 0) {
+    if (key_len == sizeof("view") - 1 && memcmp(key, "view", key_len) == 0) {
         return &cfg->view;
     }
     return NULL;
 }
 
 /* Parse one comma-delimited VMAFX_VK_FAULT item into cfg. */
-static int parse_item(char *item, struct fault_config *cfg)
+static int parse_item(const char *item, struct fault_config *cfg)
 {
-    char *eq = NULL;
+    const char *eq = NULL;
     int *slot = NULL;
     int count = 0;
 
@@ -222,8 +222,7 @@ static int parse_item(char *item, struct fault_config *cfg)
     if (eq == NULL) {
         return -1;
     }
-    *eq = '\0';
-    slot = config_slot(cfg, item);
+    slot = config_slot(cfg, item, (size_t)(eq - item));
     count = parse_count(eq + 1);
     if (slot == NULL || *slot != 0 || count <= 0) {
         return -1;

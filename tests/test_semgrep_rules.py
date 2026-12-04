@@ -582,6 +582,257 @@ def case_ok_if_before_raise(self):
             raise RuntimeError("planted")
 """
 
+INHERITED_ATTRIBUTE_FIXTURE = """# SPDX-License-Identifier: EUPL-1.2
+\"\"\"Fixture functions for subclass-init-overwrites-base-attribute testing.\"\"\"
+
+from contextlib import nullcontext
+from io import BytesIO
+
+
+def case_flagged_assignment_after_super():
+    \"\"\"Flag an assignment after calling super().__init__.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+
+
+def case_flagged_assignment_before_super():
+    \"\"\"Flag an assignment before calling super().__init__.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            self.value = 1
+            super().__init__()
+
+
+def case_flagged_explicit_base_init():
+    \"\"\"Flag an assignment after an explicit base initializer call.\"\"\"
+    class Base:
+        def __init__(self, value):
+            self.value = value
+
+    class Sub(Base):
+        def __init__(self):
+            Base.__init__(self, 0)
+            self.value = 1
+
+
+def case_flagged_annotated_assignment():
+    \"\"\"Flag annotated assignments in both initializers.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value: int = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.value: int = 1
+
+
+def case_flagged_assignment_in_if():
+    \"\"\"Flag an assignment in an if after the initializer call.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self, replace):
+            super().__init__()
+            if replace:
+                self.value = 1
+
+
+def case_flagged_assignment_in_for():
+    \"\"\"Flag an assignment in a for loop before the initializer call.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            for value in (1,):
+                self.value = value
+            super().__init__()
+
+
+def case_flagged_assignment_in_with():
+    \"\"\"Flag an assignment in a with block after the initializer call.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            with nullcontext():
+                self.value = 1
+
+
+def case_flagged_assignment_in_try():
+    \"\"\"Flag an assignment in a try block after the initializer call.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            try:
+                self.value = 1
+            finally:
+                self.finished = True
+
+
+def case_flagged_nested_base_assignment():
+    \"\"\"Flag an overwrite of an attribute assigned inside a base initializer block.\"\"\"
+    class Base:
+        def __init__(self, initial):
+            if initial:
+                self.value = initial
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__(1)
+            self.value = 2
+
+
+def case_flagged_base_second():
+    \"\"\"Flag an overwrite when the assigning base is second in the base list.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Mixin:
+        pass
+
+    class Sub(Mixin, Base):
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+
+
+def case_flagged_blocking_log_process():
+    \"\"\"Flag the stdout overwrite from pull request 408.\"\"\"
+    class _BlockingStream(BytesIO):
+        pass
+
+    class FakeLogProcess:
+        def __init__(self, raw: bytes, returncode: int = 0) -> None:
+            \"\"\"Store the fake process output and return code.\"\"\"
+            self.stdout = BytesIO(raw)
+            self.status = returncode
+            self.returncode: int | None = None
+
+    class BlockingLogProcess(FakeLogProcess):
+        def __init__(self) -> None:
+            \"\"\"Provide a blocking stdout stream.\"\"\"
+            super().__init__(b"")
+            self.stdout = _BlockingStream()
+
+
+def case_clean_different_attribute():
+    \"\"\"Allow the subclass initializer to set a different attribute.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.other = 1
+
+
+def case_clean_without_init_call():
+    \"\"\"Allow the same attribute when the subclass calls no initializer.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            self.value = 1
+
+
+def case_clean_nested_init_call():
+    \"\"\"Require a top-level initializer call in the subclass initializer.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self, initialize):
+            if initialize:
+                super().__init__()
+            self.value = 1
+
+
+def case_clean_base_assignment_in_other_method():
+    \"\"\"Allow the same attribute when the base sets it outside its initializer.\"\"\"
+    class Base:
+        def __init__(self):
+            self.other = 0
+
+        def update(self):
+            \"\"\"Set the base attribute outside its initializer.\"\"\"
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+
+
+def case_clean_unrelated_class():
+    \"\"\"Allow two unrelated classes to set the same attribute.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub:
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+
+
+def case_clean_attribute_read():
+    \"\"\"Allow the subclass initializer to read the base attribute.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.other = self.value
+
+
+def _base_in_other_function():
+    \"\"\"Return a base class declared in a separate function.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    return Base
+
+
+def case_clean_classes_in_different_functions():
+    \"\"\"Keep classes declared in different functions out of the same match.\"\"\"
+    Base = _base_in_other_function()
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+"""
+
 NEGATED_STATUS_FIXTURE = (
     "#!/usr/bin/env bash\n"
     "# SPDX-"
@@ -939,6 +1190,15 @@ class SemgrepRulesTest(unittest.TestCase):
         self.assertEqual(
             _flagged_in_fixture(ASSERT_RAISES_BODY_FIXTURE, "assert-raises-body-bare-raise"),
             _expected_flagged(ASSERT_RAISES_BODY_FIXTURE),
+        )
+
+    def test_subclass_init_overwrites_base_attribute_rule(self) -> None:
+        """Flag subclass initializer writes that collide with base initializer writes."""
+        self.assertEqual(
+            _flagged_in_fixture(
+                INHERITED_ATTRIBUTE_FIXTURE, "subclass-init-overwrites-base-attribute"
+            ),
+            _expected_flagged(INHERITED_ATTRIBUTE_FIXTURE),
         )
 
     def test_os_open_create_mode_wider_than_owner_rule(self) -> None:

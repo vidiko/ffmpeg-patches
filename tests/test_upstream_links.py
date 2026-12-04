@@ -2017,6 +2017,105 @@ class ForgeFileCountTest(unittest.TestCase):
         self.assertIn("inconsistent", err)
 
 
+class NullFileListingTest(unittest.TestCase):
+    """Read a JSON null file listing as empty only beside a changed_files count of 0."""
+
+    URL = f"{API}/pulls/25879/files?limit=50&page=1"
+    MERGED = {"merged": True, "state": "closed", "merged_at": "2026-11-10T00:00:00Z"}
+
+    def setUp(self) -> None:
+        """Create one scratch root holding a manifest for own pull 10."""
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        write_manifest(self.root, [manifest_entry(10)])
+        self.page = f"{API}/pulls?state=all&sort=recentupdate&limit=50&page=1"
+
+    def answers(self, *, candidate: bool, count: int | None) -> dict:
+        """Serve pull 25879 with a null listing, as candidate beside pull 10 or as own pull."""
+        pull = {key: value for key, value in COUNT_PULL.items() if key != "changed_files"}
+        if count is not None:
+            pull["changed_files"] = count
+        if not candidate:
+            write_manifest(self.root, [manifest_entry(25879)])
+            return {f"{API}/pulls/25879": pull, self.URL: "null", self.page: []}
+        write_manifest(self.root, [manifest_entry(10)])
+        return {
+            f"{API}/pulls/10": forge_pull(10),
+            f"{API}/pulls/10/files?limit=50&page=1": [{"filename": "file-0.c"}],
+            self.page: [pull | self.MERGED],
+            self.URL: "null",
+        }
+
+    def test_null_listing_of_merged_candidate_at_zero_count_reads_as_empty(self) -> None:
+        """A merged candidate at changed_files 0 answering null reads once and finishes clean."""
+        forge = FakeForge(self.answers(candidate=True, count=0))
+        self.assertEqual(run_cli(self.root, forge, "check"), (0, "", ""))
+        self.assertEqual(forge.read.count(self.URL), 1)
+
+    def test_null_listing_of_own_pull_at_zero_count_reads_as_empty(self) -> None:
+        """An own pull at changed_files 0 answering null finishes check and fill dry-run."""
+        for args in (("check",), ("fill", "--dry-run")):
+            with self.subTest(args=args):
+                forge = FakeForge(self.answers(candidate=False, count=0))
+                rc, _, err = run_cli(self.root, forge, *args)
+                self.assertEqual((rc, err), (0, ""))
+                self.assertEqual(forge.read.count(self.URL), 1)
+
+    def test_null_listing_beside_nonzero_count_fails(self) -> None:
+        """A null answer beside changed_files 1 stops with the URL and null named."""
+        for candidate in (False, True):
+            with self.subTest(candidate=candidate):
+                forge = FakeForge(self.answers(candidate=candidate, count=1))
+                rc, out, err = run_cli(self.root, forge, "check")
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn(self.URL, err)
+                self.assertIn("null", err)
+                self.assertIn("changed_files is 1", err)
+
+    def test_null_listing_without_count_fails(self) -> None:
+        """A null answer for a pull answer lacking changed_files stops with the same names."""
+        for candidate in (False, True):
+            with self.subTest(candidate=candidate):
+                forge = FakeForge(self.answers(candidate=candidate, count=None))
+                rc, out, err = run_cli(self.root, forge, "check")
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn(self.URL, err)
+                self.assertIn("null", err)
+                self.assertIn("changed_files is None", err)
+
+    def test_null_listing_after_a_full_first_page_fails(self) -> None:
+        """A null page 2 after a full page 1 fails even at changed_files 0."""
+        base = f"{API}/pulls/10/files?limit=50"
+        full = [{"filename": f"file-{n}.c"} for n in range(upstream_forge.PAGE_SIZE)]
+        forge = FakeForge({f"{base}&page=1": full, f"{base}&page=2": "null"})
+        with self.assertRaisesRegex(upstream_parse.DriftError, "page=2.*JSON null on page 2"):
+            upstream_forge.read_pull_files(f"{API}/pulls/10", forge, changed_files=0)
+        self.assertEqual(len(forge.read), 2)
+
+    def test_null_bytes_reach_the_file_reader_only_through_the_opt_in(self) -> None:
+        """Body null reads as None for a file listing and stays refused without the opt-in."""
+        drift = upstream_links.upstream_drift
+        listing = f"{API}/pulls/10/files?limit=50&page=1"
+        with unittest.mock.patch.object(drift, "open_url", return_value=io.BytesIO(b"null\n")):
+            self.assertIsNone(upstream_forge.fetch_forge(listing))
+        for fetch in (drift.fetch_json, upstream_forge.fetch_forge):
+            for url in (f"{API}/pulls/10", f"{API}/pulls?state=all&limit=50&page=1"):
+                with (
+                    self.subTest(fetch=fetch.__name__, url=url),
+                    unittest.mock.patch.object(
+                        drift, "open_url", return_value=io.BytesIO(b"null\n")
+                    ),
+                    self.assertRaisesRegex(drift.DriftError, "the answer is not a JSON object"),
+                ):
+                    fetch(url)
+        with (
+            unittest.mock.patch.object(drift, "open_url", return_value=io.BytesIO(b"null\n")),
+            self.assertRaisesRegex(drift.DriftError, "the answer is not a JSON object"),
+        ):
+            drift.fetch_json(listing, allow_list=True)
+
+
 class OversizedCandidateTest(unittest.TestCase):
     """Keep partial external file evidence without hiding other candidates or errors."""
 

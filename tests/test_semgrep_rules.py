@@ -4,22 +4,63 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess  # nosec B404 - subprocess run for semgrep CLI tool.
+import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
 from scripts import upstream_lint
+from tests.helpers import isolated_git_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 # Semgrep prints a rule configuration warning on stderr and still exits 0.
 RULE_WARNING_RE = re.compile(r"^Rule \S+ contains .*$", re.MULTILINE)
+
+# CPython Lib/argparse.py: 3.13.15 lines 1427, 2391 and 3.14.8 lines 1465, 2473.
+# argparse reads -U0, -U3, -O2, -v, and -I. as options
+# on Python 3.9 through 3.15 (measured 2026-12-03).
+# Value, rule match, argparse rejection before 3.14, argparse rejection from 3.14.
+ARGPARSE_VALUE_CASES = (
+    ("-DFOO=1", True, True, True),
+    ("-DFOO", True, True, True),
+    ("-Wall", True, True, True),
+    ("-I/usr/include", True, True, True),
+    ("-I.", True, True, True),
+    ("-x=1", True, True, True),
+    ("-D\t", True, True, True),
+    ("-1x", True, True, False),
+    ("-1=file", True, True, False),
+    ("-12suffix", True, True, False),
+    ("-.5x", True, True, False),
+    ("-1.5x", True, True, False),
+    ("-5", False, False, False),
+    ("-12", False, False, False),
+    ("-0.5", False, False, False),
+    ("-1.5", False, False, False),
+    ("-.5", False, False, False),
+    ("-", False, False, False),
+    ("-DFOO=1 -DBAR=2", False, False, False),
+    ("-x y", False, False, False),
+    ("-DFOO=1 ", False, False, False),
+    ("-1=a b", False, False, False),
+    # These shapes can also appear as a following switch.
+    ("-z", False, True, True),
+    ("-rf", False, True, True),
+    ("-v", False, True, True),
+    ("-D", False, True, True),
+    ("-U0", False, True, True),
+    ("-U3", False, True, True),
+    ("-O2", False, True, True),
+)
 
 FIXTURE_SOURCE = """# SPDX-License-Identifier: EUPL-1.2
 \"\"\"Fixture functions for semgrep rule testing.\"\"\"
@@ -882,6 +923,139 @@ NEGATED_STATUS_FIXTURE = (
 )
 
 
+ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE = '''\
+def case_flagged_call():
+    """A separate dash-leading value is a positional call argument."""
+    run("before", "--dependency-json", "-1=file", "after")
+
+
+def case_flagged_define():
+    """An uppercase define can look like an option without an equals sign."""
+    run("--cflags", "-DFOO")
+
+
+def case_flagged_include():
+    """An attached include path looks like a separate option."""
+    run("--cflags", "-I/usr/include")
+
+
+def case_flagged_include_current_directory():
+    """A dot after an uppercase letter can also look like an option."""
+    run("--include", "-I.")
+
+
+def case_flagged_list():
+    """A dash-letter assignment is a separate list element."""
+    return ["before", "--opt", "-DFOO=1", "after"]
+
+
+def case_flagged_tuple():
+    """A numeric prefix has a non-digit suffix in a tuple element."""
+    return ("--opt", "-12suffix")
+
+
+def case_flagged_leading_dot():
+    """A leading-dot decimal prefix has a suffix in a list element."""
+    return ["--opt", "-.5x"]
+
+
+def case_flagged_decimal_suffix():
+    """A decimal prefix has a suffix in a tuple element."""
+    return ("--opt", "-1.5x")
+
+
+def case_flagged_list_loop():
+    """A list iteration passes the dash-leading value to a call."""
+    for value in ["file", "-DFOO=1", "other"]:
+        run("--opt", value)
+
+
+def case_flagged_tuple_loop():
+    """A tuple iteration passes the dash-leading value to a call."""
+    for value in ("file", "-1=file"):
+        run("--opt", value)
+
+
+def case_clean_attached():
+    """An attached dash-leading value occupies one argument."""
+    run("--opt=-1=file")
+
+
+def case_clean_negative_numbers():
+    """Plain negative integers and decimals can be separate values."""
+    run("--opt", "-1")
+    run("--opt", "-12")
+    run("--opt", "-1.5")
+
+
+def case_clean_leading_dot():
+    """A plain decimal can start with a dot."""
+    run("--opt", "-.5")
+
+
+def case_clean_define_with_space():
+    """A space keeps multiple defines in one value."""
+    run("--cflags", "-DFOO=1 -DBAR=2")
+
+
+def case_clean_numeric_value_with_space():
+    """A space keeps a numeric-prefixed list element a value."""
+    return ["--opt", "-1=a b"]
+
+
+def case_clean_short_flag():
+    """A short flag can follow a long flag."""
+    run("--name-only", "-z")
+
+
+def case_clean_lowercase_switch():
+    """A group of lowercase short switches can follow a long switch."""
+    run("--quiet", "-rf")
+
+
+def case_clean_uppercase_switch():
+    """A lone uppercase letter can also be a short switch."""
+    run("--opt", "-D")
+
+
+def case_clean_git_switch_list():
+    """A git diff context switch can follow a long switch in a list."""
+    return ["--no-color", "-U0"]
+
+
+def case_clean_git_switch_tuple():
+    """Git diff context switches can appear in a tuple of tokens."""
+    return ("--stat", "-U0", "-U3")
+
+
+def case_clean_compiler_switch_call():
+    """A compiler optimization switch can follow a long switch in a call."""
+    run("--opt", "-O2")
+
+
+def case_clean_single_dash():
+    """A single dash can stand for standard input."""
+    run("--input", "-")
+
+
+def case_clean_loop_values():
+    """Literal loop values without a dash can be separate arguments."""
+    for value in ("file", "other"):
+        run("--opt", value)
+
+
+def case_clean_nonadjacent():
+    """The dash-leading argument does not immediately follow the option."""
+    run("--opt", "file", "-1=file")
+
+
+def case_clean_unused_loop_value(inline):
+    """The call does not receive the dash-leading loop variable."""
+    for value in ("file", "-1=file"):
+        run("--opt", inline)
+'''
+
+
 def _negated_status_expected_lines() -> set[int]:
     """Return expected 1-based line numbers flagged in NEGATED_STATUS_FIXTURE."""
     lines = NEGATED_STATUS_FIXTURE.splitlines()
@@ -1011,8 +1185,53 @@ def _should_run_semgrep_fixtures() -> bool:
     return os.environ.get("SEMGREP_FIXTURES_REQUIRED") == "1" or shutil.which("semgrep") is not None
 
 
+def _pyyaml_available() -> bool:
+    """Return whether PyYAML is available to this interpreter."""
+    try:
+        return importlib.util.find_spec("yaml") is not None
+    except ValueError:
+        return False
+
+
+def _argparse_value_regex() -> str:
+    """Read the value regex directly from the Semgrep rule."""
+    yaml = importlib.import_module("yaml")
+    config = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
+    rule = next(rule for rule in config["rules"] if rule["id"] == "argparse-separated-hyphen-value")
+    filters = (
+        pattern["metavariable-regex"]
+        for pattern in rule["patterns"]
+        if "metavariable-regex" in pattern
+    )
+    return next(entry["regex"] for entry in filters if entry["metavariable"] == "$VALUE")
+
+
+def _argparse_accepts_value(parser: argparse.ArgumentParser, value: str) -> bool:
+    """Check whether argparse consumes the separate argument as the option value."""
+    try:
+        return parser.parse_args(["--cflags", value]).cflags == value
+    except (argparse.ArgumentError, SystemExit):
+        return False
+
+
 class SemgrepFixtureAvailabilityTest(unittest.TestCase):
     """Verify when the semgrep fixture classes run."""
+
+    def test_pyyaml_available_when_spec_found(self) -> None:
+        """Report PyYAML available when import discovery finds its spec."""
+        spec = importlib.util.spec_from_loader("yaml", loader=None)
+        with unittest.mock.patch.object(importlib.util, "find_spec", return_value=spec):
+            self.assertTrue(_pyyaml_available())
+
+    def test_pyyaml_unavailable_when_import_blocked(self) -> None:
+        """Report PyYAML unavailable when its module cache entry blocks import."""
+        with unittest.mock.patch.dict(sys.modules, {"yaml": None}):
+            self.assertFalse(_pyyaml_available())
+
+    def test_pyyaml_unavailable_when_spec_missing(self) -> None:
+        """Report PyYAML unavailable when import discovery finds no spec."""
+        with unittest.mock.patch.object(importlib.util, "find_spec", return_value=None):
+            self.assertFalse(_pyyaml_available())
 
     def test_unset_switch_skips_when_semgrep_is_missing(self) -> None:
         """Skip fixtures when the switch is unset and semgrep is missing."""
@@ -1055,9 +1274,14 @@ class SemgrepFixtureAvailabilityTest(unittest.TestCase):
             self.assertTrue(_should_run_semgrep_fixtures())
 
 
-@unittest.skipUnless(_should_run_semgrep_fixtures(), "semgrep not installed; make semgrep needs it")
 class SemgrepRulesTest(unittest.TestCase):
     """Verify repository semgrep rule behavior against test fixtures."""
+
+    def setUp(self) -> None:
+        """Require Semgrep for the scan fixtures."""
+        standalone_test = self.test_argparse_value_regex_matches_argparse.__name__
+        if not self.id().endswith(f".{standalone_test}") and not _should_run_semgrep_fixtures():
+            self.skipTest("semgrep not installed; make semgrep needs it")
 
     def test_oserror_swallowed_as_empty_rule(self) -> None:
         """Rule oserror-swallowed-as-empty flags swallowed errors unless reported."""
@@ -1200,6 +1424,81 @@ class SemgrepRulesTest(unittest.TestCase):
             ),
             _expected_flagged(INHERITED_ATTRIBUTE_FIXTURE),
         )
+
+    def test_argparse_separated_hyphen_value_rule(self) -> None:
+        """Flag adjacent dash-leading values that argparse can mistake for options."""
+        self.assertEqual(
+            _flagged_in_fixture(
+                ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE, "argparse-separated-hyphen-value"
+            ),
+            _expected_flagged(ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE),
+        )
+
+    def test_argparse_value_regex_matches_argparse(self) -> None:
+        """Compare rule matches and argparse rejection on this Python version."""
+        if not _pyyaml_available():
+            self.skipTest(
+                "PyYAML not installed; the series job installs it from requirements-dev.txt "
+                "and runs this test"
+            )
+        regex = _argparse_value_regex()
+        parser = argparse.ArgumentParser(exit_on_error=False)
+        parser.add_argument("--cflags")
+        for value, flagged, rejected_before_314, rejected_from_314 in ARGPARSE_VALUE_CASES:
+            with self.subTest(value=value):
+                self.assertEqual(re.search(regex, value) is not None, flagged)
+                rejected = rejected_before_314 if sys.version_info < (3, 14) else rejected_from_314
+                self.assertEqual(not _argparse_accepts_value(parser, value), rejected)
+
+    def test_gate_scan_reaches_tests_folder(self) -> None:
+        """The gate finds a planted dash-leading value in its default scan of tests/."""
+        ignore_file = ROOT / ".semgrepignore"
+        self.assertTrue(ignore_file.is_file(), f"Missing {ignore_file.name}")
+        semgrep_bin = shutil.which("semgrep")
+        self.assertIsNotNone(semgrep_bin, "semgrep executable not found on PATH")
+        with tempfile.TemporaryDirectory() as scratch_name:
+            scratch = Path(scratch_name)
+            env = {
+                key: value
+                for key, value in isolated_git_environment().items()
+                if not key.startswith("GIT_")
+            }
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            init = subprocess.run(  # nosec B603 B607 - fixed git init in a temporary directory.
+                ["git", "init"], cwd=scratch, env=env, timeout=30, capture_output=True, check=False
+            )
+            self.assertEqual(init.returncode, 0, init.stderr)
+
+            script = Path("scripts/semgrep_scan.sh")
+            (scratch / script.parent).mkdir()
+            planted_path = scratch / "tests/test_planted.py"
+            planted_path.parent.mkdir()
+            for relative in (Path(".semgrep.yml"), Path(ignore_file.name), script):
+                shutil.copyfile(ROOT / relative, scratch / relative)
+            planted_path.write_text('run("--dependency-json", "-1=file")\n', encoding="utf-8")
+
+            env.update(SEMGREP=str(semgrep_bin), TMPDIR=str(scratch), XDG_CONFIG_HOME=str(scratch))
+            proc = subprocess.run(  # nosec B603 B607 - fixed scan script argv, bounded timeout.
+                ["sh", str(script), "--json"],
+                cwd=scratch,
+                env=env,
+                timeout=300,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertFalse(RULE_WARNING_RE.search(proc.stderr), proc.stderr)
+            data = json.loads(proc.stdout)
+            flagged = {
+                scratch / item["path"]
+                for item in data.get("results", [])
+                if item["check_id"].endswith("argparse-separated-hyphen-value")
+            }
+            self.assertIn(planted_path, flagged, proc.stdout)
+            self.assertIn(
+                planted_path, {scratch / path for path in data.get("paths", {}).get("scanned", [])}
+            )
 
     def test_os_open_create_mode_wider_than_owner_rule(self) -> None:
         """Creation defaults and wide literal modes flag exactly the unsafe cases."""

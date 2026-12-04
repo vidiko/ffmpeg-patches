@@ -48,6 +48,11 @@ rules:
       - pattern: subprocess.$FUNC(..., shell=True, ...)
       - pattern: subprocess.$FUNC(..., shell=1, ...)
 
+  # Excluded: tests/test_dovi_reshape_rpu.py (subprocess-argv-from-environment; selects the binary under test from the environment by design).
+  # Excluded: tests/test_qsv_editlist.py (subprocess-argv-from-environment; selects the binary under test from the environment by design).
+  # Excluded: tests/test_upstream_lint.py (subprocess-argv-from-environment; selects the FFmpeg checkout from the environment by design).
+  # Excluded: tests/test_nvenc_sei.py (subprocess-argv-from-environment; selects the binary under test from the environment by design).
+  # Category D, 120 days, expires 2027-04-02.
   - id: subprocess-argv-from-environment
     languages: [python]
     severity: ERROR
@@ -55,6 +60,12 @@ rules:
     message: >-
       Environment values must not supply subprocess arguments. Resolve
       executables with shutil.which on PATH or use a fixed allow-list.
+    paths:
+      exclude:
+        - /tests/test_dovi_reshape_rpu.py
+        - /tests/test_qsv_editlist.py
+        - /tests/test_upstream_lint.py
+        - /tests/test_nvenc_sei.py
     pattern-sources:
       - pattern: os.environ[$KEY]
       - pattern: os.environ.get(...)
@@ -68,6 +79,38 @@ rules:
               - pattern: subprocess.check_call($ARGV, ...)
               - pattern: subprocess.check_output($ARGV, ...)
           - focus-metavariable: $ARGV
+
+  # A separate dash-leading value broke the Python 3.13 tests (pull request 399 review, 2026-12-03).
+  # Lowercase short flags and dash-uppercase-digit forms ("-U0", "-O2") and lone capitals ("-D") go unflagged.
+  # Git and compiler argv can have two switches in a row, such as "--no-color", "-U0".
+  - id: argparse-separated-hyphen-value
+    languages: [python]
+    severity: ERROR
+    message: >-
+      argparse reads a separate dash-leading value as an option on every
+      Python version if a letter follows the dash, or before Python 3.14
+      if a digit follows (optionally after a dot), except for plain negative
+      numbers. A space exempts the value. Use the attached form --opt=value.
+    patterns:
+      - pattern-either:
+          - pattern: $CALL(..., "$OPTION", "$VALUE", ...)
+          - pattern: '[..., "$OPTION", "$VALUE", ...]'
+          - pattern: (..., "$OPTION", "$VALUE", ...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      for $ARG in [..., "$VALUE", ...]:
+                          ...
+                  - pattern-inside: |
+                      for $ARG in (..., "$VALUE", ...):
+                          ...
+              - pattern: $CALL(..., "$OPTION", $ARG, ...)
+      - metavariable-regex:
+          metavariable: $OPTION
+          regex: '^--[A-Za-z0-9_][A-Za-z0-9_-]*$'
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: '^-(?![^ ]* )(?:(?!(?:[0-9]+|[0-9]*\.[0-9]+)(?![\s\S]))\.?[0-9]|[A-Za-z][^=]*=|[A-Z][^ 0-9])'
 
   - id: executable-from-environment
     languages: [python]

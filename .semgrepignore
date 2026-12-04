@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+
+# Replace Semgrep's built-in ignore list so the gate scans tests/.
+.git
+.svn
+_darcs
+build/
+vendor/
+dist/
+*.min.js
+.env/
+.tox/
+node_modules/
+.npm/
+.yarn/
+.venv/
+_opam/
+_build/
+_cargo/

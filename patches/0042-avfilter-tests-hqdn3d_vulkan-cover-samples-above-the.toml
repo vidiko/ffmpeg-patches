@@ -1,7 +1,7 @@
 status = "unsubmitted"
 upstream = ""
 consumers = ["vmafx", "pelorus"]
-origin = "test for the depth mask that 0021 adds to the hqdn3d_vulkan shaders, split from 0021 when the series moved to n9.1. The test requires the CPU mask from n9.1 commit 712ead75edd8"
+origin = "The above-depth test was split from the hqdn3d Vulkan patch (0023 on the 9.0 series, now 0021) in pull request 404 (2026-11-22), before the move to n9.1, so that no state of the series before CPU mask backport 0045 fed a sample above the bit depth into the unmasked CPU filter. On n9.1, the test requires the CPU mask from commit 712ead75edd8."
 release_only = "the n9.1 release form needs this case separately, while the FFmpeg pull request 25879 master form recorded on 0021 (head f49edd92f8) already carries the case and its reference line, so applying it there would add the case twice"
 notes = """
 Adds a case to libavfilter/tests/hqdn3d_vulkan.c: a 2x2 yuv420p12 \

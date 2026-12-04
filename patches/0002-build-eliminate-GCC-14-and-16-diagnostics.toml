@@ -13,9 +13,14 @@ them; drop 0002 once the pinned base contains all of them. \
 FFmpeg n9.1 carries the 16-bit vf_median fix in 54e7afd1 \
 (master 466465f9c48e). This patch extends its per-thread storage \
 to the lower bit depths. The libswresample/tests/swresample.c hunk builds \
-on n9.1 commits 755b6bdf, 739132b0 and 51919177. n9.1 carries the ffv1enc \
-float remap change in 7c27751f, so 0002 leaves out libavcodec/ffv1.h and \
-libavcodec/ffv1enc.c."""
+on n9.1 commits 755b6bdf, 739132b0 and 51919177. n9.1 commit 7c27751f \
+moves the float remap buffers off the stack in libavcodec/ffv1.h and \
+libavcodec/ffv1enc.c. Commits 884c0560 (libavcodec/lcevc_parser.c), \
+9448d5e0 (libavfilter/vf_mcdeint.c), 909e00f3 (libavformat/jvdec.c) and \
+7b451cdb (libavformat/nuv.c) annotate fall-throughs. Commit c80e1645 \
+shrinks the PAT and PMT callback stack buffers in libavformat/mpegts.c. \
+Commit cd073ba9 marks usage() as av_noreturn in tools/seek_print.c. \
+Patch 0002 therefore leaves out these eight files."""
 release_only = "split into 15 upstream pull requests (25468 to 25481, 25483), each tested on master by its own CI; the release form conflicts with master in libswresample/tests/swresample.c"
 
 [[exceptions]]

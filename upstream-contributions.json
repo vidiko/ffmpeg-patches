@@ -1,5 +1,5 @@
 {
-  "checked": "2026-11-24",
+  "checked": "2026-12-05",
   "contributions": [
     {
       "number": 24045,
@@ -22,6 +22,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-19"
+        },
+        {
+          "number": 24316,
+          "kind": "pull",
+          "author": "flowreen",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         },
         {
           "number": 24816,
@@ -60,7 +68,7 @@
           "kind": "pull",
           "author": "t-boiko",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -148,7 +156,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -236,7 +244,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -254,9 +262,9 @@
       "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24970",
       "title": "avutil/vulkan: don't release frames to VK_QUEUE_FAMILY_IGNORED",
       "base": "master",
-      "state": "open",
-      "merged_at": "",
-      "merged_commit": "",
+      "state": "merged",
+      "merged_at": "2026-12-05T05:18:51Z",
+      "merged_commit": "b4379bc263491fc5c2dad21378fcabbacfe99454",
       "in_release": "",
       "patch": "0001-avutil-vulkan-don-t-release-frames-to-VK_QUEUE_FAMIL.patch",
       "project": "pelorus",
@@ -412,7 +420,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         }
       ]
@@ -556,7 +564,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -592,6 +600,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 24316,
+          "kind": "pull",
+          "author": "flowreen",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
           "number": 24816,
           "kind": "pull",
           "author": "nyanmisaka",
@@ -612,7 +628,7 @@
           "kind": "pull",
           "author": "t-boiko",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -700,7 +716,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -1275,7 +1291,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -1309,6 +1325,78 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26577,
+          "kind": "pull",
+          "author": "dongnguyenminhanh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26599,
+          "kind": "pull",
+          "author": "younengxiao",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26615,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26616,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26617,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26618,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26619,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26620,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26621,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         }
       ]
     },
@@ -1376,7 +1464,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -1414,6 +1502,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 24316,
+          "kind": "pull",
+          "author": "flowreen",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
           "number": 24816,
           "kind": "pull",
           "author": "nyanmisaka",
@@ -1434,7 +1530,7 @@
           "kind": "pull",
           "author": "t-boiko",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -1522,7 +1618,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -1690,7 +1786,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -2062,6 +2158,110 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26577,
+          "kind": "pull",
+          "author": "dongnguyenminhanh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26599,
+          "kind": "pull",
+          "author": "younengxiao",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26601,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26614,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26615,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26616,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26617,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26618,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26619,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26620,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26621,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26622,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26623,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         }
       ]
     },
@@ -2215,7 +2415,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -2303,7 +2503,7 @@
           "kind": "pull",
           "author": "bcoudurier",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -2459,6 +2659,14 @@
           "seen": "2026-12-03"
         },
         {
+          "number": 26492,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
           "number": 26498,
           "kind": "pull",
           "author": "dalecurtis",
@@ -2471,7 +2679,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -2503,16 +2711,32 @@
           "kind": "pull",
           "author": "jamrial",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26554,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         },
         {
           "number": 26560,
           "kind": "pull",
           "author": "toots",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26598,
+          "kind": "pull",
+          "author": "jamrial",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         }
       ]
     },
@@ -2695,7 +2919,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -2796,7 +3020,7 @@
           "kind": "pull",
           "author": "Rainbaby",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -3020,7 +3244,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -3156,7 +3380,7 @@
           "kind": "pull",
           "author": "Rainbaby",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -3296,6 +3520,14 @@
           "seen": "2026-12-03"
         },
         {
+          "number": 26469,
+          "kind": "pull",
+          "author": "zyx1121",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
           "number": 26491,
           "kind": "pull",
           "author": "michaelni",
@@ -3316,7 +3548,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -3554,7 +3786,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -3674,7 +3906,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         }
       ]
@@ -4270,6 +4502,14 @@
           "seen": "2026-12-03"
         },
         {
+          "number": 26469,
+          "kind": "pull",
+          "author": "zyx1121",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
           "number": 26477,
           "kind": "pull",
           "author": "luoye-cpu",
@@ -4322,7 +4562,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -4354,7 +4594,7 @@
           "kind": "pull",
           "author": "MarcosAsh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -4372,6 +4612,110 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26577,
+          "kind": "pull",
+          "author": "dongnguyenminhanh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26599,
+          "kind": "pull",
+          "author": "younengxiao",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26601,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26614,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26615,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26616,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26617,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26618,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26619,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26620,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26621,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26622,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26623,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         }
       ]
     },
@@ -4452,6 +4796,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-25"
+        },
+        {
+          "number": 23263,
+          "kind": "pull",
+          "author": "birkedal",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         },
         {
           "number": 23729,
@@ -4548,6 +4900,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-19"
+        },
+        {
+          "number": 24819,
+          "kind": "pull",
+          "author": "Forgejo_Fairy",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         },
         {
           "number": 24859,
@@ -5194,7 +5554,7 @@
           "kind": "pull",
           "author": "Rainbaby",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -5226,7 +5586,7 @@
           "kind": "pull",
           "author": "toots",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -5290,7 +5650,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -5326,12 +5686,132 @@
           "seen": "2026-12-03"
         },
         {
+          "number": 26546,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
           "number": 26562,
           "kind": "pull",
           "author": "ArthurVasseur-Kyber",
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26599,
+          "kind": "pull",
+          "author": "younengxiao",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26601,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26608,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26614,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26615,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26616,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26617,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26618,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26619,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26620,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26621,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26622,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26623,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26630,
+          "kind": "pull",
+          "author": "5ym",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         }
       ]
     },
@@ -5428,6 +5908,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-25"
+        },
+        {
+          "number": 23263,
+          "kind": "pull",
+          "author": "birkedal",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         },
         {
           "number": 23729,
@@ -6426,7 +6914,7 @@
           "kind": "pull",
           "author": "Rainbaby",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -6466,7 +6954,7 @@
           "kind": "pull",
           "author": "toots",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -6546,7 +7034,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -6574,6 +7062,14 @@
           "seen": "2026-12-03"
         },
         {
+          "number": 26516,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
           "number": 26519,
           "kind": "pull",
           "author": "luoye-cpu",
@@ -6596,6 +7092,134 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26577,
+          "kind": "pull",
+          "author": "dongnguyenminhanh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26587,
+          "kind": "pull",
+          "author": "ePirat",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26599,
+          "kind": "pull",
+          "author": "younengxiao",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26601,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26608,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26614,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26615,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26616,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26617,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26618,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26619,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26620,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26621,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26622,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26623,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26630,
+          "kind": "pull",
+          "author": "5ym",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         }
       ]
     },
@@ -7166,6 +7790,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 26182,
+          "kind": "pull",
+          "author": "clementperon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
           "number": 26195,
           "kind": "pull",
           "author": "luoye-cpu",
@@ -7342,6 +7974,14 @@
           "seen": "2026-12-03"
         },
         {
+          "number": 26469,
+          "kind": "pull",
+          "author": "zyx1121",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
           "number": 26477,
           "kind": "pull",
           "author": "luoye-cpu",
@@ -7394,7 +8034,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -7426,7 +8066,7 @@
           "kind": "pull",
           "author": "MarcosAsh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -7460,6 +8100,142 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26577,
+          "kind": "pull",
+          "author": "dongnguyenminhanh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26599,
+          "kind": "pull",
+          "author": "younengxiao",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26601,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26607,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26612,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26613,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26614,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26615,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26616,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26617,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26618,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26619,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26620,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26621,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26622,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26623,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
+        },
+        {
+          "number": 26626,
+          "kind": "pull",
+          "author": "toots",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-05"
         }
       ]
     }

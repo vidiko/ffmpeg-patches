@@ -1,6 +1,6 @@
-status = "submitted"
+status = "merged"
 upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24970"
-master_form = { base = "a88838af482100fa22dd22c94be592c35642de46", head = "5fba16eedb5d0cbaf4f69cd51bcef02db938ead8" }
+upstream_commit = "b4379bc263491fc5c2dad21378fcabbacfe99454"
 consumers = ["pelorus"]
 origin = "vidiko/pelorus 7a496107c9a2 ffmpeg-patches/0021-vulkan-frame-barrier-queue-family.patch"
 notes = """

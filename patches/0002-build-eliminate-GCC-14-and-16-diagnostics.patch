@@ -11,9 +11,6 @@ Signed-off-by: lusoris <lusoris@proton.me>
  libavcodec/aacenc.c              |   6 ++
  libavcodec/aacsbr_template.c     |  13 +--
  libavcodec/adpcm.c               |  18 +++-
- libavcodec/ffv1.h                |   7 ++
- libavcodec/ffv1enc.c             |  13 ++-
- libavcodec/lcevc_parser.c        |   3 +-
  libavcodec/rv60dec.c             |  21 ++++-
  libavcodec/svq1enc.c             |  17 ++--
  libavcodec/tests/apv.c           |  54 ++++++++----
@@ -27,20 +24,16 @@ Signed-off-by: lusoris <lusoris@proton.me>
  libavcodec/wmadec.c              |   5 +-
  libavfilter/af_afftfilt.c        |   2 +
  libavfilter/af_firequalizer.c    |   2 +
- libavfilter/median.h             |   1 +
- libavfilter/median_template.c    |  23 ++---
+ libavfilter/median.h             |   3 +-
+ libavfilter/median_template.c    |   8 --
  libavfilter/vf_find_rect.c       |   3 +
- libavfilter/vf_mcdeint.c         |   4 +
- libavfilter/vf_median.c          |  28 +++++--
+ libavfilter/vf_median.c          |  26 ++----
  libavformat/dashenc.c            |  98 ++++++++++++++--------
- libavformat/jvdec.c              |   3 +
  libavformat/matroskaenc.c        |  27 ++++--
- libavformat/mpegts.c             |  36 ++++++--
  libavformat/nspdec.c             |   2 +
- libavformat/nuv.c                |   1 +
  libavformat/rtsp.c               |  67 ++++++++-------
  libavformat/smoothstreamingenc.c |  31 +++++--
- libswresample/tests/swresample.c |  41 +++++++--
+ libswresample/tests/swresample.c |  28 +++++--
  tests/checkasm/aacpsdsp.c        |  60 +++++++------
  tests/checkasm/mpegvideoencdsp.c |  22 +++--
  tests/checkasm/scene_sad.c       |  17 +++-
@@ -56,8 +49,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  tests/checkasm/vvc_mc.c          | 107 +++++++++++++++++-------
  tests/checkasm/vvc_sao.c         |  66 ++++++++++-----
  tools/ismindex.c                 | 139 +++++++++++++++++++++++--------
- tools/seek_print.c               |   3 +-
- 50 files changed, 1026 insertions(+), 422 deletions(-)
+ 42 files changed, 930 insertions(+), 420 deletions(-)
 
 diff --git a/libavcodec/a64multienc.c b/libavcodec/a64multienc.c
 index d81718dff5f73cc95a751554cab421a5bc5267a7..d93959b9c9774a47bb521b73c276a2da79a6e898 100644
@@ -115,10 +107,10 @@ index d81718dff5f73cc95a751554cab421a5bc5267a7..d93959b9c9774a47bb521b73c276a2da
      for (charpos = 0; charpos < CHARSET_CHARS; charpos++) {
          lowdiff  = 0;
 diff --git a/libavcodec/aacenc.c b/libavcodec/aacenc.c
-index 94558ff23f3e0517aa4030697cc53d08f40809ca..dd4332d91ebe59502448ccb4501db3a1a0a0e7cf 100644
+index 5b1e3eff0fb60ea3a47f8a0ed4348253c61e5dd3..f735c66df4fd622359a9c3fdb30888adb7da72c6 100644
 --- a/libavcodec/aacenc.c
 +++ b/libavcodec/aacenc.c
-@@ -854,6 +854,12 @@ static int aac_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
+@@ -1359,6 +1359,12 @@ static int aac_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
                  wi[ch] = s->psy.model->window(&s->psy, samples2, la, s->cur_channel,
                                                ics->window_sequence[0]);
              }
@@ -132,10 +124,10 @@ index 94558ff23f3e0517aa4030697cc53d08f40809ca..dd4332d91ebe59502448ccb4501db3a1
              ics->window_sequence[0] = wi[ch].window_type[0];
              ics->use_kb_window[1]   = ics->use_kb_window[0];
 diff --git a/libavcodec/aacsbr_template.c b/libavcodec/aacsbr_template.c
-index c10f5f312d03dc8e171709ee3023d36c6f0cd8b4..66e583fba8b5c8bc50cb00a7a0176dc129e709b0 100644
+index f398d79a615da58c1565ac99cfd9f123bb4fedc9..501d47f691db9ee15f40d2039ef50558c0be26f4 100644
 --- a/libavcodec/aacsbr_template.c
 +++ b/libavcodec/aacsbr_template.c
-@@ -683,9 +683,9 @@ static int read_sbr_grid(AACDecContext *ac, SpectralBandReplication *sbr,
+@@ -687,9 +687,9 @@ static int read_sbr_grid(AACDecContext *ac, SpectralBandReplication *sbr,
          ch_data->t_env[0]                   = 0;
          ch_data->t_env[ch_data->bs_num_env] = abs_bord_trail;
  
@@ -148,7 +140,7 @@ index c10f5f312d03dc8e171709ee3023d36c6f0cd8b4..66e583fba8b5c8bc50cb00a7a0176dc1
  
          bs_pointer = get_bits(gb, ceil_log2[ch_data->bs_num_env]);
  
-@@ -718,15 +718,16 @@ static int read_sbr_grid(AACDecContext *ac, SpectralBandReplication *sbr,
+@@ -722,15 +722,16 @@ static int read_sbr_grid(AACDecContext *ac, SpectralBandReplication *sbr,
                     bs_num_env);
              return -1;
          }
@@ -169,10 +161,10 @@ index c10f5f312d03dc8e171709ee3023d36c6f0cd8b4..66e583fba8b5c8bc50cb00a7a0176dc1
          bs_pointer = get_bits(gb, ceil_log2[ch_data->bs_num_env]);
  
 diff --git a/libavcodec/adpcm.c b/libavcodec/adpcm.c
-index 74af2cb4d34424ea877203ae07d2a75867620da6..714ffca5916e76f51bb91f74de52647a8b7fc377 100644
+index 3c294d9120af2f39bdd6c1720f0287b35e89d9d7..c095aa2ab6ce5ef0d1b95b063fdedbc081e65408 100644
 --- a/libavcodec/adpcm.c
 +++ b/libavcodec/adpcm.c
-@@ -421,6 +421,7 @@ static inline int16_t adpcm_agm_expand_nibble(ADPCMChannelStatus *c, int8_t nibb
+@@ -455,6 +455,7 @@ static inline int16_t adpcm_agm_expand_nibble(ADPCMChannelStatus *c, int8_t nibb
      return pred;
  }
  
@@ -180,7 +172,7 @@ index 74af2cb4d34424ea877203ae07d2a75867620da6..714ffca5916e76f51bb91f74de52647a
  static inline int16_t adpcm_ima_escape_expand_nibble(ADPCMChannelStatus *c, int8_t nibble)
  {
      int step_index;
-@@ -443,6 +444,7 @@ static inline int16_t adpcm_ima_escape_expand_nibble(ADPCMChannelStatus *c, int8
+@@ -477,6 +478,7 @@ static inline int16_t adpcm_ima_escape_expand_nibble(ADPCMChannelStatus *c, int8
  
      return (int16_t)c->predictor;
  }
@@ -188,7 +180,7 @@ index 74af2cb4d34424ea877203ae07d2a75867620da6..714ffca5916e76f51bb91f74de52647a
  
  static inline int16_t adpcm_ima_expand_nibble(ADPCMChannelStatus *c, int8_t nibble, int shift)
  {
-@@ -580,8 +582,10 @@ int16_t ff_adpcm_ima_qt_expand_nibble(ADPCMChannelStatus *c, int nibble)
+@@ -614,8 +616,10 @@ int16_t ff_adpcm_ima_qt_expand_nibble(ADPCMChannelStatus *c, int nibble)
      return c->predictor;
  }
  
@@ -201,7 +193,7 @@ index 74af2cb4d34424ea877203ae07d2a75867620da6..714ffca5916e76f51bb91f74de52647a
  {
      ADPCMDecodeContext *c = avctx->priv_data;
      int st = avctx->ch_layout.nb_channels == 2;
-@@ -616,9 +620,12 @@ static void decode_adpcm_ima_hvqm2(AVCodecContext *avctx, int16_t *outbuf, int s
+@@ -650,9 +654,12 @@ static void decode_adpcm_ima_hvqm2(AVCodecContext *avctx, int16_t *outbuf, int s
  
      bytestream2_seek(gb, 0, SEEK_END);
  }
@@ -216,7 +208,7 @@ index 74af2cb4d34424ea877203ae07d2a75867620da6..714ffca5916e76f51bb91f74de52647a
  {
      ADPCMDecodeContext *c = avctx->priv_data;
      int st = avctx->ch_layout.nb_channels == 2;
-@@ -659,6 +666,7 @@ static void decode_adpcm_ima_hvqm4(AVCodecContext *avctx, int16_t *outbuf, int s
+@@ -693,6 +700,7 @@ static void decode_adpcm_ima_hvqm4(AVCodecContext *avctx, int16_t *outbuf, int s
  
      bytestream2_seek(gb, 0, SEEK_END);
  }
@@ -224,7 +216,7 @@ index 74af2cb4d34424ea877203ae07d2a75867620da6..714ffca5916e76f51bb91f74de52647a
  
  static inline int16_t adpcm_ms_expand_nibble(ADPCMChannelStatus *c, int nibble)
  {
-@@ -764,6 +772,7 @@ static inline int16_t adpcm_mtaf_expand_nibble(ADPCMChannelStatus *c, uint8_t ni
+@@ -826,6 +834,7 @@ static inline int16_t adpcm_mtaf_expand_nibble(ADPCMChannelStatus *c, uint8_t ni
      return c->predictor;
  }
  
@@ -232,7 +224,7 @@ index 74af2cb4d34424ea877203ae07d2a75867620da6..714ffca5916e76f51bb91f74de52647a
  static inline int16_t adpcm_circus_expand_nibble(ADPCMChannelStatus *c, uint8_t nibble)
  {
      int32_t sample = c->predictor;
-@@ -784,6 +793,7 @@ static inline int16_t adpcm_circus_expand_nibble(ADPCMChannelStatus *c, uint8_t
+@@ -846,6 +855,7 @@ static inline int16_t adpcm_circus_expand_nibble(ADPCMChannelStatus *c, uint8_t
  
      return sample;
  }
@@ -240,108 +232,6 @@ index 74af2cb4d34424ea877203ae07d2a75867620da6..714ffca5916e76f51bb91f74de52647a
  
  static inline int16_t adpcm_zork_expand_nibble(ADPCMChannelStatus *c, uint8_t nibble)
  {
-diff --git a/libavcodec/ffv1.h b/libavcodec/ffv1.h
-index 012b92ec212ec943ff90d83fc73a168dab5e0c2c..614a00a1c3869b615bb8301f6805f6274e89f56f 100644
---- a/libavcodec/ffv1.h
-+++ b/libavcodec/ffv1.h
-@@ -68,6 +68,12 @@ typedef struct PlaneContext {
-     VlcState *vlc_state;
- } PlaneContext;
- 
-+typedef struct FFV1FloatRemapState {
-+    /* Large encoder scratch reused by every frame of a slice. */
-+    int mul[11][1025];
-+    float score[1025][23];
-+} FFV1FloatRemapState;
-+
- #define MAX_SLICES 1024
- 
- typedef struct FFV1SliceContext {
-@@ -104,6 +110,7 @@ typedef struct FFV1SliceContext {
-         struct {
-             uint64_t rc_stat[256][2];
-             uint64_t (*rc_stat2[MAX_QUANT_TABLES])[32][2];
-+            FFV1FloatRemapState *float_remap_state;
-         };
-     };
-     int remap_count[4];
-diff --git a/libavcodec/ffv1enc.c b/libavcodec/ffv1enc.c
-index e6b7506557b40cdc2607876392348838536725ff..64ad076683d2d8e191386aca1d77e45b7f3d3aaa 100644
---- a/libavcodec/ffv1enc.c
-+++ b/libavcodec/ffv1enc.c
-@@ -1057,6 +1057,11 @@ static av_cold int encode_init_internal(AVCodecContext *avctx)
-         }
-         av_assert0(s->remap_mode >= 0);
-         if (s->remap_mode) {
-+            if (s->bits_per_raw_sample == 32) {
-+                sc->float_remap_state = av_malloc(sizeof(*sc->float_remap_state));
-+                if (!sc->float_remap_state)
-+                    return AVERROR(ENOMEM);
-+            }
-             for (int p = 0; p < 1 + 2*s->chroma_planes + s->transparency ; p++) {
-                 if (s->bits_per_raw_sample == 32) {
-                     sc->unit[p] = av_malloc_array(sc->slice_width, sc->slice_height * sizeof(**sc->unit));
-@@ -1505,19 +1510,21 @@ static void encode_float32_remap(FFV1Context *f, FFV1SliceContext *sc,
-     const int bruteforce_count    = ((int[]){  0,  0,  0,  1,  1,   1})[f->remap_optimizer];
-     const int stair_mode          = ((int[]){  0,  0,  0,  1,  0,   0})[f->remap_optimizer];
-     const int magic_log2          = ((int[]){  1,  1,  1,  1,  0,   0})[f->remap_optimizer];
-+    int (*const mul_all)[1025] = sc->float_remap_state->mul;
-+    float (*const score_tab_all)[23] = sc->float_remap_state->score;
- 
-     for (int p= 0; p < 1 + 2*f->chroma_planes + f->transparency; p++) {
-         int best_log2_mul_count = 0;
-         float score_sum[11] = {0};
--        int mul_all[11][1025];
- 
-         for (int log2_mul_count= 0; log2_mul_count <= max_log2_mul_count; log2_mul_count += log2_mul_count_step) {
--            float score_tab_all[1025][23] = {0};
-             int64_t last_val = -1;
-             int *mul_tab = mul_all[log2_mul_count];
-             int last_mul_index = -1;
-             int mul_count = 1 << log2_mul_count;
- 
-+            memset(score_tab_all, 0, 1025 * sizeof(*score_tab_all));
-+
-             score_sum[log2_mul_count] = 2 * log2_mul_count;
-             if (magic_log2)
-                 score_sum[log2_mul_count] = av_float2int((float)mul_count * mul_count);
-@@ -1590,6 +1597,7 @@ static void encode_float32_remap(FFV1Context *f, FFV1SliceContext *sc,
- 
-         encode_float32_remap_segment(sc, p, 1<<best_log2_mul_count, mul_all[best_log2_mul_count], 1, 1);
-     }
-+
- }
- 
- static int encode_float32_rgb_frame(FFV1Context *f, FFV1SliceContext *sc,
-@@ -2036,6 +2044,7 @@ static av_cold int encode_close(AVCodecContext *avctx)
-             av_freep(&sc->unit[p]);
-             av_freep(&sc->bitmap[p]);
-         }
-+        av_freep(&sc->float_remap_state);
-     }
- 
-     av_freep(&avctx->stats_out);
-diff --git a/libavcodec/lcevc_parser.c b/libavcodec/lcevc_parser.c
-index ce1635edb97aa220ff3f0739bb3f225ba4757a8c..d3d6c38bd3c01e12a166978acc1c822065dda662 100644
---- a/libavcodec/lcevc_parser.c
-+++ b/libavcodec/lcevc_parser.c
-@@ -18,6 +18,7 @@
- 
- #include <stdint.h>
- 
-+#include "libavutil/attributes.h"
- #include "libavutil/mem.h"
- 
- #include "avcodec.h"
-@@ -188,7 +189,7 @@ static int parse_nal_units(AVCodecParserContext *s, const uint8_t *buf,
-         switch (nal->type) {
-         case LCEVC_IDR_NUT:
-             s->key_frame = 1;
--        // fall-through
-+            av_fallthrough;
-         case LCEVC_NON_IDR_NUT:
-             parse_nal_unit(s, avctx, nal);
-             break;
 diff --git a/libavcodec/rv60dec.c b/libavcodec/rv60dec.c
 index 2a7c5c114709fd0319a6647102a0adadf37c2010..555e1b8081cf6d4e9e78de5b38c377afba48a237 100644
 --- a/libavcodec/rv60dec.c
@@ -390,10 +280,10 @@ index 2a7c5c114709fd0319a6647102a0adadf37c2010..555e1b8081cf6d4e9e78de5b38c377af
              filter_bilin32(filtered1 + 64, p->t[32], p->t[64], add_size);
          }
 diff --git a/libavcodec/svq1enc.c b/libavcodec/svq1enc.c
-index 4855bed188c2318a2153c9213be3ec64b9ba85c4..85c5acb356d117083d5f7a518102cede5a61bee9 100644
+index d720b143abe125aeb1aed4eeab0baa43a2f7b2df..02da2569b8e618b91722dd29a2d89a0ba7550be2 100644
 --- a/libavcodec/svq1enc.c
 +++ b/libavcodec/svq1enc.c
-@@ -131,20 +131,27 @@ static void svq1_write_header(SVQ1EncContext *s, PutBitContext *pb, int frame_ty
+@@ -125,7 +125,7 @@ static void svq1_write_header(SVQ1EncContext *s, PutBitContext *pb, int frame_ty
  #define THRESHOLD_MULTIPLIER 0.6
  
  static int encode_block(SVQ1EncContext *s, uint8_t *src, uint8_t *ref,
@@ -401,6 +291,8 @@ index 4855bed188c2318a2153c9213be3ec64b9ba85c4..85c5acb356d117083d5f7a518102cede
 +                        uint8_t *decoded, int stride, int level,
                          int threshold, int lambda, int intra)
  {
+     av_assume(level <= 5U); // Workaround for GCC bug 102513
+@@ -133,14 +133,21 @@ static int encode_block(SVQ1EncContext *s, uint8_t *src, uint8_t *ref,
      int count, y, x, i, j, split, best_mean, best_score, best_count;
      int best_vector[6];
      int block_sum[7] = { 0, 0, 0, 0, 0, 0 };
@@ -890,7 +782,7 @@ index 926ce96e0542adff6362054fc9df8f0fe21101a6..469c2ee92f3fdc7abd742bc0cff6bf93
  
      for (int ch = start; ch < end; ch++) {
 diff --git a/libavfilter/af_firequalizer.c b/libavfilter/af_firequalizer.c
-index 63ac308365b0ad6399cca2116fc8016f4b33d68a..b4f19800ffcb78733a4e1b850eea49b805249a12 100644
+index 809741218df0832605dccb2998610e74b8b4f6ea..15da10e972ce38efaf1b065dba0247b24d2d1229 100644
 --- a/libavfilter/af_firequalizer.c
 +++ b/libavfilter/af_firequalizer.c
 @@ -542,6 +542,8 @@ static void generate_min_phase_kernel(FIREqualizerContext *s, float *rdft_buf)
@@ -903,83 +795,51 @@ index 63ac308365b0ad6399cca2116fc8016f4b33d68a..b4f19800ffcb78733a4e1b850eea49b8
      memset(s->cepstrum_tbuf, 0, (cepstrum_len + 2) * sizeof(*s->cepstrum_tbuf));
      memcpy(s->cepstrum_buf, rdft_buf, rdft_len/2 * sizeof(*rdft_buf));
 diff --git a/libavfilter/median.h b/libavfilter/median.h
-index 672607caa8383664e6ac621ab14b05095d634a19..8c928a8f902932e120280e3ebe6ce1160c72def9 100644
+index f5c6eee46f7ebc2720cf3efa60959efd7c23b099..0179ef67c048052d1bd318ff37995871c5807166 100644
 --- a/libavfilter/median.h
 +++ b/libavfilter/median.h
-@@ -40,6 +40,7 @@ typedef struct MedianContext {
-     int nb_threads;
- 
-     uint16_t **coarse, **fine;
-+    uint16_t **coarse_tmp, **fine_tmp, **luc_tmp;
-     int coarse_size, fine_size;
+@@ -44,8 +44,7 @@ typedef struct MedianContext {
      int bins;
      int t;
+ 
+-    /* Per-thread row histograms for 16-bit input, replacing the ~129 KiB
+-     * on-stack arrays in median_template.c. */
++    /* Per-thread row histograms, kept off the stack at every depth. */
+     uint16_t **row_coarse, **row_fine, **row_luc;
+ 
+     void (*hadd)(uint16_t *dst, const uint16_t *src, int bins);
 diff --git a/libavfilter/median_template.c b/libavfilter/median_template.c
-index 6f719df57f3e7d52f53e0b303a56b6b76a779b03..8d679b3447e079b300bc8942f72be5b8c078f783 100644
+index e18dd12698574af35e9c888cbfa79f169fa0cc0a..01a1fe7b5805d4c98468e7823ad2da62d7185939 100644
 --- a/libavfilter/median_template.c
 +++ b/libavfilter/median_template.c
-@@ -54,6 +54,9 @@ static void fn(filter_plane)(AVFilterContext *ctx, const uint8_t *ssrc, int src_
-     MedianContext *s = ctx->priv;
-     htype *ccoarse = s->coarse[jobnr];
-     htype *cfine = s->fine[jobnr];
-+    htype *coarse = s->coarse_tmp[jobnr];
-+    htype *fine = s->fine_tmp[jobnr];
-+    htype *luc = s->luc_tmp[jobnr];
-     const int radius = s->radius;
-     const int radiusV = s->radiusV;
-     const int t = s->t;
-@@ -88,9 +91,9 @@ static void fn(filter_plane)(AVFilterContext *ctx, const uint8_t *ssrc, int src_
+@@ -61,11 +61,9 @@ static void fn(filter_plane)(AVFilterContext *ctx, const uint8_t *ssrc, int src_
+     pixel *dst = (pixel *)ddst;
+     const pixel *srcp;
+     const pixel *p;
+-#if DEPTH == 16
+     htype *coarse = s->row_coarse[jobnr];
+     htype (*fine)[BINS] = (htype (*)[BINS])s->row_fine[jobnr];
+     htype *luc = s->row_luc[jobnr];
+-#endif
+ 
+     src_linesize /= sizeof(pixel);
+     dst_linesize /= sizeof(pixel);
+@@ -93,15 +91,9 @@ static void fn(filter_plane)(AVFilterContext *ctx, const uint8_t *ssrc, int src_
      srcp = src;
  
      for (int i = slice_h_start; i < slice_h_end; i++) {
+-#if DEPTH == 16
+         memset(coarse, 0, BINS * sizeof(*coarse));
+         memset(fine, 0, BINS * BINS * sizeof(**fine));
+         memset(luc, 0, BINS * sizeof(*luc));
+-#else
 -        htype coarse[BINS] = { 0 };
 -        htype fine[BINS][BINS] = { { 0 } };
 -        htype luc[BINS] = { 0 };
-+        memset(coarse, 0, BINS * sizeof(*coarse));
-+        memset(fine, 0, BINS * BINS * sizeof(*fine));
-+        memset(luc, 0, BINS * sizeof(*luc));
+-#endif
  
          p = srcp + src_linesize * FFMAX(0, i - radiusV - 1);
          for (int j = 0; j < width; j++) {
-@@ -108,7 +111,7 @@ static void fn(filter_plane)(AVFilterContext *ctx, const uint8_t *ssrc, int src_
-         for (int j = 0; j < radius; j++)
-             s->hadd(coarse, &ccoarse[BINS * j], BINS);
-         for (int k = 0; k < BINS; k++)
--            s->hmuladd(&fine[k][0], &cfine[BINS * width * k], 2 * radius + 1, BINS);
-+            s->hmuladd(&fine[BINS * k], &cfine[BINS * width * k], 2 * radius + 1, BINS);
- 
-         for (int j = 0; j < width; j++) {
-             int sum = 0, k, b;
-@@ -126,23 +129,23 @@ static void fn(filter_plane)(AVFilterContext *ctx, const uint8_t *ssrc, int src_
-             av_assert0(k < BINS);
- 
-             if (luc[k] <= j - radius) {
--                memset(&fine[k], 0, BINS * sizeof(htype));
-+                memset(&fine[BINS * k], 0, BINS * sizeof(htype));
-                 for (luc[k] = j - radius; luc[k] < FFMIN(j + radius + 1, width); luc[k]++)
--                    s->hadd(fine[k], &cfine[BINS * (width * k + luc[k])], BINS);
-+                    s->hadd(&fine[BINS * k], &cfine[BINS * (width * k + luc[k])], BINS);
-                 if (luc[k] < j + radius + 1) {
--                    s->hmuladd(&fine[k][0], &cfine[BINS * (width * k + width - 1)], j + radius + 1 - width, BINS);
-+                    s->hmuladd(&fine[BINS * k], &cfine[BINS * (width * k + width - 1)], j + radius + 1 - width, BINS);
-                     luc[k] = j + radius + 1;
-                 }
-             } else {
-                 for (; luc[k] < j + radius + 1; luc[k]++) {
--                    s->hsub(fine[k], &cfine[BINS * (width * k + FFMAX(luc[k] - 2 * radius - 1, 0))], BINS);
--                    s->hadd(fine[k], &cfine[BINS * (width * k + FFMIN(luc[k], width - 1))], BINS);
-+                    s->hsub(&fine[BINS * k], &cfine[BINS * (width * k + FFMAX(luc[k] - 2 * radius - 1, 0))], BINS);
-+                    s->hadd(&fine[BINS * k], &cfine[BINS * (width * k + FFMIN(luc[k], width - 1))], BINS);
-                 }
-             }
- 
-             s->hsub(coarse, &ccoarse[BINS * FFMAX(j - radius, 0)], BINS);
- 
--            segment = fine[k];
-+            segment = &fine[BINS * k];
-             for (b = 0; b < BINS; b++) {
-                 sum += segment[b];
-                 if (sum > t) {
 diff --git a/libavfilter/vf_find_rect.c b/libavfilter/vf_find_rect.c
 index 88dfecbe222859aaf65307a1be8b715723a3f3bf..98e251e64bdc9a975d5c148fcdcdaf61e5886fb3 100644
 --- a/libavfilter/vf_find_rect.c
@@ -1001,89 +861,52 @@ index 88dfecbe222859aaf65307a1be8b715723a3f3bf..98e251e64bdc9a975d5c148fcdcdaf61
      if (pass + 1 <= maxpass) {
          int sub_x, sub_y;
          search(foc, pass+1, maxpass, xmin>>1, (xmax+1)>>1, ymin>>1, (ymax+1)>>1, &sub_x, &sub_y, 2.0);
-diff --git a/libavfilter/vf_mcdeint.c b/libavfilter/vf_mcdeint.c
-index f87f441861a787b927837f411f5e1cb8d9228647..0e5e63fc71d96a9fb88c186a5214d9065eb45688 100644
---- a/libavfilter/vf_mcdeint.c
-+++ b/libavfilter/vf_mcdeint.c
-@@ -49,6 +49,7 @@
-  * and almost certainly can be improved...
-  */
- 
-+#include "libavutil/attributes.h"
- #include "libavutil/opt.h"
- #include "libavcodec/avcodec.h"
- #include "libavutil/pixdesc.h"
-@@ -141,11 +142,14 @@ static int config_props(AVFilterLink *inlink)
-     switch (mcdeint->mode) {
-     case MODE_EXTRA_SLOW:
-         enc_ctx->refs = 3;
-+        av_fallthrough;
-     case MODE_SLOW:
-         av_dict_set(&opts, "motion_est", "iter", 0);
-+        av_fallthrough;
-     case MODE_MEDIUM:
-         enc_ctx->flags |= AV_CODEC_FLAG_4MV;
-         enc_ctx->dia_size = 2;
-+        av_fallthrough;
-     case MODE_FAST:
-         enc_ctx->flags |= AV_CODEC_FLAG_QPEL;
-     }
 diff --git a/libavfilter/vf_median.c b/libavfilter/vf_median.c
-index 3b11adbcad1b8b6dffdbbe9fdb3ef12e62bbf52b..c6ef65e52cad209103f71592b26beec50812890a 100644
+index 62535b7b0f04e8a797beee497153b985915bc563..8863c7b7975090b5e6065ab9c98d25329e24a44c 100644
 --- a/libavfilter/vf_median.c
 +++ b/libavfilter/vf_median.c
-@@ -147,12 +147,19 @@ static int config_input(AVFilterLink *inlink)
+@@ -152,30 +152,22 @@ static int config_input(AVFilterLink *inlink)
      s->coarse_size = s->bins * inlink->w;
      s->coarse = av_calloc(s->nb_threads, sizeof(*s->coarse));
      s->fine   = av_calloc(s->nb_threads, sizeof(*s->fine));
 -    if (!s->coarse || !s->fine)
-+    s->coarse_tmp = av_calloc(s->nb_threads, sizeof(*s->coarse_tmp));
-+    s->fine_tmp   = av_calloc(s->nb_threads, sizeof(*s->fine_tmp));
-+    s->luc_tmp    = av_calloc(s->nb_threads, sizeof(*s->luc_tmp));
-+    if (!s->coarse || !s->fine || !s->coarse_tmp || !s->fine_tmp || !s->luc_tmp)
++    s->row_coarse = av_calloc(s->nb_threads, sizeof(*s->row_coarse));
++    s->row_fine   = av_calloc(s->nb_threads, sizeof(*s->row_fine));
++    s->row_luc    = av_calloc(s->nb_threads, sizeof(*s->row_luc));
++    if (!s->coarse || !s->fine || !s->row_coarse || !s->row_fine || !s->row_luc)
          return AVERROR(ENOMEM);
      for (int i = 0; i < s->nb_threads; i++) {
          s->coarse[i] = av_malloc_array(s->coarse_size, sizeof(**s->coarse));
          s->fine[i]   = av_malloc_array(s->fine_size, sizeof(**s->fine));
 -        if (!s->coarse[i] || !s->fine[i])
-+        s->coarse_tmp[i] = av_malloc_array(s->bins, sizeof(**s->coarse_tmp));
-+        s->fine_tmp[i]   = av_malloc_array(s->bins * s->bins, sizeof(**s->fine_tmp));
-+        s->luc_tmp[i]    = av_malloc_array(s->bins, sizeof(**s->luc_tmp));
-+        if (!s->coarse[i] || !s->fine[i] || !s->coarse_tmp[i] ||
-+            !s->fine_tmp[i] || !s->luc_tmp[i])
++        s->row_coarse[i] = av_malloc_array(s->bins, sizeof(**s->row_coarse));
++        s->row_fine[i]   = av_malloc_array(s->bins * s->bins, sizeof(**s->row_fine));
++        s->row_luc[i]    = av_malloc_array(s->bins, sizeof(**s->row_luc));
++        if (!s->coarse[i] || !s->fine[i] || !s->row_coarse[i] ||
++            !s->row_fine[i] || !s->row_luc[i])
              return AVERROR(ENOMEM);
      }
  
-@@ -235,13 +242,24 @@ static av_cold void uninit(AVFilterContext *ctx)
- {
-     MedianContext *s = ctx->priv;
- 
--    for (int i = 0; i < s->nb_threads && s->coarse && s->fine; i++) {
--        av_freep(&s->coarse[i]);
--        av_freep(&s->fine[i]);
-+    for (int i = 0; i < s->nb_threads; i++) {
-+        if (s->coarse)
-+            av_freep(&s->coarse[i]);
-+        if (s->fine)
-+            av_freep(&s->fine[i]);
-+        if (s->coarse_tmp)
-+            av_freep(&s->coarse_tmp[i]);
-+        if (s->fine_tmp)
-+            av_freep(&s->fine_tmp[i]);
-+        if (s->luc_tmp)
-+            av_freep(&s->luc_tmp[i]);
-     }
- 
-     av_freep(&s->coarse);
-     av_freep(&s->fine);
-+    av_freep(&s->coarse_tmp);
-+    av_freep(&s->fine_tmp);
-+    av_freep(&s->luc_tmp);
- }
- 
- static int process_command(AVFilterContext *ctx, const char *cmd, const char *args,
+-    if (s->depth == 16) {
+-        s->row_coarse = av_calloc(s->nb_threads, sizeof(*s->row_coarse));
+-        s->row_fine   = av_calloc(s->nb_threads, sizeof(*s->row_fine));
+-        s->row_luc    = av_calloc(s->nb_threads, sizeof(*s->row_luc));
+-        if (!s->row_coarse || !s->row_fine || !s->row_luc)
+-            return AVERROR(ENOMEM);
+-        for (int i = 0; i < s->nb_threads; i++) {
+-            s->row_coarse[i] = av_malloc_array(s->bins, sizeof(**s->row_coarse));
+-            s->row_fine[i]   = av_malloc_array(s->bins * s->bins, sizeof(**s->row_fine));
+-            s->row_luc[i]    = av_malloc_array(s->bins, sizeof(**s->row_luc));
+-            if (!s->row_coarse[i] || !s->row_fine[i] || !s->row_luc[i])
+-                return AVERROR(ENOMEM);
+-        }
+-    }
+-
+     s->hadd = hadd;
+     s->hsub = hsub;
+     s->hmuladd = hmuladd;
 diff --git a/libavformat/dashenc.c b/libavformat/dashenc.c
-index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd460b512c 100644
+index 36f39bd083a172252a577b33d6791a6d27034b83..8664cbf882117c1dbacd2169b6c48fa83618fc46 100644
 --- a/libavformat/dashenc.c
 +++ b/libavformat/dashenc.c
 @@ -73,9 +73,12 @@ enum {
@@ -1219,7 +1042,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
  }
  
  static char *xmlescape(const char *str) {
-@@ -669,7 +679,7 @@ static int write_adaptation_set(AVFormatContext *s, AVIOContext *out, int as_ind
+@@ -637,7 +647,7 @@ static int write_adaptation_set(AVFormatContext *s, AVIOContext *out, int as_ind
      DASHContext *c = s->priv_data;
      AdaptationSet *as = &c->as[as_index];
      AVDictionaryEntry *lang, *role;
@@ -1228,7 +1051,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
  
      avio_printf(out, "\t\t<AdaptationSet id=\"%d\" contentType=\"%s\" startWithSAP=\"1\" segmentAlignment=\"true\" bitstreamSwitching=\"true\"",
                  as->id, as->media_type == AVMEDIA_TYPE_VIDEO ? "video" : "audio");
-@@ -744,7 +754,8 @@ static int write_adaptation_set(AVFormatContext *s, AVIOContext *out, int as_ind
+@@ -724,7 +734,8 @@ static int write_adaptation_set(AVFormatContext *s, AVIOContext *out, int as_ind
          if (!final && c->ldash && os->gop_size && os->frag_type != FRAG_TYPE_NONE && !(c->profile & MPD_PROFILE_DVB) &&
              (os->frag_type != FRAG_TYPE_DURATION || os->frag_duration != os->seg_duration))
              avio_printf(out, "\t\t\t\t<Resync dT=\"%"PRId64"\" type=\"1\"/>\n", os->gop_size);
@@ -1238,7 +1061,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
          avio_printf(out, "\t\t\t</Representation>\n");
      }
      avio_printf(out, "\t\t</AdaptationSet>\n");
-@@ -1007,7 +1018,7 @@ static int write_manifest(AVFormatContext *s, int final)
+@@ -987,7 +998,7 @@ static int write_manifest(AVFormatContext *s, int final)
  {
      DASHContext *c = s->priv_data;
      AVIOContext *out;
@@ -1247,7 +1070,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
      int ret, i;
      const char *proto = avio_find_protocol_name(s->url);
      int use_rename = proto && !strcmp(proto, "file");
-@@ -1126,7 +1137,7 @@ static int write_manifest(AVFormatContext *s, int final)
+@@ -1108,7 +1119,7 @@ static int write_manifest(AVFormatContext *s, int final)
      }
  
      if (c->hls_playlist) {
@@ -1256,7 +1079,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
  
          // Publish master playlist only the configured rate
          if (c->master_playlist_created && (!c->master_publish_rate ||
-@@ -1370,7 +1381,7 @@ static int dash_init(AVFormatContext *s)
+@@ -1352,7 +1363,7 @@ static int dash_init(AVFormatContext *s)
          AVFormatContext *ctx;
          AVStream *st;
          AVDictionary *opts = NULL;
@@ -1265,7 +1088,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
          AVBPrint buffer;
  
          os->bit_rate = s->streams[i]->codecpar->bit_rate;
-@@ -1649,7 +1660,10 @@ static int add_segment(OutputStream *os, const char *file,
+@@ -1631,7 +1642,10 @@ static int add_segment(OutputStream *os, const char *file,
      seg = av_mallocz(sizeof(*seg));
      if (!seg)
          return AVERROR(ENOMEM);
@@ -1277,7 +1100,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
      seg->time = time;
      seg->duration = duration;
      if (seg->time < 0) { // If pts<0, it is expected to be cut away with an edit list
-@@ -1870,7 +1884,11 @@ static int dash_flush(AVFormatContext *s, int final, int stream)
+@@ -1852,7 +1866,11 @@ static int dash_flush(AVFormatContext *s, int final, int stream)
          if (!os->bit_rate && !os->first_segment_bit_rate) {
              os->first_segment_bit_rate = (int64_t) range_length * 8 * AV_TIME_BASE / duration;
          }
@@ -1290,7 +1113,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
          av_log(s, AV_LOG_VERBOSE, "Representation %d media segment %d written to: %s\n", i, os->segment_index, os->full_path);
  
          os->pos += range_length;
-@@ -1890,7 +1908,9 @@ static int dash_flush(AVFormatContext *s, int final, int stream)
+@@ -1872,7 +1890,9 @@ static int dash_flush(AVFormatContext *s, int final, int stream)
              OutputStream *os = &c->streams[i];
              if (os->ctx && os->ctx_inited) {
                  int64_t file_size = avio_tell(os->ctx->pb);
@@ -1301,7 +1124,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
                  if (c->global_sidx) {
                      int j, start_index, start_number;
                      int64_t sidx_size = avio_tell(os->ctx->pb) - file_size;
-@@ -2125,8 +2145,9 @@ static int dash_write_packet(AVFormatContext *s, AVPacket *pkt)
+@@ -2107,8 +2127,9 @@ static int dash_write_packet(AVFormatContext *s, AVPacket *pkt)
      os->total_pkt_duration += pkt->duration;
      os->last_flags = pkt->flags;
  
@@ -1313,7 +1136,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
  
      //open the output context when the first frame of a segment is ready
      if (!c->single_file && os->packets_written == 1) {
-@@ -2154,12 +2175,15 @@ static int dash_write_packet(AVFormatContext *s, AVPacket *pkt)
+@@ -2136,12 +2157,15 @@ static int dash_write_packet(AVFormatContext *s, AVPacket *pkt)
          // before fully written but the manifest is needed so that
          // clients and discover the segment filenames.
          if (c->streaming) {
@@ -1331,7 +1154,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
          }
      }
  
-@@ -2182,7 +2206,7 @@ static int dash_write_packet(AVFormatContext *s, AVPacket *pkt)
+@@ -2164,7 +2188,7 @@ static int dash_write_packet(AVFormatContext *s, AVPacket *pkt)
  static int dash_write_trailer(AVFormatContext *s)
  {
      DASHContext *c = s->priv_data;
@@ -1340,7 +1163,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
  
      if (s->nb_streams > 0) {
          OutputStream *os = &c->streams[0];
-@@ -2196,7 +2220,9 @@ static int dash_write_trailer(AVFormatContext *s)
+@@ -2178,7 +2202,9 @@ static int dash_write_trailer(AVFormatContext *s)
                                           s->streams[0]->time_base,
                                           AV_TIME_BASE_Q);
      }
@@ -1351,7 +1174,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
  
      if (c->remove_at_exit) {
          for (i = 0; i < s->nb_streams; ++i) {
-@@ -2204,7 +2230,7 @@ static int dash_write_trailer(AVFormatContext *s)
+@@ -2186,7 +2212,7 @@ static int dash_write_trailer(AVFormatContext *s)
              dashenc_delete_media_segments(s, os, os->nb_segments);
              dashenc_delete_segment_file(s, os->initfile);
              if (c->hls_playlist && os->segment_type == SEGMENT_TYPE_MP4) {
@@ -1360,7 +1183,7 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
                  get_hls_playlist_name(filename, sizeof(filename), c->dirname, i);
                  dashenc_delete_file(s, filename);
              }
-@@ -2212,7 +2238,7 @@ static int dash_write_trailer(AVFormatContext *s)
+@@ -2194,7 +2220,7 @@ static int dash_write_trailer(AVFormatContext *s)
          dashenc_delete_file(s, s->url);
  
          if (c->hls_playlist && c->master_playlist_created) {
@@ -1369,39 +1192,11 @@ index c7aea0ce1c3df0ef6d8ab2e27c8dd67c3a678808..6d2ca1fdf73ae3182769fe8c12987cfd
              snprintf(filename, sizeof(filename), "%s%s", c->dirname, c->hls_master_name);
              dashenc_delete_file(s, filename);
          }
-diff --git a/libavformat/jvdec.c b/libavformat/jvdec.c
-index 4f4566f64b8b09f1d012f4001c57615f557aca1f..456a8c52e95564042edc7744c2404b579defde78 100644
---- a/libavformat/jvdec.c
-+++ b/libavformat/jvdec.c
-@@ -25,6 +25,7 @@
-  * @author Peter Ross <pross@xvid.org>
-  */
- 
-+#include "libavutil/attributes.h"
- #include "libavutil/channel_layout.h"
- #include "libavutil/intreadwrite.h"
- #include "libavutil/mem.h"
-@@ -182,6 +183,7 @@ static int read_packet(AVFormatContext *s, AVPacket *pkt)
-                 pkt->flags       |= AV_PKT_FLAG_KEY;
-                 return 0;
-             }
-+            av_fallthrough;
-         case JV_VIDEO:
-             jv->state++;
-             if (jvf->video_size || jvf->palette_size) {
-@@ -206,6 +208,7 @@ static int read_packet(AVFormatContext *s, AVPacket *pkt)
-                     pkt->flags |= AV_PKT_FLAG_KEY;
-                 return 0;
-             }
-+            av_fallthrough;
-         case JV_PADDING:
-             avio_skip(pb, FFMAX(e->size - jvf->audio_size - jvf->video_size
-                                         - jvf->palette_size, 0));
 diff --git a/libavformat/matroskaenc.c b/libavformat/matroskaenc.c
-index f278271e247b6a11039705be1768a85affed3265..fabd396149bb9ff998e658e318576eb9116bf9e6 100644
+index a8408da8c1a19f8926982379ddbb0186c790cd56..5e424c67e77e2fdb4f5189573dbb55eb5f89a1c1 100644
 --- a/libavformat/matroskaenc.c
 +++ b/libavformat/matroskaenc.c
-@@ -3458,23 +3458,38 @@ after_cues:
+@@ -3463,23 +3463,38 @@ after_cues:
  
              if (track->duration_offset > 0) {
                  double duration_sec = track->duration * av_q2d(st->time_base);
@@ -1446,92 +1241,6 @@ index f278271e247b6a11039705be1768a85affed3265..fabd396149bb9ff998e658e318576eb9
                  end_ebml_master(tags_bc, simpletag);
              }
          }
-diff --git a/libavformat/mpegts.c b/libavformat/mpegts.c
-index cde8f46c5b7d9f394a758406c4ad1a542860aa1f..3df64e52c35e64ebccf77c382748a9e76ee4b56a 100644
---- a/libavformat/mpegts.c
-+++ b/libavformat/mpegts.c
-@@ -142,6 +142,11 @@ struct Program {
-     int pmt_found;
- };
- 
-+struct ProgramSnapshot {
-+    unsigned int nb_streams;
-+    struct Stream streams[MAX_STREAMS_PER_PROGRAM];
-+};
-+
- struct MpegTSContext {
-     const AVClass *class;
-     /* user data */
-@@ -332,6 +337,20 @@ static void clear_program(struct Program *p)
-     p->pmt_found = 0;
- }
- 
-+static void swap_programs(struct Program *a, struct Program *b)
-+{
-+    uint8_t tmp[256];
-+    size_t offset = 0;
-+
-+    while (offset < sizeof(*a)) {
-+        const size_t size = FFMIN(sizeof(tmp), sizeof(*a) - offset);
-+        memcpy(tmp, (uint8_t *)a + offset, size);
-+        memcpy((uint8_t *)a + offset, (uint8_t *)b + offset, size);
-+        memcpy((uint8_t *)b + offset, tmp, size);
-+        offset += size;
-+    }
-+}
-+
- static void clear_programs(MpegTSContext *ts)
- {
-     av_freep(&ts->prg);
-@@ -2545,7 +2564,8 @@ int ff_parse_mpeg2_descriptor(AVFormatContext *fc, AVStream *st, int stream_type
- }
- 
- static AVStream *find_matching_stream(MpegTSContext *ts, int pid, unsigned int programid,
--                                      int stream_identifier, int pmt_stream_idx, struct Program *p)
-+                                      int stream_identifier, int pmt_stream_idx,
-+                                      const struct ProgramSnapshot *p)
- {
-     AVFormatContext *s = ts->stream;
-     AVStream *found = NULL;
-@@ -2741,7 +2761,7 @@ static void pmt_cb(MpegTSFilter *filter, const uint8_t *section, int section_len
- {
-     MpegTSContext *ts = filter->u.section_filter.opaque;
-     MpegTSSectionFilter *tssf = &filter->u.section_filter;
--    struct Program old_program;
-+    struct ProgramSnapshot old_program = { 0 };
-     SectionHeader h1, *h = &h1;
-     PESContext *pes;
-     AVStream *st;
-@@ -2777,15 +2797,15 @@ static void pmt_cb(MpegTSFilter *filter, const uint8_t *section, int section_len
-         return;
- 
-     prg = get_program(ts, h->id);
--    if (prg)
--        old_program = *prg;
--    else
--        clear_program(&old_program);
--
-     if (ts->skip_unknown_pmt && !prg)
-         return;
-     if (prg && prg->nb_pids && prg->pids[0] != ts->current_pid)
-         return;
-+
-+    if (prg) {
-+        old_program.nb_streams = prg->nb_streams;
-+        memcpy(old_program.streams, prg->streams, sizeof(old_program.streams));
-+    }
-     if (!ts->skip_clear)
-         clear_avprogram(ts, h->id);
-     clear_program(prg);
-@@ -3033,7 +3053,7 @@ static void pat_cb(MpegTSFilter *filter, const uint8_t *section, int section_len
-                     clear_program(prg);
-                 add_pid_to_program(prg, pmt_pid);
-                 if (prg_idx > nb_prg)
--                    FFSWAP(struct Program, ts->prg[nb_prg], ts->prg[prg_idx]);
-+                    swap_programs(&ts->prg[nb_prg], &ts->prg[prg_idx]);
-                 if (prg_idx >= nb_prg)
-                     nb_prg++;
-             } else
 diff --git a/libavformat/nspdec.c b/libavformat/nspdec.c
 index bb605426f667e810a14b9249815063fac6180462..fe83059967149c14f9725b988b953ddc0897c7dc 100644
 --- a/libavformat/nspdec.c
@@ -1552,23 +1261,11 @@ index bb605426f667e810a14b9249815063fac6180462..fe83059967149c14f9725b988b953ddc
          case MKBETAG('S', 'D', 'A', '_'):
          case MKBETAG('S', 'D', '_', 'A'):
              channels = 1;
-diff --git a/libavformat/nuv.c b/libavformat/nuv.c
-index 0938660c624b21412af8f153619c36935ac23452..1525e2d59763c02ff3f88d8e4f5241f0fb8f6d82 100644
---- a/libavformat/nuv.c
-+++ b/libavformat/nuv.c
-@@ -276,6 +276,7 @@ static int nuv_packet(AVFormatContext *s, AVPacket *pkt)
-                 avio_skip(pb, size);
-                 break;
-             }
-+            av_fallthrough;
-         case NUV_VIDEO:
-             if (ctx->v_id < 0) {
-                 av_log(s, AV_LOG_ERROR, "Video packet in file without video stream!\n");
 diff --git a/libavformat/rtsp.c b/libavformat/rtsp.c
-index f3c76e8e4d9089906af0b6530c712ec790f1a874..d2aef2bfea5297eb92349b200a341f13db31e922 100644
+index d455438fa56f0fffb78632203ae68b559b892252..647c4b93693a4a683cacd717b5d55c3461b40319 100644
 --- a/libavformat/rtsp.c
 +++ b/libavformat/rtsp.c
-@@ -1603,7 +1603,7 @@ int ff_rtsp_make_setup_request(AVFormatContext *s, const char *host, int port,
+@@ -1633,7 +1633,7 @@ int ff_rtsp_make_setup_request(AVFormatContext *s, const char *host, int port,
      int rtx = 0, j, i, err, interleave = 0, port_off = 0;
      RTSPStream *rtsp_st;
      RTSPMessageHeader reply1, *reply = &reply1;
@@ -1577,7 +1274,7 @@ index f3c76e8e4d9089906af0b6530c712ec790f1a874..d2aef2bfea5297eb92349b200a341f13
      const char *trans_pref;
  
      memset(&reply1, 0, sizeof(reply1));
-@@ -1629,6 +1629,9 @@ int ff_rtsp_make_setup_request(AVFormatContext *s, const char *host, int port,
+@@ -1659,6 +1659,9 @@ int ff_rtsp_make_setup_request(AVFormatContext *s, const char *host, int port,
  
      for (j = rt->rtp_port_min + port_off, i = 0; i < rt->nb_rtsp_streams; ++i) {
          char transport[MAX_URL_SIZE];
@@ -1587,7 +1284,7 @@ index f3c76e8e4d9089906af0b6530c712ec790f1a874..d2aef2bfea5297eb92349b200a341f13
  
          /*
           * WMS serves all UDP data over a single connection, the RTX, which
-@@ -1686,17 +1689,14 @@ int ff_rtsp_make_setup_request(AVFormatContext *s, const char *host, int port,
+@@ -1716,17 +1719,14 @@ int ff_rtsp_make_setup_request(AVFormatContext *s, const char *host, int port,
          rtp_opened:
              port = ff_rtp_get_local_rtp_port(rtsp_st->rtp_handle);
          have_port:
@@ -1610,7 +1307,7 @@ index f3c76e8e4d9089906af0b6530c712ec790f1a874..d2aef2bfea5297eb92349b200a341f13
          }
  
          /* RTP/TCP */
-@@ -1709,44 +1709,55 @@ int ff_rtsp_make_setup_request(AVFormatContext *s, const char *host, int port,
+@@ -1739,44 +1739,55 @@ int ff_rtsp_make_setup_request(AVFormatContext *s, const char *host, int port,
                   s->streams[rtsp_st->stream_index]->codecpar->codec_type ==
                      AVMEDIA_TYPE_DATA))
                  continue;
@@ -1671,13 +1368,13 @@ index f3c76e8e4d9089906af0b6530c712ec790f1a874..d2aef2bfea5297eb92349b200a341f13
 +                       "If-Match: %s\r\n"
 +                       "RealChallenge2: %s, sd=%s\r\n",
 +                       rt->session_id, real_res, real_csum);
-         }
--        ff_rtsp_send_cmd(s, "SETUP", rtsp_st->control_url, cmd, reply, NULL);
++        }
 +        if (!av_bprint_is_complete(&cmd_bp)) {
 +            av_log(s, AV_LOG_ERROR, "RTSP SETUP header is too long\n");
 +            err = AVERROR(ENAMETOOLONG);
 +            goto fail;
-+        }
+         }
+-        ff_rtsp_send_cmd(s, "SETUP", rtsp_st->control_url, cmd, reply, NULL);
 +        err = ff_rtsp_send_cmd(s, "SETUP", rtsp_st->control_url, cmd, reply,
 +                               NULL);
 +        if (err < 0)
@@ -1686,7 +1383,7 @@ index f3c76e8e4d9089906af0b6530c712ec790f1a874..d2aef2bfea5297eb92349b200a341f13
              err = 1;
              goto fail;
 diff --git a/libavformat/smoothstreamingenc.c b/libavformat/smoothstreamingenc.c
-index 3a4c1e0413ec4ed63698b8bc7d4d8173797b88f3..7a9755a42d960905afb088e5640ece0cd06c2f4f 100644
+index 118761bfc0bb9141c50c3da3150489cf4558e5e4..ca82ab592c13359d4505ab7707eb52883d936122 100644
 --- a/libavformat/smoothstreamingenc.c
 +++ b/libavformat/smoothstreamingenc.c
 @@ -38,6 +38,8 @@
@@ -1698,7 +1395,7 @@ index 3a4c1e0413ec4ed63698b8bc7d4d8173797b88f3..7a9755a42d960905afb088e5640ece0c
  typedef struct Fragment {
      int64_t start_time, duration;
      int n;
-@@ -454,8 +456,11 @@ static int add_fragment(OutputStream *os, const char *file, const char *infofile
+@@ -453,8 +455,11 @@ static int add_fragment(OutputStream *os, const char *file, const char *infofile
      frag = av_mallocz(sizeof(*frag));
      if (!frag)
          return AVERROR(ENOMEM);
@@ -1712,7 +1409,7 @@ index 3a4c1e0413ec4ed63698b8bc7d4d8173797b88f3..7a9755a42d960905afb088e5640ece0c
      frag->start_time = start_time;
      frag->duration = duration;
      frag->start_pos = start_pos;
-@@ -500,7 +505,8 @@ static int ism_flush(AVFormatContext *s, int final)
+@@ -499,7 +504,8 @@ static int ism_flush(AVFormatContext *s, int final)
  
      for (i = 0; i < s->nb_streams; i++) {
          OutputStream *os = &c->streams[i];
@@ -1722,7 +1419,7 @@ index 3a4c1e0413ec4ed63698b8bc7d4d8173797b88f3..7a9755a42d960905afb088e5640ece0c
          int64_t size;
          int64_t start_ts, duration, moof_size;
          if (!os->packets_written)
-@@ -511,7 +517,9 @@ static int ism_flush(AVFormatContext *s, int final)
+@@ -510,7 +516,9 @@ static int ism_flush(AVFormatContext *s, int final)
          if (ret < 0)
              break;
          os->cur_start_pos = os->tail_pos;
@@ -1733,7 +1430,7 @@ index 3a4c1e0413ec4ed63698b8bc7d4d8173797b88f3..7a9755a42d960905afb088e5640ece0c
          avio_flush(os->ctx->pb);
          os->packets_written = 0;
          if (!os->out || os->tail_out)
-@@ -543,12 +551,16 @@ static int ism_flush(AVFormatContext *s, int final)
+@@ -542,12 +550,16 @@ static int ism_flush(AVFormatContext *s, int final)
  
          snprintf(header_filename, sizeof(header_filename), "%s/FragmentInfo(%s=%"PRIu64")", os->dirname, os->stream_type_tag, start_ts);
          snprintf(target_filename, sizeof(target_filename), "%s/Fragments(%s=%"PRIu64")", os->dirname, os->stream_type_tag, start_ts);
@@ -1753,7 +1450,7 @@ index 3a4c1e0413ec4ed63698b8bc7d4d8173797b88f3..7a9755a42d960905afb088e5640ece0c
      }
  
      if (c->window_size || (final && c->remove_at_exit)) {
-@@ -606,7 +618,10 @@ static int ism_write_packet(AVFormatContext *s, AVPacket *pkt)
+@@ -605,7 +617,10 @@ static int ism_write_packet(AVFormatContext *s, AVPacket *pkt)
  static int ism_write_trailer(AVFormatContext *s)
  {
      SmoothStreamingContext *c = s->priv_data;
@@ -1766,31 +1463,32 @@ index 3a4c1e0413ec4ed63698b8bc7d4d8173797b88f3..7a9755a42d960905afb088e5640ece0c
      if (c->remove_at_exit) {
          char filename[1024];
 diff --git a/libswresample/tests/swresample.c b/libswresample/tests/swresample.c
-index 2a5f9d59c4719f8b3dfc351d7ead000c193db482..6427684c80285bf8e4bfd6511052cb98ebd39aba 100644
+index 8ee35e1e21802e4a35f77e0c9e88e4bd0acaace8..1eb858bd81afceeb5742f29600554d8eeca53f9f 100644
 --- a/libswresample/tests/swresample.c
 +++ b/libswresample/tests/swresample.c
-@@ -22,6 +22,7 @@
+@@ -22,7 +22,7 @@
  #include "libavutil/avassert.h"
  #include "libavutil/channel_layout.h"
  #include "libavutil/common.h"
+-#include "libavutil/mem_internal.h"
 +#include "libavutil/mem.h"
  #include "libavutil/opt.h"
  
  #include "libswresample/swresample.h"
-@@ -224,9 +225,9 @@ int main(int argc, char **argv){
+@@ -223,9 +223,9 @@ int main(int argc, char **argv){
      int in_sample_rate, out_sample_rate, ch ,i, flush_count;
      AVChannelLayout in_ch_layout = { 0 }, out_ch_layout = { 0 };
      enum AVSampleFormat in_sample_fmt, out_sample_fmt;
--    uint8_t array_in[SAMPLES*8*8];
--    uint8_t array_mid[SAMPLES*8*8*3];
--    uint8_t array_out[SAMPLES*8*8+100];
+-    LOCAL_ALIGNED(32, uint8_t, array_in,  [SAMPLES*8*8]);
+-    LOCAL_ALIGNED(32, uint8_t, array_mid, [SAMPLES*8*8*3]);
+-    LOCAL_ALIGNED(32, uint8_t, array_out, [SAMPLES*8*8+100]);
 +    uint8_t *array_in = NULL;
 +    uint8_t *array_mid = NULL;
 +    uint8_t *array_out = NULL;
      uint8_t *ain[SWR_CH_MAX];
      uint8_t *aout[SWR_CH_MAX];
      uint8_t *amid[SWR_CH_MAX];
-@@ -235,10 +236,13 @@ int main(int argc, char **argv){
+@@ -234,8 +234,10 @@ int main(int argc, char **argv){
      int num_tests = 10000;
      uint32_t seed = 0;
      uint32_t rand_seed = 0;
@@ -1802,11 +1500,8 @@ index 2a5f9d59c4719f8b3dfc351d7ead000c193db482..6427684c80285bf8e4bfd6511052cb98
 +    int *remaining_tests = NULL;
      int test;
      int specific_test= -1;
-+    int ret = 0;
- 
-     struct SwrContext * forw_ctx= NULL;
-     struct SwrContext *backw_ctx= NULL;
-@@ -261,6 +265,16 @@ int main(int argc, char **argv){
+     int ret = 0;
+@@ -261,6 +263,16 @@ int main(int argc, char **argv){
          }
      }
  
@@ -1823,46 +1518,22 @@ index 2a5f9d59c4719f8b3dfc351d7ead000c193db482..6427684c80285bf8e4bfd6511052cb98
      for(i=0; i<max_tests; i++)
          remaining_tests[i] = i;
  
-@@ -303,13 +317,15 @@ int main(int argc, char **argv){
-                                            &in_ch_layout,   in_sample_fmt,  in_sample_rate,
-                                            0, 0) < 0) {
-             fprintf(stderr, "Failed to init forw_cts\n");
--            return 1;
-+            ret = 1;
-+            goto end;
-         }
-         if (swr_alloc_set_opts2(&backw_ctx, &in_ch_layout,   in_sample_fmt,  in_sample_rate,
-                                             &out_ch_layout, out_sample_fmt, out_sample_rate,
-                                             0, 0) < 0) {
-             fprintf(stderr, "Failed to init backw_ctx\n");
--            return 1;
-+            ret = 1;
-+            goto end;
-         }
- 
-         if(swr_init( forw_ctx) < 0)
-@@ -402,5 +418,14 @@ int main(int argc, char **argv){
-         fprintf(stderr, "\n");
-     }
- 
--    return 0;
-+end:
-+    swr_free(&forw_ctx);
-+    swr_free(&backw_ctx);
-+    av_channel_layout_uninit(&in_ch_layout);
-+    av_channel_layout_uninit(&out_ch_layout);
+@@ -415,5 +427,9 @@ end:
+     swr_free(&backw_ctx);
+     av_channel_layout_uninit(&in_ch_layout);
+     av_channel_layout_uninit(&out_ch_layout);
 +    av_free(array_in);
 +    av_free(array_mid);
 +    av_free(array_out);
 +    av_free(remaining_tests);
-+    return ret;
+     return ret;
  }
 diff --git a/tests/checkasm/aacpsdsp.c b/tests/checkasm/aacpsdsp.c
-index 359b1e9a00ccd6304cd7f786f069894685671f4b..e879548bbf18463775a0a3c3da1d2420cb51fc09 100644
+index 7388ed03efa054060b246236c65be629dce4d427..a293199df84fe39dc53fbcb8f8d62e02518624df 100644
 --- a/tests/checkasm/aacpsdsp.c
 +++ b/tests/checkasm/aacpsdsp.c
-@@ -17,7 +17,9 @@
-  */
+@@ -19,7 +19,9 @@
+ #include <string.h>
  
  #include "libavcodec/aacpsdsp.h"
 +#include "libavutil/avassert.h"
@@ -1871,7 +1542,7 @@ index 359b1e9a00ccd6304cd7f786f069894685671f4b..e879548bbf18463775a0a3c3da1d2420
  #include "libavutil/mem_internal.h"
  
  #include "checkasm.h"
-@@ -185,50 +187,58 @@ static void test_hybrid_synthesis_deint(void)
+@@ -187,50 +189,58 @@ static void test_hybrid_synthesis_deint(void)
  
  static void test_stereo_interpolate(PSDSPContext *psdsp)
  {
@@ -2023,7 +1694,7 @@ index 5fad1d4bb4b4d17ac7548927bb220a32910aabd6..c4456bf70a8dcd9d4b120f7900230948
  
  #undef NUM_LINES
 diff --git a/tests/checkasm/scene_sad.c b/tests/checkasm/scene_sad.c
-index bc33c428c6333472709a0631ebee90aad97527c9..93505de3820e80ce3e3f0cecb6ad4ee047965344 100644
+index 8c0454955c2267f1d00f903d16ebeafac9c78444..7453aa156bd04e0bd11b7ba27e9810611a762e40 100644
 --- a/tests/checkasm/scene_sad.c
 +++ b/tests/checkasm/scene_sad.c
 @@ -18,6 +18,8 @@
@@ -2047,7 +1718,7 @@ index bc33c428c6333472709a0631ebee90aad97527c9..93505de3820e80ce3e3f0cecb6ad4ee0
      declare_func(void, const uint8_t *src1, ptrdiff_t stride1,
                         const uint8_t *src2, ptrdiff_t stride2,
                         ptrdiff_t width, ptrdiff_t height, uint64_t *sum);
-@@ -66,8 +66,17 @@ static void check_scene_sad(int depth)
+@@ -86,8 +86,17 @@ static void check_scene_sad(int depth)
  void checkasm_check_scene_sad(void)
  {
      const int depths[] = { 8, 10, 12, 14, 15, 16 };
@@ -2148,7 +1819,7 @@ index 4fcb87cd5f226a8fa5636bd713ee773afcae7228..2b5748a52a0ec26c6b06b7204be2c033
  
  #undef LARGEST_INPUT_SIZE
 diff --git a/tests/checkasm/sw_rgb.c b/tests/checkasm/sw_rgb.c
-index a38e1d68f59f1bbe119f8229402cb5e198d3e823..59f48ae271730c2216909a5471b5b06b85e1325c 100644
+index 723f81041130f4c1ca67e3860bbef7bb86dad29e..041165c5edad658384ecb1f1b896a2369720e31e 100644
 --- a/tests/checkasm/sw_rgb.c
 +++ b/tests/checkasm/sw_rgb.c
 @@ -19,8 +19,10 @@
@@ -2162,9 +1833,9 @@ index a38e1d68f59f1bbe119f8229402cb5e198d3e823..59f48ae271730c2216909a5471b5b06b
  #include "libavutil/mem_internal.h"
  #include "libavutil/pixdesc.h"
  
-@@ -73,21 +75,36 @@ static void check_shuffle_bytes(void * func, const char * report)
+@@ -75,21 +77,36 @@ static void check_shuffle_bytes(void * func, const char * report)
  
- static void check_uyvy_to_422p(void)
+ static void check_interleaved_to_planar(void *func, const char *report, int odd_tail)
  {
 +    struct UyvyTo422pBuffers {
 +        uint8_t src0[MAX_STRIDE * MAX_HEIGHT * 2];
@@ -2208,16 +1879,16 @@ index a38e1d68f59f1bbe119f8229402cb5e198d3e823..59f48ae271730c2216909a5471b5b06b
      randomize_buffers(src0, MAX_STRIDE * MAX_HEIGHT * 2);
      memcpy(src1, src0, MAX_STRIDE * MAX_HEIGHT * 2);
  
-@@ -112,6 +129,8 @@ static void check_uyvy_to_422p(void)
+@@ -117,6 +134,8 @@ static void check_interleaved_to_planar(void *func, const char *report, int odd_
          bench_new(dst_y_1, dst_u_1, dst_v_1, src1, planes[5].w, planes[5].h,
-                   MAX_STRIDE, MAX_STRIDE / 2, planes[5].s);
+                   MAX_STRIDE, MAX_STRIDE / 2, 2 * planes[5].w);
      }
 +
 +    av_free(buffers);
  }
  
  #define NUM_LINES 5
-@@ -712,17 +731,27 @@ static void check_yuv2packedX(void)
+@@ -717,17 +736,27 @@ static void check_yuv2packedX(void)
      const int16_t *chru[LARGEST_FILTER];
      const int16_t *chrv[LARGEST_FILTER];
      const int16_t *alpha[LARGEST_FILTER];
@@ -2252,7 +1923,7 @@ index a38e1d68f59f1bbe119f8229402cb5e198d3e823..59f48ae271730c2216909a5471b5b06b
  
      randomize_buffers((uint8_t*)src_y, LARGEST_FILTER * INPUT_SIZE * sizeof(int32_t));
      randomize_buffers((uint8_t*)src_u, LARGEST_FILTER * INPUT_SIZE * sizeof(int32_t));
-@@ -796,6 +825,8 @@ static void check_yuv2packedX(void)
+@@ -801,6 +830,8 @@ static void check_yuv2packedX(void)
  
          sws_freeContext(sws);
      }
@@ -2261,7 +1932,7 @@ index a38e1d68f59f1bbe119f8229402cb5e198d3e823..59f48ae271730c2216909a5471b5b06b
  }
  
  #undef INPUT_SIZE
-@@ -804,6 +835,18 @@ static void check_yuv2packedX(void)
+@@ -809,6 +840,18 @@ static void check_yuv2packedX(void)
  void checkasm_check_sw_rgb(void)
  {
      SwsContext *sws;
@@ -2280,7 +1951,7 @@ index a38e1d68f59f1bbe119f8229402cb5e198d3e823..59f48ae271730c2216909a5471b5b06b
  
      ff_sws_rgb2rgb_init();
  
-@@ -840,10 +883,10 @@ void checkasm_check_sw_rgb(void)
+@@ -845,10 +888,10 @@ void checkasm_check_sw_rgb(void)
          static const int rgb24_width[] = {3, 12, 24, 36, 48, 126, 1920 * 3};
          int i;
  #define RGB24_BENCH_WIDTH (1920 * 3)
@@ -2295,7 +1966,7 @@ index a38e1d68f59f1bbe119f8229402cb5e198d3e823..59f48ae271730c2216909a5471b5b06b
  
          declare_func(void, const uint8_t *src, uint8_t *dst, int src_size);
  
-@@ -882,10 +925,10 @@ void checkasm_check_sw_rgb(void)
+@@ -887,10 +930,10 @@ void checkasm_check_sw_rgb(void)
          static const int rgb32_widths[] = {4, 16, 32, 48, 64, 68, 100, 128, 1920 * 4};
  #define RGB32_BENCH_WIDTH (1920 * 4)
  #define RGB32_DST_SIZE (RGB32_BENCH_WIDTH * 3 / 4 + 8)
@@ -2310,7 +1981,7 @@ index a38e1d68f59f1bbe119f8229402cb5e198d3e823..59f48ae271730c2216909a5471b5b06b
  
          declare_func(void, const uint8_t *src, uint8_t *dst, int src_size);
  
-@@ -927,10 +970,10 @@ void checkasm_check_sw_rgb(void)
+@@ -932,10 +975,10 @@ void checkasm_check_sw_rgb(void)
          static const int rgb24to32_widths[] = {3, 12, 24, 36, 48, 51, 126, 1920 * 3};
  #define RGB24TO32_BENCH_WIDTH (1920 * 3)
  #define RGB24TO32_DST_SIZE (RGB24TO32_BENCH_WIDTH * 4 / 3 + 8)
@@ -2325,7 +1996,7 @@ index a38e1d68f59f1bbe119f8229402cb5e198d3e823..59f48ae271730c2216909a5471b5b06b
  
          declare_func(void, const uint8_t *src, uint8_t *dst, int src_size);
  
-@@ -993,4 +1036,7 @@ void checkasm_check_sw_rgb(void)
+@@ -1004,4 +1047,7 @@ void checkasm_check_sw_rgb(void)
  
      check_yuv2packedX();
      report("yuv2packedX");
@@ -2590,7 +2261,7 @@ index 2463c96603c1f191eb9e5d6c01314cfa7c680ea2..8a0d157c22fda667ad8250ed98a62f5a
  static void check_restore_rgb_planes(void) {
      CHECK_RESTORE(uint8_t);
 diff --git a/tests/checkasm/vc1dsp.c b/tests/checkasm/vc1dsp.c
-index dda6d362572f9a205b38d396ef5dbc3ac0718209..5978bf376570edd241d3807cac0ffb4f4ee41e68 100644
+index 52049a4aa354f6bf1758929d328a7aac5e2fc3d3..85251cf34f20b3f4adfd86f9e50bd2464de0055d 100644
 --- a/tests/checkasm/vc1dsp.c
 +++ b/tests/checkasm/vc1dsp.c
 @@ -24,6 +24,7 @@
@@ -3188,7 +2859,7 @@ index 4ad40684fafd656911f783575162eeb3bf42ffae..1cc75c8bf84ceb9d3f73c696a217a2bf
  
  void checkasm_check_vvc_sao(void)
 diff --git a/tools/ismindex.c b/tools/ismindex.c
-index b110420bf098811138cd8c84294cc84586a1b600..a7dd997daf649cca2bd278e542c2fd32d3756266 100644
+index 4fd9a781d0326cab8ae70ba8db4136663dca971a..4bf9172028f3e5044fe3c62d3a245a5cd8750277 100644
 --- a/tools/ismindex.c
 +++ b/tools/ismindex.c
 @@ -50,6 +50,7 @@
@@ -3442,23 +3113,3 @@ index b110420bf098811138cd8c84294cc84586a1b600..a7dd997daf649cca2bd278e542c2fd32
 -    return 0;
 +    return ret;
  }
-diff --git a/tools/seek_print.c b/tools/seek_print.c
-index 9280421741de84a2c67ffa93c9be1737175ed755..a1a177c9571e5cb4a9810def52f1e1227cc5352f 100644
---- a/tools/seek_print.c
-+++ b/tools/seek_print.c
-@@ -24,13 +24,14 @@
- #endif
- 
- #include "libavformat/avformat.h"
-+#include "libavutil/attributes.h"
- #include "libavutil/timestamp.h"
- 
- #if !HAVE_GETOPT
- #include "compat/getopt.c"
- #endif
- 
--static void usage(int ret)
-+static av_noreturn void usage(int ret)
- {
-     fprintf(ret ? stderr : stdout,
-             "Usage: seek_print file [command ...]\n"

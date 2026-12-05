@@ -1,24 +1,24 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Fence fault tests for patch 0023 (hqdn3d_vulkan).
+"""Execution fault tests for patch 0021 (hqdn3d_vulkan).
 
-0023: tests/fixtures/vk_fault/vk_fault_layer.c is a Vulkan loader layer
-(VK_LAYER_VMAFX_fault) that injects VK_ERROR_OUT_OF_DEVICE_MEMORY on demand
-into vkBeginCommandBuffer on a command buffer that has dispatched compute,
-vkQueueSubmit2 or vkQueueSubmit2KHR on a filter submission, vkCreateImageView
-after the first dispatch, and vkCreateFence after an earlier injection.
+The Vulkan loader layer in tests/fixtures/vk_fault/vk_fault_layer.c
+(VK_LAYER_VMAFX_fault) injects VK_ERROR_OUT_OF_DEVICE_MEMORY into
+vkBeginCommandBuffer on a command buffer that has dispatched compute,
+vkQueueSubmit2 or vkQueueSubmit2KHR on a filter submission, or
+vkCreateImageView after the first dispatch.
 
-Each injected failure must end FFmpeg within 30 seconds with a nonzero exit
-status, not termination by a signal, and the layer's injection marker on
-stderr; when `fence` is also active, stderr must carry both the vkCreateFence
-injection marker and `Unable to restore the execution fence`. A baseline run
-with the layer enabled and no fault configured must exit 0 with
-`vk_fault: active none`.
+On n9.1 a failed begin returns before claiming the execution context.
+The filter discards an abandoned recording once, and ff_vk_exec_submit
+discards the recording on its own failure. Each injected failure must end
+FFmpeg within 30 seconds with a positive exit status and the layer's
+injection marker for the configured hook and call number on stderr. A
+baseline run with the layer enabled and no fault configured must exit 0
+with `vk_fault: active none`.
 
-The planted wrong case is patch 0023 before this fix, where the injected begin
-and submit failures leave the execution context fence unsignalled and hang
-FFmpeg in vkWaitForFences, and the injected image view failure combined with
-`fence` lacks `Unable to restore the execution fence`.
+The planted wrong case removes the filter's ff_vk_exec_discard call on a
+recording failure. The context's timeline semaphore stays below its claimed
+value and FFmpeg hangs in vkWaitSemaphores.
 
 The device cases need an FFmpeg built with the series, a Vulkan device, a C
 compiler and the Vulkan headers:
@@ -47,15 +47,12 @@ LAYER_SOURCE = Path(__file__).resolve().parent / "fixtures" / "vk_fault" / "vk_f
 LAYER_NAME = "VK_LAYER_VMAFX_fault"
 DEADLINE = 30
 COMPILE_DEADLINE = 120
-RESTORE_FAILED = "Unable to restore the execution fence"
-FAULTS = (
-    "begin=1",
-    "submit=2",
-    "view=1",
-    "begin=1,fence",
-    "submit=2,fence",
-    "view=1,fence",
-)
+FAULTS = ("begin=1", "submit=2", "view=1")
+FAULT_HOOKS = {
+    "begin": ("vkBeginCommandBuffer",),
+    "submit": ("vkQueueSubmit2", "vkQueueSubmit2KHR"),
+    "view": ("vkCreateImageView",),
+}
 
 
 @dataclass(frozen=True)
@@ -108,14 +105,15 @@ def _secure_getenv_present() -> bool:
     return proc.returncode == 0
 
 
-def _required_markers(fault: str) -> tuple[str, ...]:
-    """Return the stderr substrings required for a configured fault."""
+def _required_markers(fault: str) -> tuple[str, tuple[str, ...]]:
+    """Return the active marker and the acceptable injection lines."""
     if not fault:
-        return ("vk_fault: active none",)
-    markers = [f"vk_fault: active {fault}", "vk_fault: injected "]
-    if "fence" in fault.split(","):
-        markers.extend(("vk_fault: injected vkCreateFence", RESTORE_FAILED))
-    return tuple(markers)
+        return "vk_fault: active none", ()
+    hook, _, call = fault.partition("=")
+    injection_lines = tuple(
+        f"vk_fault: injected {function} failure (call {call})" for function in FAULT_HOOKS[hook]
+    )
+    return f"vk_fault: active {fault}", injection_lines
 
 
 def fault_problems(fault: str, run: FaultRun) -> list[str]:
@@ -129,9 +127,11 @@ def fault_problems(fault: str, run: FaultRun) -> list[str]:
         problems.append(f"exit status {run.returncode}")
     elif fault and run.returncode == 0:
         problems.append("exit status 0")
-    for marker in _required_markers(fault):
-        if marker not in run.stderr:
-            problems.append(f"missing {marker}")
+    active, injection_lines = _required_markers(fault)
+    if active not in run.stderr:
+        problems.append(f"missing {active}")
+    if injection_lines and not any(line in injection_lines for line in run.stderr.splitlines()):
+        problems.append(f"missing {' or '.join(injection_lines)}")
     return problems
 
 
@@ -171,7 +171,7 @@ def build_layer(directory: Path) -> Path:
             "library_path": str(lib),
             "api_version": "1.4.0",
             "implementation_version": "1",
-            "description": "VMAFx fault injection for the hqdn3d_vulkan fence tests",
+            "description": "VMAFx fault injection for the hqdn3d_vulkan execution tests",
             "functions": {
                 "vkNegotiateLoaderLayerInterfaceVersion": "vkNegotiateLoaderLayerInterfaceVersion"
             },
@@ -282,52 +282,46 @@ class FaultRuleTest(unittest.TestCase):
             ["exit status 1"],
         )
 
-    def test_timed_out_run_fails(self) -> None:
-        """Report a timed-out run as failing to exit within 30 seconds."""
-        self.assertEqual(fault_problems("begin=1", FaultRun(None, "")), ["no exit within 30 s"])
+    def test_fault_exit_status_and_markers(self) -> None:
+        """Check valid exits, invalid exits, timeouts and missing markers for each fault."""
+        functions = ("vkBeginCommandBuffer", "vkQueueSubmit2", "vkCreateImageView")
+        for fault, function in zip(FAULTS, functions, strict=True):
+            active = f"vk_fault: active {fault}\n"
+            _, _, call = fault.partition("=")
+            injection = f"vk_fault: injected {function} failure (call {call})"
+            stderr = f"{active}{injection}\n"
+            wrong_call = f"{active}vk_fault: injected {function} failure (call {int(call) + 1})\n"
+            expected_injection = f"missing {injection}"
+            if function == "vkQueueSubmit2":
+                expected_injection += (
+                    f" or vk_fault: injected vkQueueSubmit2KHR failure (call {call})"
+                )
+            cases = (
+                ("positive exit", FaultRun(1, stderr), []),
+                ("zero exit", FaultRun(0, stderr), ["exit status 0"]),
+                ("signal", FaultRun(-11, stderr), ["killed by signal 11"]),
+                ("timeout", FaultRun(None, stderr), ["no exit within 30 s"]),
+                ("missing injection", FaultRun(1, active), [expected_injection]),
+                ("wrong call", FaultRun(1, wrong_call), [expected_injection]),
+            )
+            for case, run, expected in cases:
+                with self.subTest(fault=fault, case=case):
+                    self.assertEqual(fault_problems(fault, run), expected)
 
-    def test_fault_run_exiting_zero_fails(self) -> None:
-        """Reject a fault run that exits zero despite injecting a failure."""
+    def test_submit_khr_marker_passes(self) -> None:
+        """Accept the KHR alias at the configured submit call."""
         stderr = (
-            "vk_fault: active begin=1\nvk_fault: injected vkBeginCommandBuffer failure (call 1)\n"
+            "vk_fault: active submit=2\nvk_fault: injected vkQueueSubmit2KHR failure (call 2)\n"
         )
-        self.assertEqual(fault_problems("begin=1", FaultRun(0, stderr)), ["exit status 0"])
+        self.assertEqual(fault_problems("submit=2", FaultRun(1, stderr)), [])
 
-    def test_fault_run_without_injection_marker_fails(self) -> None:
-        """Reject a nonzero fault run that never printed an injection marker."""
+    def test_wrong_hook_fails(self) -> None:
+        """Reject a different hook even at the configured call number."""
+        stderr = "vk_fault: active begin=1\nvk_fault: injected vkCreateImageView failure (call 1)\n"
         self.assertEqual(
-            fault_problems("begin=1", FaultRun(1, "vk_fault: active begin=1\n")),
-            ["missing vk_fault: injected "],
+            fault_problems("begin=1", FaultRun(1, stderr)),
+            ["missing vk_fault: injected vkBeginCommandBuffer failure (call 1)"],
         )
-
-    def test_fence_fault_with_markers_and_restore_message_passes(self) -> None:
-        """Accept a begin=1,fence run carrying both injection markers and the restore error."""
-        stderr = (
-            "vk_fault: active begin=1,fence\n"
-            "vk_fault: injected vkBeginCommandBuffer failure (call 1)\n"
-            "vk_fault: injected vkCreateFence failure (call 1)\n"
-            f"[hqdn3d_vulkan @ 0x1] {RESTORE_FAILED}\n"
-        )
-        self.assertEqual(fault_problems("begin=1,fence", FaultRun(1, stderr)), [])
-
-    def test_fence_fault_without_restore_message_fails(self) -> None:
-        """Reject a begin=1,fence run missing only the fence-restore diagnostic."""
-        stderr = (
-            "vk_fault: active begin=1,fence\n"
-            "vk_fault: injected vkBeginCommandBuffer failure (call 1)\n"
-            "vk_fault: injected vkCreateFence failure (call 1)\n"
-        )
-        self.assertEqual(
-            fault_problems("begin=1,fence", FaultRun(1, stderr)),
-            [f"missing {RESTORE_FAILED}"],
-        )
-
-    def test_fault_run_killed_by_signal_fails(self) -> None:
-        """Reject a fault run terminated by a signal even with injection markers."""
-        stderr = (
-            "vk_fault: active begin=1\nvk_fault: injected vkBeginCommandBuffer failure (call 1)\n"
-        )
-        self.assertEqual(fault_problems("begin=1", FaultRun(-11, stderr)), ["killed by signal 11"])
 
     def test_baseline_killed_by_signal_fails(self) -> None:
         """Reject a baseline run terminated by a signal."""
@@ -402,7 +396,7 @@ class FaultRuleTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "no C compiler cc on PATH")
     def test_header_probe_misses_an_absent_header(self) -> None:
         """Report a header no system ships as absent."""
-        self.assertFalse(_header_present("vmafx_absent_header_0023.h"))
+        self.assertFalse(_header_present("vmafx_absent_header_0021.h"))
 
     def test_header_probe_without_compiler_is_false(self) -> None:
         """Report every header as absent when cc is not on PATH."""
@@ -414,20 +408,18 @@ class FaultRuleTest(unittest.TestCase):
         """Raise with the compiler stderr when the fault layer does not compile."""
         with tempfile.TemporaryDirectory() as tmp:
             bad = Path(tmp) / "bad.c"
-            bad.write_text("#error planted_0023_build_failure\n", encoding="utf-8")
+            bad.write_text("#error planted_0021_build_failure\n", encoding="utf-8")
             with (
                 unittest.mock.patch(__name__ + ".LAYER_SOURCE", bad),
                 self.assertRaises(RuntimeError) as raised,
             ):
                 build_layer(Path(tmp))
-            self.assertIn("planted_0023_build_failure", str(raised.exception))
+            self.assertIn("planted_0021_build_failure", str(raised.exception))
 
 
 @unittest.skipUnless(FFMPEG and DEVICE, "set VK_FFMPEG and VK_DEVICE")
-class FenceFaultTest(unittest.TestCase):
-    """0023: an injected start, submit, image view or fence failure must end
-    FFmpeg, never hang it.
-    """
+class ExecutionFaultTest(unittest.TestCase):
+    """Require FFmpeg to exit promptly after each injected execution fault."""
 
     layer_dir: Path
 

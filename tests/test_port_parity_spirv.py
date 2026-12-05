@@ -495,6 +495,45 @@ class CpuForInitOverwriteTest(unittest.TestCase):
                 source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
                 self.assertEqual(sweep_port_parity.cpu_sites(source), [(3, "mask")])
 
+    def test_identity_assignment_keeps_the_binding(self) -> None:
+        """v = v and v = (v) store the sample again, so the condition still masks it."""
+        for init in ("v = src[0], v = v", "v = src[0], v = (v)", "v = src[0], (v) = ( v )"):
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), [(3, "mask")])
+
+    def test_assignment_that_may_not_run_keeps_the_binding(self) -> None:
+        """An assignment in a ternary branch or after && or || may be skipped at run time."""
+        inits = (
+            "v = src[0], c ? v = flags : 0",
+            "v = src[0], c ? 0 : (v = flags)",
+            "v = src[0], c ? (w = 1, v = flags) : 0",
+            "v = src[0], c && (v = flags)",
+            "v = src[0], c || (v = flags)",
+        )
+        for init in inits:
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), [(3, "mask")])
+
+    def test_assignment_that_always_runs_still_drops_the_binding(self) -> None:
+        """Boundary: each write here always runs and may store another value, so the binding
+        ends: it follows a closed conditional, or its value is conditional, longer, or another
+        name."""
+        inits = (
+            "v = src[0], c ? 1 : 0, v = flags",
+            "v = src[0], (c ? 1 : 0), v = flags",
+            "v = src[0], (c && d), v = flags",
+            "v = src[0], g(c ? 1 : 0, v = flags)",
+            "v = src[0], v = c ? flags : v",
+            "v = src[0], v = v + flags",
+            "v = src[0], v = vv",
+        )
+        for init in inits:
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), [])
+
 
 COMP_HEAD = (
     "#version 450\n"

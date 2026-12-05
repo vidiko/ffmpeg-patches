@@ -509,7 +509,10 @@ def _binding_survives(statement: str, name: str, tail_at: int, init_end: int) ->
 
 
 def _overwritten_later(statement: str, name: str, floor: int, end: int) -> bool:
-    """Return whether a plain '=' with name as its whole target follows floor before end."""
+    """Return whether a plain '=' with name as its whole target follows floor before end, has a
+    value other than name itself, and sits outside every ternary branch and right operand of &&
+    or || that _may_be_skipped finds open. A write inside an unevaluated operand such as sizeof
+    still counts: no check here looks for one."""
     index = floor + 1
     for _ in range(_OPERAND_OPS):
         hit = statement.find(name, index, end)
@@ -520,9 +523,46 @@ def _overwritten_later(statement: str, name: str, floor: int, end: int) -> bool:
         if not whole or _follows_member_operator(statement, hit, floor):
             continue
         rhs = _header_assignment_rhs(statement, hit, len(name), floor, end)
-        if rhs is not None and statement[rhs - 2] not in "+-*/%&|^<>":
+        if rhs is None or statement[rhs - 2] in "+-*/%&|^<>":
+            continue
+        kept = _value_is_name(statement, rhs, end, name) or _may_be_skipped(statement, floor, hit)
+        if not kept:
             return True
     return False
+
+
+def _value_is_name(statement: str, rhs: int, end: int, name: str) -> bool:
+    """Return whether the value starting at rhs is name alone, optionally in parentheses."""
+    stop = next(_top_level_separators(statement, rhs, end, ",)"), end)
+    text = statement[rhs:stop].strip()
+    for _ in range(_TARGET_PARENS):
+        if not text.startswith("(") or matching_close_paren(text, 0) != len(text) - 1:
+            break
+        text = text[1:-1].strip()
+    return text == name
+
+
+def _may_be_skipped(statement: str, floor: int, target: int) -> bool:
+    """Return whether target sits in a ternary branch or a right operand of && or || that opens
+    after floor and is still open at target, so the assignment there may not run."""
+    levels = [[False, 0]]  # per bracket depth: conditional operand open, unmatched '?' count
+    for index in range(floor + 1, target):
+        ch = statement[index]
+        level = levels[-1]
+        if ch in "([{":
+            levels.append([False, 0])
+        elif ch in ")]}":
+            if len(levels) > 1:
+                levels.pop()
+        elif ch == "?":
+            level[0], level[1] = True, level[1] + 1
+        elif ch == ":":
+            level[0], level[1] = True, max(level[1] - 1, 0)
+        elif ch == "," and level[1] == 0:
+            level[0] = False
+        elif statement.startswith(("&&", "||"), index):
+            level[0] = True
+    return any(conditional for conditional, _ in levels)
 
 
 def _follows_member_operator(statement: str, name_start: int, floor: int) -> bool:

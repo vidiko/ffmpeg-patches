@@ -646,6 +646,7 @@ class VulkanSweepTest(unittest.TestCase):
 
     def test_port_parity_missing_shader_mask(self) -> None:
         """Port-parity reports none when the CPU masks but the shader does not."""
+        skip_without_slice_tools()
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0] & 0xFFF0u; (void)v; }\n"
         c_vulkan = (
             "extern const unsigned char ff_test_comp_spv_data[];\nint f(void) { return 0; }\n"
@@ -661,6 +662,7 @@ class VulkanSweepTest(unittest.TestCase):
 
     def test_port_parity_shader_mask_site(self) -> None:
         """Port-parity names the shader line when the same mask is present."""
+        skip_without_slice_tools()
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0] & 0xFFF0u; (void)v; }\n"
         c_vulkan = "extern const unsigned char ff_test_comp_spv_data[];\nint f(void){return 0;}\n"
         head = self.commit_filter(
@@ -674,6 +676,7 @@ class VulkanSweepTest(unittest.TestCase):
 
     def test_cr21b_shader_mask_on_unrelated_value_reports_none(self) -> None:
         """Port-parity reports none when the only shader mask acts on an unrelated value."""
+        skip_without_slice_tools()
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0] & 0xFFF0u; (void)v; }\n"
         c_vulkan = "extern const unsigned char ff_test_comp_spv_data[];\nint f(void){return 0;}\n"
         shader = MASK_SHADER.replace(
@@ -1123,6 +1126,7 @@ class VulkanSweepTest(unittest.TestCase):
 
     def test_r7_g1_port_parity_wrapped_mask_row(self) -> None:
         """G1: port-parity reports mask when the CPU mask wraps across two lines."""
+        skip_without_slice_tools()
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0]\n    & 0xFFF0u; (void)v; }\n"
         c_vulkan = (
             "extern const unsigned char ff_test_comp_spv_data[];\nint f(void) { return 0; }\n"
@@ -1937,6 +1941,7 @@ class VulkanSweepTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(sweep_port_parity.cpu_sites(line), [(1, kind)])
 
+        skip_without_slice_tools()
         deadline = time.monotonic() + 60
         site = "s.comp.glsl:9"
         load = "imageLoad(img, ivec2(0)).x"
@@ -2802,6 +2807,7 @@ class VulkanSweepTest(unittest.TestCase):
 
     def test_cr10_b_nitpick_first_shader_match_cached_per_kind(self) -> None:
         """CR10 nitpick: repeated CPU mask sites reuse one first_shader_match lookup per kind."""
+        skip_without_slice_tools()
         calls: list[tuple[object, ...]] = []
         real = sweep_port_parity.first_shader_match
 
@@ -2879,6 +2885,7 @@ class VulkanSweepTest(unittest.TestCase):
 
     def test_t6_second_linked_shader_mask_site(self) -> None:
         """t6: port-parity names the second linked shader when only it applies the mask."""
+        skip_without_slice_tools()
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0] & 0xFF00u; (void)v; }\n"
         c_vulkan = (
             "extern const unsigned char ff_a_comp_spv_data[];\n"
@@ -3941,6 +3948,7 @@ class PortParityMutantTest(VulkanMutantHarness):
 
     def test_mutant_m4_shader_mask(self) -> None:
         """m4: dropping the compiled slice verdict passes on real and fails on mutant."""
+        skip_without_slice_tools()
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0] & 0xFFF0u; (void)v; }\n"
         head = self.commit_filter(
             c_vulkan=(
@@ -4013,6 +4021,7 @@ class PortParityMutantTest(VulkanMutantHarness):
 
     def test_mutant_m6_first_shader_only(self) -> None:
         """m6: reading only the first linked shader passes on real and fails on mutant."""
+        skip_without_slice_tools()
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0] & 0xFF00u; (void)v; }\n"
         c_vulkan = (
             "extern const unsigned char ff_a_comp_spv_data[];\n"
@@ -4225,6 +4234,7 @@ class PortParityWithoutToolsTest(VulkanMutantHarness):
 
     def test_port_parity_second_shader_with_hidden_tools(self) -> None:
         """Port-parity names the second linked shader when tool paths are patched away."""
+        skip_without_slice_tools()
         missing = Path(self.directory.name) / "no-vulkan-tool"
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0] & 0xFF00u; (void)v; }\n"
         c_vulkan = (

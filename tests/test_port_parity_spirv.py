@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import subprocess  # nosec B404 - TimeoutExpired type only, no process started here.
 import sys
 import tempfile
 import time
@@ -154,7 +155,9 @@ class OracleTest(unittest.TestCase):
         for fixture, kind, want in ORACLE:
             with self.subTest(fixture=fixture, kind=kind):
                 path = FIXTURES / f"{fixture}.frag"
-                source = path.read_text(encoding="utf-8", newline="")
+                # Path.read_text takes newline only from Python 3.13; open() keeps 3.12 working.
+                with path.open(encoding="utf-8", newline="") as stream:
+                    source = stream.read()
                 got = frag_site(path.name, source, kind)
                 self.assertEqual(line_of(got or ""), want, got)
 
@@ -525,6 +528,164 @@ class ReturnFlowTest(unittest.TestCase):
         """A helper returning push-constant values, shifted by main, gives no site."""
         source = COMP_HEAD + HELPER_PLAIN + MAIN_ONCE
         self.assertEqual(self.shift_site(source), "none")
+
+
+IMAGE_HEAD = (
+    "#version 460\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0, r32ui) uniform readonly uimage2D src;\n"
+    "layout(set = 0, binding = 2, r32ui) uniform readonly uimage2D lut;\n"
+    "layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2D dst;\n"
+    "void main()\n{\n"
+    "    ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+    "    uint m = imageLoad(src, p).x & 255u;\n"
+)
+
+
+class QuotedOperandTest(unittest.TestCase):
+    """A quoted operand spanning lines is one record: its text is never an instruction."""
+
+    TEXT = (
+        '%1 = OpString "s.comp.glsl"\n'
+        'OpSource GLSL 450 %1 "#version 450\n'
+        "OpLine marks the source location.\n"
+        '; quoted, not a comment, with an escaped \\" quote\n'
+        'void main() {}\n"\n'
+        "OpLine %1 7 0\n"
+        "%5 = OpImageRead %uint %img %c\n"
+    )
+
+    def test_multiline_source_text_is_one_record(self) -> None:
+        """Source lines inside the OpSource string neither parse nor move the current line."""
+        try:
+            insts = spirv_slice.parse(self.TEXT)
+        except ValueError as exc:
+            raise AssertionError(f"a quoted source line parsed as an instruction: {exc}") from exc
+        else:
+            self.assertEqual([i.op for i in insts], ["OpString", "OpSource", "OpImageRead"])
+            self.assertEqual(insts[-1].line, 7)
+
+    def test_unclosed_quote_keeps_the_rest_as_one_record(self) -> None:
+        """An unclosed quote at the end of the text leaves one record, not a parse error."""
+        records = spirv_slice.records(['OpSource GLSL 450 %1 "open', "OpLine a b c"])
+        self.assertEqual(records, ['OpSource GLSL 450 %1 "open\nOpLine a b c'])
+
+    def test_comment_line_reading_like_opline_keeps_the_site(self) -> None:
+        """A -g build embeds a block comment line starting with OpLine; the site stays right."""
+        source = (
+            "#version 460\n/* Shift note.\nOpLine marks the source location.\n*/\n"
+            "layout(local_size_x = 8, local_size_y = 8) in;\n"
+            "layout(set = 0, binding = 0, r32ui) uniform readonly uimage2D src;\n"
+            "layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2D dst;\n"
+            "void main()\n{\n"
+            "    ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+            "    uint v = imageLoad(src, p).x;\n"
+            "    imageStore(dst, p, uvec4(v >> 2));\n}\n"
+        )
+        result = analyse("probe.comp.glsl", source, "shift", "comp")
+        self.assertEqual(result.state, spirv_slice.SliceState("site", "probe.comp.glsl:11"))
+
+
+class ImageReadOperandTest(unittest.TestCase):
+    """A value used as an image-read coordinate is an address, not a data use."""
+
+    def test_mask_as_lut_coordinate_is_address_only(self) -> None:
+        """A masked value that only indexes a lookup image gives no site."""
+        source = IMAGE_HEAD + (
+            "    uint v = imageLoad(lut, ivec2(int(m), 0)).x;\n"
+            "    imageStore(dst, p, uvec4(v));\n}\n"
+        )
+        result = analyse("addr.comp.glsl", source, "mask", "comp")
+        self.assertEqual(result.state, spirv_slice.SliceState("none", ""))
+        self.assertEqual(result.classes, "address-only:1")
+
+    def test_mask_written_directly_is_a_site(self) -> None:
+        """The same masked value stored as data is a site on its load line."""
+        source = IMAGE_HEAD + "    imageStore(dst, p, uvec4(m));\n}\n"
+        result = analyse("addr.comp.glsl", source, "mask", "comp")
+        self.assertEqual(result.state, spirv_slice.SliceState("site", "addr.comp.glsl:9"))
+
+
+DEADLINE_LOADS = 6
+DEADLINE_TEXT = (
+    "%uint = OpTypeInt 32 0\n"
+    "%ptr = OpTypePointer Output %uint\n"
+    "%out = OpVariable %ptr Output\n"
+    "%c255 = OpConstant %uint 255\n"
+    + "".join(
+        f"%l{i} = OpImageRead %uint %img %c\nOpStore %out %l{i}\n" for i in range(DEADLINE_LOADS)
+    )
+    + "%m = OpBitwiseAnd %uint %x %c255\n"
+)
+
+
+class SharedDeadlineTest(unittest.TestCase):
+    """The deadline is checked on work summed over every slice, not per slice."""
+
+    def module(self, deadline: float) -> spirv_slice.Module:
+        """Return the module of DEADLINE_TEXT under the given deadline."""
+        return spirv_slice.Module(spirv_slice.parse(DEADLINE_TEXT), deadline)
+
+    def test_short_slices_still_reach_the_deadline(self) -> None:
+        """Many one-step slices exceed an expired deadline once their work sums to a stride."""
+        live = spirv_slice.load_slices(self.module(time.monotonic() + DEADLINE_SECONDS))
+        self.assertEqual(len(live), DEADLINE_LOADS)
+        with (
+            unittest.mock.patch.object(spirv_slice, "DEADLINE_STRIDE", 3),
+            self.assertRaisesRegex(RuntimeError, "sweep deadline exceeded"),
+        ):
+            spirv_slice.load_slices(self.module(time.monotonic() - 1))
+
+    def test_holder_scan_reaches_the_deadline(self) -> None:
+        """The scan of a normalization against every slice checks the deadline too."""
+        expired = self.module(time.monotonic() - 1)
+        slices = spirv_slice.load_slices(expired)
+        with (
+            unittest.mock.patch.object(spirv_slice, "load_slices", return_value=slices),
+            unittest.mock.patch.object(spirv_slice, "DEADLINE_STRIDE", 1),
+            self.assertRaisesRegex(RuntimeError, "sweep deadline exceeded"),
+        ):
+            spirv_slice.classify_kind(expired, expired, "mask")
+
+
+class ToolExceptionTest(unittest.TestCase):
+    """A per-tool timeout or output limit leaves one shader unknown; the shared deadline stops."""
+
+    def analyse_with(self, effects: list[object], deadline: float) -> spirv_slice.Analysis:
+        """Run analyse_shader with run_tool returning or raising each effect in turn."""
+        with (
+            unittest.mock.patch.object(spirv_slice, "require_tool"),
+            unittest.mock.patch.object(spirv_slice, "run_tool", side_effect=effects),
+        ):
+            return spirv_slice.analyse_shader(
+                "t.comp", "void main() {}\n", "mask", "comp", deadline
+            )
+
+    def test_tool_timeout_is_unknown(self) -> None:
+        """A spirv-opt run past its own cap is unknown on the opt step, not an escape."""
+        timeout = subprocess.TimeoutExpired([str(spirv_slice.SPIRV_OPT)], 120)
+        got = self.analyse_with(["", timeout], time.monotonic() + DEADLINE_SECONDS)
+        reason = f"{spirv_slice.SPIRV_OPT.name} failed: timed out after 120 s"
+        self.assertEqual(got, (spirv_slice.SliceState("unknown", reason), "", "0", "1", "na"))
+
+    def test_output_limit_is_unknown(self) -> None:
+        """A disassembly over the output limit is unknown on the dis step."""
+        limit = RuntimeError("spirv-dis limit exceeded: 9 > 8")
+        got = self.analyse_with(["", "", "", limit], time.monotonic() + DEADLINE_SECONDS)
+        reason = f"{spirv_slice.SPIRV_DIS.name} failed: spirv-dis limit exceeded: 9 > 8"
+        self.assertEqual(got, (spirv_slice.SliceState("unknown", reason), "", "0", "0", "0"))
+
+    def test_exhausted_shared_deadline_still_stops(self) -> None:
+        """With the shared deadline gone, a timeout or a limit stops the sweep instead."""
+        for effect in (
+            subprocess.TimeoutExpired([str(spirv_slice.GLSLANG)], 1),
+            RuntimeError("spirv-dis limit exceeded: 9 > 8"),
+        ):
+            with (
+                self.subTest(effect=type(effect).__name__),
+                self.assertRaisesRegex(RuntimeError, "sweep deadline exceeded"),
+            ):
+                self.analyse_with([effect], time.monotonic() - 1)
 
 
 if __name__ == "__main__":

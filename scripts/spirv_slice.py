@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import collections
 import re
+import subprocess  # nosec B404 - TimeoutExpired type only, no process started here.
 import sys
 import tempfile
 from pathlib import Path
@@ -45,7 +46,7 @@ SINK_SC = ("Output", "StorageBuffer", "PhysicalStorageBuffer", "Workgroup")
 VAR_SC = ("Function", "Private")
 NOFLOW = ("OpLabel", "OpVariable", "OpString", "OpExtInstImport")
 UNTYPED = ("OpLabel", "OpString", "OpExtInstImport")
-STR_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
+STR_RE = re.compile(r'"(?:[^"\\]|\\.)*"', re.S)
 LONE_CR = re.compile(r"\r(?!\n)")
 GLSLANG_BASE = GLSLANG_ARGS[:-2]
 # Pass list, in order:
@@ -147,6 +148,39 @@ def split_line(text: str) -> tuple[str | None, str, list[str]]:
     return None, toks[0], toks[1:]
 
 
+def quote_open(text: str, inside: bool) -> bool:
+    """Return whether a quoted operand is open after text, given whether it was open before."""
+    escaped = False
+    for ch in text:
+        if escaped:
+            escaped = False
+        elif inside and ch == "\\":
+            escaped = True
+        elif ch == '"':
+            inside = not inside
+    return inside
+
+
+def records(lines: list[str]) -> list[str]:
+    """Join physical lines into instruction records; a quoted operand such as the OpSource
+    text of a -g build keeps its newlines, so its lines belong to the record that opened it."""
+    out: list[str] = []
+    parts: list[str] = []
+    inside = False
+    for raw in lines:
+        if not inside and raw.lstrip().startswith(";"):
+            out.append(raw)
+            continue
+        parts.append(raw)
+        inside = quote_open(raw, inside)
+        if not inside:
+            out.append("\n".join(parts))
+            parts = []
+    if parts:
+        out.append("\n".join(parts))
+    return out
+
+
 def parse(text: str) -> list[Inst]:
     """Parse disassembly text into instructions carrying the current OpLine line."""
     out: list[Inst] = []
@@ -154,7 +188,7 @@ def parse(text: str) -> list[Inst]:
     lines = text.splitlines()
     if len(lines) > MAX_INSTR:
         raise LimitExceeded(f"instruction limit {MAX_INSTR} exceeded")
-    for raw in lines:
+    for raw in records(lines):
         s = raw.strip()
         if not s or s.startswith(";"):
             continue
@@ -175,6 +209,7 @@ class Module:
         """Build def, use, pointer-type, pointer-derivation and call-result indexes."""
         self.insts = insts
         self.deadline = deadline
+        self.ticks = 0
         self.defs: dict[str, Inst] = {}
         self.ptr_sc: dict[str, str] = {}
         self.uses: dict[str, list[int]] = collections.defaultdict(list)
@@ -196,6 +231,13 @@ class Module:
                 self.parent[ins.res or ""] = ops(ins)[0]
         for res in list(self.parent):
             self.children[self.root(res)].append(res)
+
+    def tick(self) -> None:
+        """Count one unit of analysis work on this module; every DEADLINE_STRIDE units, summed
+        over all slices and scans, check the shared deadline."""
+        self.ticks += 1
+        if self.ticks % DEADLINE_STRIDE == 0:
+            check_deadline(self.deadline)
 
     def index_fn(self, ins: Inst, cur_fn: str | None) -> str | None:
         """Record the function of ins and its call result; return the function id after ins."""
@@ -302,6 +344,15 @@ def h_atomic(st: State, ins: Inst, o: list[str], v: str) -> None:
             st.taint(ins.res)
 
 
+def h_image_read(st: State, ins: Inst, o: list[str], v: str) -> None:
+    """Handle an OpImageRead or OpImageFetch use of v: a coordinate or image operand is an
+    address, and only a tainted image makes the texel read from it part of the slice."""
+    if v in o[1:]:
+        st.addr = True
+    if o[0] == v and ins.res is not None:
+        st.taint(ins.res)
+
+
 def h_image_write(st: State, o: list[str], v: str) -> None:
     """Handle an OpImageWrite use of v."""
     st.data = st.data or o[2] == v
@@ -329,6 +380,8 @@ def handle(st: State, ins: Inst, v: str) -> None:
         h_store(st, o, v)
     elif op == "OpImageWrite":
         h_image_write(st, o, v)
+    elif op in LOADS:
+        h_image_read(st, ins, o, v)
     elif op.startswith("OpAtomic"):
         h_atomic(st, ins, o, v)
     elif op in PTR_OPS:
@@ -352,10 +405,10 @@ def propagate(mod: Module, seeds: list[str]) -> State:
         if st.steps >= MAX_STEPS:
             raise LimitExceeded(f"step limit {MAX_STEPS} exceeded")
         st.steps += 1
-        if st.steps % DEADLINE_STRIDE == 0:
-            check_deadline(mod.deadline)
+        mod.tick()
         v = st.work.pop()
         for ii in mod.uses.get(v, ()):
+            mod.tick()
             handle(st, mod.insts[ii], v)
     return st
 
@@ -409,6 +462,18 @@ def holds(mod: Module, norm: Inst, kind: str, sl: set[str]) -> bool:
     return any(x in sl for x in value_operands(mod, norm, kind))
 
 
+def holders_of(
+    mod: Module, norm: Inst, kind: str, slices: list[tuple[Inst, set[str]]]
+) -> list[Inst]:
+    """Return the loads whose slice holds a value operand of norm; each check is one tick."""
+    out = []
+    for ld, sl in slices:
+        mod.tick()
+        if holds(mod, norm, kind, sl):
+            out.append(ld)
+    return out
+
+
 def load_slices(mod: Module) -> list[tuple[Inst, set[str]]]:
     """Return (load, slice set) for every load in the module."""
     out = []
@@ -429,7 +494,7 @@ def discarded_count(
     """Count raw-slice normalizations absent from canonical, matched by opcode and line."""
     rc: collections.Counter = collections.Counter()
     for n in norm_list(raw, kind):
-        if n.line is not None and any(holds(raw, n, kind, d) for _, d in rslices):
+        if n.line is not None and holders_of(raw, n, kind, rslices):
             rc[(norm_key(raw, n, kind), n.line)] += 1
     cc = collections.Counter((norm_key(can, n, kind), n.line) for n in norm_list(can, kind))
     return sum(max(0, c - cc[k]) for k, c in rc.items())
@@ -472,7 +537,7 @@ def classify_kind(raw: Module, can: Module, kind: str) -> Tally:
     tally = Tally()
     slices = load_slices(can)
     for norm in norm_list(can, kind):
-        holders = [ld for ld, d in slices if holds(can, norm, kind, d)]
+        holders = holders_of(can, norm, kind, slices)
         if holders:
             classify_one(can, norm, holders, tally)
     discarded = discarded_count(raw, can, kind, load_slices(raw))
@@ -505,6 +570,14 @@ def run_step(
     except VulkanFeatureSweepError as exc:
         detail = str(exc).partition(" failed:")[2] or str(exc)
         raise ToolFailure(step, tool.name, first_line(detail, scrub)) from exc
+    except subprocess.TimeoutExpired as exc:
+        # The per-tool cap ran out; an exhausted shared deadline still stops the sweep.
+        check_deadline(deadline)
+        raise ToolFailure(step, tool.name, f"timed out after {exc.timeout:g} s") from exc
+    except RuntimeError as exc:
+        # run_tool raises RuntimeError for the shared deadline (stop) and the output cap (unknown).
+        check_deadline(deadline)
+        raise ToolFailure(step, tool.name, first_line(str(exc), scrub)) from exc
 
 
 def build(source: str, stage: str, deadline: float, name: str) -> tuple[str, str]:

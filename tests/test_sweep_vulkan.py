@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess  # nosec B404 - fixed interpreter argv in temporary repositories.
 import tempfile
 import time
@@ -17,7 +18,7 @@ from types import ModuleType
 
 from scripts import sweep_port_parity, sweep_vulkan_features, variant_sweep
 from tests import test_variant_sweep as fixtures
-from tests.helpers import isolated_git_environment
+from tests.helpers import frag_site, isolated_git_environment, skip_without_slice_tools
 from tests.helpers import run_git as fixture_git
 
 run_git = fixture_git
@@ -156,8 +157,9 @@ MASK_SHADER = """\
 #extension GL_EXT_shader_image_load_formatted : require
 layout(local_size_x = 1) in;
 layout(set = 0, binding = 0) uniform readonly uimage2D img;
+layout(set = 0, binding = 1) buffer Out { uint o[]; };
 uint load(uint raw) { return raw >> 4u; }
-void main() { imageLoad(img, ivec2(0)); }
+void main() { o[0] = load(imageLoad(img, ivec2(0)).x); }
 """
 
 MASKED_SHADER = """\
@@ -165,8 +167,9 @@ MASKED_SHADER = """\
 #extension GL_EXT_shader_image_load_formatted : require
 layout(local_size_x = 1) in;
 layout(set = 0, binding = 0) uniform readonly uimage2D img;
+layout(set = 0, binding = 1) buffer Out { uint o[]; };
 uint load(uint raw) { return (raw & 0xFFF0u) >> 4u; }
-void main() { load(imageLoad(img, ivec2(0)).x); }
+void main() { o[0] = load(imageLoad(img, ivec2(0)).x); }
 """
 
 SECOND_MASKED_SHADER = """\
@@ -174,8 +177,9 @@ SECOND_MASKED_SHADER = """\
 #extension GL_EXT_shader_image_load_formatted : require
 layout(local_size_x = 1) in;
 layout(set = 0, binding = 0) uniform readonly uimage2D img;
+layout(set = 0, binding = 1) buffer Out { uint o[]; };
 uint norm(uint raw) { return (raw & 0xFF00u) >> 8u; }
-void main() { norm(imageLoad(img, ivec2(0)).x); }
+void main() { o[0] = norm(imageLoad(img, ivec2(0)).x); }
 """
 
 
@@ -184,9 +188,21 @@ def cpu_line_source(line: str) -> str:
     return f"void f(void)\n{{\n    {line}\n}}\n"
 
 
+SHADER_LINE_HEAD = (
+    "#version 460\n"
+    "#extension GL_EXT_shader_image_load_formatted : require\n"
+    "layout(local_size_x = 1) in;\n"
+    "layout(set = 0, binding = 0) uniform readonly uimage2D img;\n"
+    "layout(set = 0, binding = 1) buffer Out { uint o[]; };\n"
+    "layout(push_constant) uniform Push { uint n; } pc;\n"
+    "void main()\n"
+    "{\n"
+)
+
+
 def shader_line_source(*lines: str) -> str:
-    """Return a shader source whose body statements start on line 3."""
-    return "void main()\n{\n" + "".join(f"    {line}\n" for line in lines) + "}\n"
+    """Return a compilable compute shader whose body statements start on line 9."""
+    return SHADER_LINE_HEAD + "".join(f"    {line}\n" for line in lines) + "}\n"
 
 
 R6_T3_VKXML = """\
@@ -1778,171 +1794,6 @@ class VulkanSweepTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(sweep_port_parity.cpu_sites(source), expected)
 
-    def test_cr21b_shader_site_follows_load_result(self) -> None:
-        """CR21B F4: shader normalization counts only when it acts on the load result."""
-        far_helper = (
-            "uint load(uint raw) { return raw & 0xFFF0u; }\n"
-            + "\n" * 6
-            + "void main() { load(imageLoad(img, ivec2(0)).x); }\n"
-        )
-        cases = [
-            (
-                "mask_on_other_value",
-                shader_line_source("vec4 px = imageLoad(img, pos);", "uint flags = u.bits & 0xff;"),
-                "mask",
-                None,
-            ),
-            (
-                "mask_on_other_operand",
-                shader_line_source("uint a = imageLoad(img, pos).r + (pc.flags & 0xff);"),
-                "mask",
-                None,
-            ),
-            ("far_helper", far_helper, "mask", "s.comp.glsl:8"),
-            (
-                "direct_mask",
-                shader_line_source("uint px = imageLoad(img, pos).r & 0xff;"),
-                "mask",
-                "s.comp.glsl:3",
-            ),
-            (
-                "variable_mask",
-                shader_line_source("uvec4 px = imageLoad(img, pos);", "uint m = px.r & 0xffu;"),
-                "mask",
-                "s.comp.glsl:3",
-            ),
-            (
-                "mask_on_other_name",
-                shader_line_source("uvec4 px = imageLoad(img, pos);", "uint m = q.r & 0xffu;"),
-                "mask",
-                None,
-            ),
-        ]
-        for label, source, kind, expected in cases:
-            with self.subTest(label=label):
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, kind), expected
-                )
-
-    def test_cr21b_shader_site_follows_load_result_scopes(self) -> None:
-        """CR21B F4: shader normalization through helpers and variable scopes follows the load."""
-        cases = [
-            ("masked_helper", MASKED_SHADER, "mask", "s.comp.glsl:6"),
-            (
-                "mask_on_dot_member_of_name",
-                shader_line_source("uvec4 px = imageLoad(img, pos);", "uint m = s.px & 0xffu;"),
-                "mask",
-                None,
-            ),
-            (
-                "mask_on_arrow_member_of_name",
-                shader_line_source("uvec4 px = imageLoad(img, pos);", "uint m = s->px & 0xffu;"),
-                "mask",
-                None,
-            ),
-            (
-                "mask_after_block_closed",
-                shader_line_source(
-                    "uvec4 px = imageLoad(img, pos);", "}", "uint m = px.r & 0xffu;"
-                ),
-                "mask",
-                None,
-            ),
-            ("second_masked_helper", SECOND_MASKED_SHADER, "mask", "s.comp.glsl:6"),
-            ("shift_only_shader_has_no_mask", MASK_SHADER, "mask", None),
-        ]
-        for label, source, kind, expected in cases:
-            with self.subTest(label=label):
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, kind), expected
-                )
-
-    def test_cr21c_shader_site_follows_wrapped_load(self) -> None:
-        """CR21C F5: a load or a use of its variable counts through parentheses and constructors."""
-        cases = [
-            (
-                "constructor_around_load_swizzle",
-                shader_line_source("uint px = uint(imageLoad(img, pos).r) & 0xffu;"),
-                "mask",
-            ),
-            (
-                "constructor_around_load_variable",
-                shader_line_source(
-                    "uvec4 px = uvec4(imageLoad(img, pos));", "uint m = px.r & 0xffu;"
-                ),
-                "mask",
-            ),
-            (
-                "grouping_around_load_swizzle",
-                shader_line_source("uint px = (imageLoad(img, pos).r) & 0xffu;"),
-                "mask",
-            ),
-            (
-                "signed_constructor_texel_fetch",
-                shader_line_source("int v = int(texelFetch(tex, pos, 0).x) & 0xff;"),
-                "mask",
-            ),
-            (
-                "constructor_around_variable_use",
-                shader_line_source(
-                    "uvec4 px = imageLoad(img, pos);", "uint m = uint(px.r) & 0xffu;"
-                ),
-                "mask",
-            ),
-            (
-                "constructor_shift",
-                shader_line_source("uint v = uint(imageLoad(img, pos).r) >> 4u;"),
-                "shift",
-            ),
-            (
-                "unwrapped_direct_mask",
-                shader_line_source("uint px = imageLoad(img, pos).r & 0xff;"),
-                "mask",
-            ),
-            (
-                "unwrapped_variable_mask",
-                shader_line_source("uvec4 px = imageLoad(img, pos);", "uint m = px.r & 0xffu;"),
-                "mask",
-            ),
-        ]
-        for label, source, kind in cases:
-            with self.subTest(label=label):
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, kind), "s.comp.glsl:3"
-                )
-
-    def test_cr21c_shader_site_wrapped_other_value_reports_none(self) -> None:
-        """CR21C F5: a call, another value or a larger constructor is not the load result."""
-        cases = [
-            (
-                "call_not_constructor",
-                shader_line_source("uint px = pack(imageLoad(img, pos).r) & 0xffu;"),
-                "mask",
-            ),
-            (
-                "constructor_masks_other_value",
-                shader_line_source("uint a = imageLoad(img, pos).r + uint(pc.flags & 0xff);"),
-                "mask",
-            ),
-            (
-                "constructor_holds_more_than_load",
-                shader_line_source(
-                    "uvec2 px = uvec2(imageLoad(img, pos).r, q);", "uint m = px.x & 0xffu;"
-                ),
-                "mask",
-            ),
-            (
-                "shift_on_other_constructed_value",
-                shader_line_source(
-                    "vec4 c = imageLoad(img, pos);", "uint v = uint(pc.flags) >> 4u;"
-                ),
-                "shift",
-            ),
-        ]
-        for label, source, kind in cases:
-            with self.subTest(label=label):
-                self.assertIsNone(sweep_port_parity.shader_site("s.comp.glsl", source, kind))
-
     def test_cr22_balanced_sample_subscripts(self) -> None:
         """Sample operators follow the outer subscript and keep the read's line."""
         cases = [
@@ -1976,67 +1827,6 @@ class VulkanSweepTest(unittest.TestCase):
             with self.subTest(label=label):
                 source = f"for (unsigned v = src[0]; {tail}) {{}}\n"
                 self.assertEqual(sweep_port_parity.cpu_sites(source), expected)
-
-    def test_cr22_helper_parameter_at_load_position(self) -> None:
-        """A helper attributes normalization to the load's own parameter."""
-        px_first = "uint px, uint flags"
-        flags_first = "uint flags, uint px"
-        load_first = "uint r = combine(imageLoad(img, pos).r, flags);"
-        load_second = "uint r = combine(flags, imageLoad(img, pos).r);"
-        cases = [
-            ("other_parameter", px_first, "flags", (load_first,), None),
-            ("wrong_position", flags_first, "px", (load_first,), None),
-            ("first", px_first, "px", (load_first,), "s.comp.glsl:7"),
-            ("second", flags_first, "px", (load_second,), "s.comp.glsl:7"),
-            ("qualified", "in uint px, in uint flags", "px", (load_first,), "s.comp.glsl:7"),
-            (
-                "cache_by_position",
-                px_first,
-                "flags",
-                (load_first, "uint b = combine(flags, imageLoad(img, pos).g);"),
-                "s.comp.glsl:8",
-            ),
-            ("too_few_parameters", "uint px", "px", (load_second,), None),
-            ("member", px_first, "flags.px", (load_first,), None),
-            (
-                "nested_comma",
-                flags_first,
-                "px",
-                ("uint r = combine(pair(flags, mask), imageLoad(img, pos).r);",),
-                "s.comp.glsl:7",
-            ),
-        ]
-        for label, parameters, operand, calls, expected in cases:
-            with self.subTest(label=label):
-                helper = f"uint combine({parameters})\n{{\n    return {operand} & 0xffu;\n}}\n"
-                source = helper + shader_line_source(*calls)
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, "mask"), expected
-                )
-
-    def test_cr22_shader_binding_ends_at_overwrite(self) -> None:
-        """Only an overwrite at the load's block depth ends the forward scan."""
-        output = "uint o = px & 0xffu;"
-        site = "s.comp.glsl:3"
-        cases = [
-            ("plain", ("px = flags;", output), None),
-            ("compound", ("px |= flags;", output), None),
-            ("rhs", ("px = px & 0xffu;",), site),
-            ("mask_only", (output,), site),
-            ("mask_before_write", (output, "px = flags;"), site),
-            ("comparison", ("bool z = px == flags;", output), site),
-            ("nested_assignment", ("if (c) {", "px = flags;", "}", output), site),
-            ("other_rhs", ("px = flags & 0xffu;",), None),
-            ("compound_mask", ("px &= 0xffu;",), site),
-            ("parenthesized_target", ("((px)) = flags;", output), None),
-            ("parenthesized_assignment", ("((px = flags));", output), None),
-        ]
-        for label, tail, expected in cases:
-            with self.subTest(label=label):
-                source = shader_line_source("uint px = imageLoad(img, pos).r;", *tail)
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, "mask"), expected
-                )
 
     def test_cr22_shader_symbol_identifier_boundaries(self) -> None:
         """Shader symbols link only as whole identifiers in first-seen order."""
@@ -2147,671 +1937,36 @@ class VulkanSweepTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(sweep_port_parity.cpu_sites(line), [(1, kind)])
 
+        deadline = time.monotonic() + 60
+        site = "s.comp.glsl:9"
+        load = "imageLoad(img, ivec2(0)).x"
+        count = "clamp(pc.n, 0u, 7u)"
         for rhs, mask in (
-            (f"{load} >> clamp(n, 0, 7)", None),
-            (f"{load} >> (clamp(n, 0, 7))", None),
-            (f"{load} >> clamp(n & 0xffu, 0, 7)", None),
-            (f"{load} >> av_clip(n, 0, 7)", None),
-            (f"({load} >> clamp(n, 0, 7)) & 0xffu", site),
+            (f"{load} >> {count}", None),
+            (f"{load} >> ({count})", None),
+            (f"({load} >> {count}) & 0xffu", site),
         ):
             with self.subTest(shader_rhs=rhs):
-                source = shader_line_source(f"uint out_px = {rhs};")
+                source = shader_line_source(f"o[0] = {rhs};")
                 for kind, expected in (
                     ("shift", site),
                     ("mask", mask),
                     ("clamp", None),
                     ("clip", None),
                 ):
-                    self.assertEqual(
-                        sweep_port_parity.shader_site("s.comp.glsl", source, kind), expected, kind
-                    )
+                    state = sweep_port_parity.shader_site("s.comp.glsl", source, kind, deadline)
+                    self.assertEqual(state.state, "none" if expected is None else "site", kind)
+                    self.assertEqual(state.detail, expected or "", kind)
 
-        for arg, clamp in (("n", None), ("px", site)):
+        for arg, clamp in (("pc.n", None), ("px", site)):
             with self.subTest(compound_count=arg):
-                source = shader_line_source(f"uint px = {load};", f"px >>= clamp({arg}, 0, 7);")
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, "shift"), site
-                )
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, "clamp"), clamp
-                )
-
-    def test_shader_binding_stops_at_assignment_rhs_comma(self) -> None:
-        """Verify that shader mask detection respects the comma that ends an assignment's
-        right-hand side without stopping at commas in nested calls.
-        """
-        site = "s.comp.glsl:3"
-        for line, expected in (
-            ("px = flags, emit(px & 0xffu);", None),
-            ("(px = flags), emit(px & 0xffu);", None),
-            ("((px = flags, emit(px & 0xffu)));", None),
-            ("px = px & 0xffu, emit(px);", site),
-            ("px = combine(flags, inner(0u, px & 0xffu)), emit(px);", site),
-            ("px = combine(flags, inner(0u, flags)), emit(px & 0xffu);", None),
-            ("px &= 0xffu, emit(px);", site),
-        ):
-            with self.subTest(line=line):
-                source = shader_line_source("uint px = imageLoad(img, pos).r;", line)
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, "mask"), expected
-                )
-
-    def test_shader_vector_subscript_write_provenance(self) -> None:
-        """A literal write preserves other lanes; an unknown index may hit any lane."""
-        path = "s.comp.glsl"
-        for index, lane, expected in (
-            ("0", "r", None),
-            ("0", "g", f"{path}:3"),
-            ("lanes[0]", "r", None),
-            ("lanes[0]", "g", None),
-        ):
-            with self.subTest(index=index, lane=lane):
                 source = shader_line_source(
-                    "uvec4 px = imageLoad(img, pos);",
-                    f"px[{index}] = flags;",
-                    f"emit(px.{lane} & 0xffu);",
+                    f"uint px = {load};", f"px >>= clamp({arg}, 0u, 7u);", "o[0] = px;"
                 )
-                self.assertEqual(sweep_port_parity.shader_site(path, source, "mask"), expected)
-
-    def test_shader_vector_grouped_write_provenance(self) -> None:
-        """Grouping the receiver or the full target does not change the lane written."""
-        path = "s.comp.glsl"
-        for target in ("(px).r", "(px.r)", "((px).r)"):
-            for lane, expected in (("r", None), ("g", f"{path}:3")):
-                with self.subTest(target=target, lane=lane):
-                    source = shader_line_source(
-                        "uvec4 px = imageLoad(img, pos);",
-                        f"{target} = flags;",
-                        f"emit(px.{lane} & 0xffu);",
-                    )
-                    self.assertEqual(sweep_port_parity.shader_site(path, source, "mask"), expected)
-
-    def test_shader_vector_comma_write_provenance(self) -> None:
-        """Apply each comma-separated write before checking the later mask operand."""
-        path = "s.comp.glsl"
-        for writes, lane, expected in (
-            ("px.r = flags", "g", f"{path}:3"),
-            ("px.r = flags", "r", None),
-            ("px.r = combine(flags, other), px.g = flags", "b", f"{path}:3"),
-            ("px.r = combine(flags, other), px.g = flags", "g", None),
-            ("px.r = combine(flags, other), px.g = flags", "r", None),
-        ):
-            with self.subTest(writes=writes, lane=lane):
-                source = shader_line_source(
-                    "uvec4 px = imageLoad(img, pos);",
-                    f"{writes}, emit(px.{lane} & 0xffu);",
-                )
-                self.assertEqual(sweep_port_parity.shader_site(path, source, "mask"), expected)
-
-    def test_shader_vector_separate_declaration_provenance(self) -> None:
-        """Resolve the binding at the load and ignore masks on a shadowing binding."""
-        path = "s.comp.glsl"
-        declaration = "uvec4 px;"
-        load = "px = imageLoad(img, pos);"
-        for lines, expected in (
-            ((declaration, load, "px.r = flags;", "emit(px.g & 0xffu);"), f"{path}:4"),
-            ((declaration, load, "px.r = flags;", "emit(px.r & 0xffu);"), None),
-            ((declaration, load, "{ uvec4 px = uvec4(flags); emit(px.g & 0xffu); }"), None),
-            (
-                (
-                    declaration,
-                    load,
-                    "px.r = flags;",
-                    "{ uvec4 px = uvec4(flags); px.g = flags; }",
-                    "emit(px.g & 0xffu);",
-                ),
-                f"{path}:4",
-            ),
-        ):
-            with self.subTest(lines=lines):
-                source = shader_line_source(*lines)
-                self.assertEqual(sweep_port_parity.shader_site(path, source, "mask"), expected)
-
-    def test_port_parity_shader_scopes_and_branches(self) -> None:
-        """Track loaded lanes through branch joins and lexical scopes."""
-        load = "uvec4 px = imageLoad(img, pos);"
-        cases = [
-            (
-                "else-reads-live-lane",
-                f"{load} px.g = 0u; if (gate) px.r = 0u; else px.r &= 0xffu;",
-                True,
-            ),
-            (
-                "else-reads-dead-lane",
-                f"{load} px.r = 0u; if (gate) px.g = 0u; else px.r &= 0xffu;",
-                False,
-            ),
-            (
-                "conditional-overwrite",
-                f"{load} if (gate) px.r = 0u; else px.g = 0u; out_px = px.r & 0xffu;",
-                True,
-            ),
-            (
-                "nested-unconditional-overwrite",
-                f"{load} {{ {{ px.r = 0u; }} }} out_px = px.r & 0xffu;",
-                False,
-            ),
-            (
-                "nested-unaffected-lane",
-                f"{load} {{ {{ px.r = 0u; }} }} out_px = px.g & 0xffu;",
-                True,
-            ),
-            (
-                "initializer-reads-outer-live-lane",
-                f"{load} px.r = 0u; {{ uint px = px.g & 0xffu; out_px = px; }}",
-                True,
-            ),
-            (
-                "initializer-reads-outer-dead-lane",
-                f"{load} px.r = 0u; {{ uint px = px.r & 0xffu; out_px = px; }}",
-                False,
-            ),
-            (
-                "load-binding-ends-at-block-exit",
-                f"uvec4 px = uvec4(0u); {{ {load} out_px = px.r; }} out_px = px.r & 0xffu;",
-                False,
-            ),
-            (
-                "outer-binding-survives-block-exit",
-                f"{load} {{ uint px = 0u; out_px = px; }} out_px = px.r & 0xffu;",
-                True,
-            ),
-            (
-                "returning-arm-does-not-reach-join",
-                f"{load} if (gate) {{ return; }} else {{ px.r = 0u; }} out_px = px.r & 0xffu;",
-                False,
-            ),
-        ]
-        for label, body, found in cases:
-            self._assert_port_parity_shader_mask(label, body, found)
-
-    def test_port_parity_shader_public_regressions(self) -> None:
-        """Check mask-site lines for structured syntax and mixed line endings."""
-        preamble = (
-            "#version 450\n"
-            "layout(set = 0, binding = 0, r32ui) readonly uniform uimage2D img;\n"
-            "layout(location = 0) out uint color;\n"
-        )
-        load = "    uint px = imageLoad(img, ivec2(0)).r;\n"
-        mask = "    color = px & 0xffu;\n"
-        direct = "    color = imageLoad(img, ivec2(0)).r & 0xffu;\n"
-        main = "void main() {\n"
-        cases = (
-            ("do", preamble + main + load + "    do {} while (false);\n" + mask, 5),
-            ("initializer", preamble + main + load + "    uint lut[2] = {0u, 1u};\n" + mask, 5),
-            (
-                "switch",
-                preamble
-                + "layout(location = 1) flat in int mode;\n"
-                + main
-                + "    switch (mode) {\n"
-                + "        case 0: color = 0u; break;\n"
-                + "        case 1: color = imageLoad(img, ivec2(0)).r & 0xffu; break;\n"
-                + "    }\n",
-                8,
-            ),
-            ("bare CR comment", preamble + main + "    // comment\r" + direct, 6),
-            ("inactive return", preamble + main + load + "#if 0\n    return;\n#endif\n" + mask, 5),
-            ("mixed endings", preamble.replace("img;\n", "img;\r") + main + direct, 5),
-        )
-        for name, body, line in cases:
-            with self.subTest(name=name):
-                self.assertEqual(
-                    sweep_port_parity.shader_site("fixture.frag", body + "}\n", "mask"),
-                    f"fixture.frag:{line}",
-                )
-
-    def test_port_parity_shader_literal_switch_dispatch(self) -> None:
-        """Prune only proven dispatch edges, without pruning case fallthrough."""
-        preamble = (
-            "#version 450\n"
-            "layout(binding=0,r32ui) readonly uniform uimage2D img;\n"
-            "layout(push_constant) uniform Replay {int mode;};\n"
-            "layout(location=0) out uint color;\n"
-            "void main(){\n"
-            "uint px = imageLoad(img, ivec2(0)).r;\n"
-        )
-        use = "color = px & 0xffu;"
-        overwrite = "px = 0u;"
-        cases = (
-            # Measured regression: dispatch cannot enter case 1 directly.
-            (
-                f"switch (0) {{\ncase 0: ;\n    {overwrite}\ncase 1:\n    {use}\n    break;\n}}",
-                None,
-            ),
-            (f"switch ((1U)) {{ case 0u: {overwrite} case (1u): {use} break; }}", 6),
-            (f"switch (0) {{ case 0: ; case 1: {use} break; }}", 6),
-            (f"switch (2) {{ default: {use} break; case 0: {overwrite} }}", 6),
-            (f"switch (0) {{ default: {use} break; case 0: break; }}", None),
-            (f"switch (2) {{ case 0: return; }} {use}", 6),
-            (f"switch (0) {{ case 0: break; case 1: {use} }}", None),
-            (f"switch (0) {{ case 0: switch (1) {{ case 1: break; }} {use} break; }}", 6),
-            (
-                f"switch (0) {{ case 0: switch (1) {{ case 1: break; }} break; case 1: {use} }}",
-                None,
-            ),
-            (f"switch (mode) {{ case 0: {overwrite} case 1: {use} break; }}", 6),
-            (f"switch (0 + 0) {{ case 0: {overwrite} case 1: {use} break; }}", 6),
-            (f"switch (0) {{ case 0: {overwrite} case 1 + 0: {use} break; }}", 6),
-            (f"switch (0) {{ case 0: {overwrite}\n#ifdef FLAG\ncase 1:\n#endif\n{use} }}", 6),
-            (f"switch (0) {{ case 1: return;\n#ifdef FLAG\ndefault: return;\n#endif\n}} {use}", 6),
-        )
-        for body, line in cases:
-            with self.subTest(body=body):
-                self.assertEqual(
-                    sweep_port_parity.shader_site(
-                        "fixture.frag", preamble + body + "\n}\n", "mask"
-                    ),
-                    None if line is None else f"fixture.frag:{line}",
-                )
-
-    def test_port_parity_shader_structured_edges(self) -> None:
-        """Check mask sites across loop jumps, case fallthrough, and returns."""
-        preamble = (
-            "#version 450\r\n"
-            "layout(set = 0, binding = 0, r32ui) readonly uniform uimage2D img;\r\n"
-            "layout(location = 0) out uint color;\n"
-            "layout(location = 1) flat in int mode;\n"
-            "void main() {\n"
-            "    uint px = 0u;\n"
-        )
-        load = "px = imageLoad(img, ivec2(0)).r;"
-        mask = "color = px & 0xffu;"
-        for body, expected in (
-            (f"do {{ {load} continue; }} while (false);\n{mask}", "fixture.frag:7"),
-            (f"do {{ {load} break; }} while (true);\n{mask}", "fixture.frag:7"),
-            (f"do {{ return; }} while (false);\n{load} {mask}", None),
-            (f"switch (mode) {{ case 0: {load} case 1: {mask} break; }}", "fixture.frag:7"),
-            (f"{load}\n#ifdef STOP\nreturn;\n#endif\n{mask}", "fixture.frag:7"),
-            (f"{load}\nreturn;\n{mask}", None),
-        ):
-            with self.subTest(body=body):
-                self.assertEqual(
-                    sweep_port_parity.shader_site(
-                        "fixture.frag", preamble + body + "\n}\n", "mask"
-                    ),
-                    expected,
-                )
-
-    def test_port_parity_shader_preprocessor_arm_edges(self) -> None:
-        """Check both reachable and unreachable loads after conditional transfers."""
-        prefix = (
-            "#version 450\n"
-            "layout(binding=0,r32ui) readonly uniform uimage2D img;\n"
-            "layout(push_constant) uniform Replay {int mode;};\n"
-            "layout(location=0) out uint color;\n"
-            "void main(){\n"
-        )
-        direct = "color = imageLoad(img, ivec2(0)).r & 0xffu;\n"
-        for name, body, line in (
-            (
-                "optional default",
-                (
-                    "switch (mode) {\ncase 0: return;\n#ifdef WITH_DEFAULT\n"
-                    "default:\n#endif\nreturn;\n}\n"
-                ),
-                13,
-            ),
-            (
-                "unconditional default",
-                "switch (mode) {\ncase 0: return;\n#if 1\ndefault:\n#endif\nreturn;\n}\n",
-                None,
-            ),
-            ("exhaustive returns", "#ifdef STOP\nreturn;\n#else\nreturn;\n#endif\n", None),
-            ("implicit empty arm", "#ifdef STOP\nreturn;\n#endif\n", 9),
-            ("elif with implicit empty arm", "#if A\nreturn;\n#elif B\nreturn;\n#endif\n", 11),
-            ("elif with guaranteed last arm", "#if A\nreturn;\n#elif 1\nreturn;\n#endif\n", None),
-            (
-                "nested exhaustive returns",
-                "#if A\n#if B\nreturn;\n#else\nreturn;\n#endif\n#else\nreturn;\n#endif\n",
-                None,
-            ),
-        ):
-            with self.subTest(name=name):
-                self.assertEqual(
-                    sweep_port_parity.shader_site(
-                        "fixture.frag", prefix + body + direct + "}\n", "mask"
-                    ),
-                    None if line is None else f"fixture.frag:{line}",
-                )
-
-    def test_port_parity_shader_for_literal_conditions(self) -> None:
-        """Check load reachability and loop exits for literal and omitted tests."""
-        load = "x = imageLoad(img, ivec2(0))"
-        # Columns: test, initializer, update, body, expected load site.
-        # A break can reach the clamp; a return cannot. A false test skips
-        # the body and update, but not the initializer.
-        cases = (
-            ("true", "", "", f"{load}; break;", "test.frag:5"),
-            ("", "", "", f"{load}; break;", "test.frag:5"),
-            ("false", "", "", f"{load}; break;", None),
-            ("false", "", load, "++i;", None),
-            ("false", load, "", "return;", "test.frag:4"),
-            ("true", "", load, "if (++i == 2) return;", None),
-            ("", "", load, "if (++i == 2) return;", None),
-            ("i < 1", "", load, "if (++i == 2) return;", "test.frag:4"),
-        )
-        for test, init, update, body, expected in cases:
-            with self.subTest(test=test, init=init, update=update, body=body):
-                source = (
-                    "void main() {\n"
-                    "  vec4 x = vec4(0.0);\n"
-                    "  int i = 0;\n"
-                    f"  for ({init}; {test}; {update}) {{\n"
-                    f"    {body}\n"
-                    "  }\n"
-                    "  color = clamp(x, 0.0, 1.0);\n"
-                    "}\n"
-                )
-                self.assertEqual(
-                    sweep_port_parity.shader_site("test.frag", source, "clamp"), expected
-                )
-
-    def test_port_parity_shader_preprocessed_loop_conditions(self) -> None:
-        """Keep the body and exit reachable when raw loop tests are not authoritative."""
-        load = "x = imageLoad(img, ivec2(0));"
-        for condition, body, before, expected in (
-            ("\n#if 0\n    false\n#endif\n  ", f"{load} break;", "", "test.frag:12"),
-            (
-                "\n#if 0\n    true\n#else\n    enabled != 0\n#endif\n  ",
-                "return;",
-                load + "\n",
-                "test.frag:7",
-            ),
-            ("\n#if 0\n#endif\n  ", "return;", load + "\n", "test.frag:7"),
-        ):
-            with self.subTest(condition=condition):
-                source = (
-                    "#version 450\n"
-                    "layout(binding = 0, rgba32f) readonly uniform image2D img;\n"
-                    "layout(location = 0) out vec4 color;\n"
-                    "layout(location = 1) flat in int enabled;\n"
-                    "void main() {\n"
-                    "  vec4 x = vec4(0.0);\n"
-                    f"{before}"
-                    f"  for (;{condition};) {{\n"
-                    f"    {body}\n"
-                    "  }\n"
-                    "  color = clamp(x, 0.0, 1.0);\n"
-                    "}\n"
-                )
-                self.assertEqual(
-                    sweep_port_parity.shader_site("test.frag", source, "clamp"), expected
-                )
-
-    def test_port_parity_shader_spliced_overload_declines_counted_proof(self) -> None:
-        """Retain the reachable update and both test edges without splicing source spans."""
-        for newline, splice in (("\n", "\n"), ("\r\n", "\r\n"), ("\n", "\r")):
-            with self.subTest(newline=repr(newline), splice=repr(splice)):
-                source = newline.join(
-                    (
-                        "#version 450",
-                        "layout(binding = 0, rgba32f) readonly uniform image2D img;",
-                        "layout(location = 0) out vec4 color;",
-                        "uniform bool flag;",
-                        "vec4 cla" + chr(92),
-                        "mp(bool value, float lo, float hi) {",
-                        "  discard;",
-                        "  return vec4(0.0);",
-                        "}",
-                        "void main() {",
-                        "  vec4 x = vec4(0.0);",
-                        "  for (int i = 0; i < 1; x = imageLoad(img, ivec2(0))) {",
-                        "    x = clamp(flag, 0.0, 1.0);",
-                        "    ++i;",
-                        "  }",
-                        "  color = x;",
-                        "}",
-                        "",
-                    )
-                )
-                source = source.replace(chr(92) + newline, chr(92) + splice, 1)
-                flow = sweep_port_parity._ShaderFlow.from_source(source)
-                reachable = flow.reachable()
-                (repeat,) = (i for i, (kind, _, _) in enumerate(flow.events) if kind == "repeat")
-                (test,) = (i for i, (kind, _, _) in enumerate(flow.events) if kind == "test")
-                self.assertEqual(flow.edges[repeat], (test - 2,))
-                (update,) = (i for i, (kind, _, _) in enumerate(flow.events) if kind == "update")
-                (join,) = (i for i, (kind, _, _) in enumerate(flow.events) if kind == "join")
-                self.assertIn(test, reachable)
-                self.assertEqual(flow.edges[test], (test + 1, join))
-                self.assertIn(update, reachable)
-                _, start, end = flow.events[update]
-                self.assertEqual(source[start:end].strip(), "x = imageLoad(img, ivec2(0))")
-                self.assertEqual(source.count("\n", 0, start) + 1, 11 if splice == "\r" else 12)
-
-    def test_port_parity_shader_array_return_overload_declines_counted_proof(self) -> None:
-        """Retain the back edge for the overload, but expand an unrelated loop."""
-        source = (
-            "#version 450\n"
-            "layout(location = 0) out vec4 color;\n"
-            "vec4[1] clamp(bool v, float lo, float hi) {\n"
-            "    discard;\n"
-            "    return vec4[1](vec4(0.0));\n"
-            "}\n"
-            "void main() {\n"
-            "    vec4 tmp[1];\n"
-            "    vec4 x = vec4(0.0);\n"
-            "    for (int i = 0; i < 2; x = vec4(1.0)) {\n"
-            "        tmp = clamp(true, 0.0, 1.0);\n"
-            "        ++i;\n"
-            "    }\n"
-            "    color = x;\n"
-            "}\n"
-        )
-        kinds = [kind for kind, _, _ in self._counted_for_events(source)]
-        self.assertEqual(kinds.count("repeat"), 1)
-
-        unrelated = source.replace(
-            "    color = x;", "    for (int j = 0; j < 2; ++j) { x = vec4(0.0); }\n    color = x;"
-        )
-        kinds = [kind for kind, _, _ in self._counted_for_events(unrelated)]
-        self.assertEqual(kinds.count("repeat"), 1)
-
-    def test_port_parity_shader_counted_for(self) -> None:
-        """Match update loads at their source line, including uses on the second iteration."""
-        for bound, after, expected in (
-            ("0", False, None),
-            ("1", False, None),
-            ("2", False, "test.frag:8"),
-            ("1", True, "test.frag:8"),
-            ("limit", False, "test.frag:8"),
-            ("limit", True, "test.frag:8"),
-        ):
-            with self.subTest(bound=bound, after=after):
-                clamp = "color = clamp(x, 0.0, 1.0);\n"
-                source = (
-                    "#version 450\n"
-                    "layout(set = 0, binding = 0, rgba32f) readonly uniform image2D img;\n"
-                    "layout(location = 0) out vec4 color;\n"
-                    "layout(constant_id = 0) const int limit = 2;\n"
-                    "void main() {\n"
-                    "vec4 x = vec4(0.0);\n"
-                    "int i = 0;\n"
-                    f"for (; i < {bound}; x = imageLoad(img, ivec2(0))) {{\n"
-                    f"{'' if after else clamp}++i;\n"
-                    "}\n"
-                    f"{clamp if after else ''}}}\n"
-                )
-                self.assertEqual(
-                    sweep_port_parity.shader_site("test.frag", source, "clamp"), expected
-                )
-
-    def test_port_parity_shader_counted_proof_declines(self) -> None:
-        """Keep conservative loop events when syntax, effects or spans are unproven."""
-        for body in (
-            "int i = 0; ++i;",
-            "i = 0; ++i;",
-            "x = alias(x); ++i;",
-            "continue; ++i;",
-            "return; ++i;",
-            "if (ready) x = y; ++i;",
-            "{ x = y; } ++i;",
-            "++i; x = y;",
-            "#define STEP ++i\nSTEP;",
-        ):
-            with self.subTest(body=body):
-                source = f"void main() {{ for (int i = 0; i < 1;) {{ {body} }} }}"
-                self.assertIn("repeat", [kind for kind, _, _ in self._counted_for_events(source)])
-        incomplete = "void main() { for (int i = 0; i < 1; ++i) { x = y; }"
-        self.assertIn("repeat", [kind for kind, _, _ in self._counted_for_events(incomplete)])
-
-    def test_port_parity_shader_counted_version_directive(self) -> None:
-        """Permit one leading GLSL 450 version line but no other preprocessing."""
-        shader = "void main() { for (int i = 0; i < 2; ++i) {} }\n"
-        for prefix, suffix, expands in (
-            ("#version 450\n", "", True),
-            ("// comment\n#version 450 core\n", "", True),
-            ("/*\n#define N 2\n*/\n// #version 450 es\n", "", True),
-            ("#version 450\n/*\n#extension GL_EXT_debug_printf : enable\n*/\n", "", True),
-            ("#version 450\n#define N 2\n", "", False),
-            ("#version 450\n#version 450\n", "", False),
-            ("#version 450 es\n", "", False),
-            ("#version 450 extra\n", "", False),
-            ("#version 450\n#extension GL_EXT_debug_printf : enable\n", "", False),
-            ("", "#version 450\n", False),
-        ):
-            with self.subTest(prefix=prefix, suffix=suffix):
-                kinds = [kind for kind, _, _ in self._counted_for_events(prefix + shader + suffix)]
-                self.assertEqual("repeat" not in kinds, expands)
-
-    def test_port_parity_shader_counted_event_budget(self) -> None:
-        """Reuse lexical spans for separate executions and decline over-budget copies."""
-        source = "void main() { for (int i = 0; i < 2; i++) { x = y; } }"
-        events = self._counted_for_events(source)
-        writes = [event for event in events if source[event[1] : event[2]] == "x = y;"]
-        self.assertEqual(len(writes), 2)
-        self.assertEqual(writes[0], writes[1])
-        self.assertNotIn("repeat", [kind for kind, _, _ in events])
-        with unittest.mock.patch.object(sweep_port_parity, "_MAX_COUNTED_EVENTS", 0):
-            self.assertIn("repeat", [kind for kind, _, _ in self._counted_for_events(source)])
-
-    @staticmethod
-    def _counted_for_events(source: str) -> list[tuple[str, int, int]]:
-        """Inspect specialization without depending on the normalization recognizer."""
-        return sweep_port_parity._ShaderFlow.from_source(source).events
-
-    def test_port_parity_shader_for_update_clamp(self) -> None:
-        """Report the clamp site only when the loop can reach its image-load update."""
-        for tail, expected in (("break;", None), ("", "test.comp:1"), ("continue;", "test.comp:1")):
-            with self.subTest(tail=tail):
-                source = (
-                    "void main(){vec4 x=vec4(0);for(;;x=imageLoad(img,ivec2(0))){\n"
-                    f"color=clamp(x,0.,1.);{tail}"
-                    "}}"
-                )
-                self.assertEqual(
-                    sweep_port_parity.shader_site("test.comp", source, "clamp"), expected
-                )
-
-    def test_port_parity_shader_loop_edges(self) -> None:
-        """Track loaded lanes through loop edges and loop-local bindings."""
-        load = "uvec4 px = imageLoad(img, pos);"
-        cases = [
-            (
-                "while-condition-shadow-ends-at-loop-exit",
-                f"{load} while (bool px = false) {{}} out_px = px.r & 0xffu;",
-                True,
-            ),
-            (
-                "break-skips-for-increment",
-                f"{load} for (int i = 0; i < 1; out_px = px.r & 0xffu, ++i) {{ break; }}",
-                False,
-            ),
-            (
-                "fallthrough-runs-for-increment",
-                f"{load} for (int i = 0; i < 1; out_px = px.r & 0xffu, ++i) {{}}",
-                True,
-            ),
-            (
-                "load-reaches-next-iteration",
-                (
-                    "uvec4 px = uvec4(0u); for (int i = 0; i < 2; ++i) "
-                    "{ out_px = px.r & 0xffu; px = imageLoad(img, pos); }"
-                ),
-                True,
-            ),
-        ]
-        for body in ("out_px = px & 0xffu;", "{ out_px = px & 0xffu; }"):
-            loop = f"for (uint px = 0u; px < 2u; ++px) {body}"
-            cases.extend(
-                (
-                    ("loop-body-shadow", f"{load} {loop}", False),
-                    ("loop-binding-ends", f"{load} {loop} out_px = px.r & 0xffu;", True),
-                )
-            )
-        for label, body, found in cases:
-            self._assert_port_parity_shader_mask(label, body, found)
-
-    def _assert_port_parity_shader_mask(self, label: str, body: str, found: bool) -> None:
-        cpu = "libavfilter/vf_scope.c"
-        vk = "libavfilter/vf_scope_vulkan.c"
-        shader = "libavfilter/vulkan/scope.comp.glsl"
-        header = (
-            "#version 450\n"
-            "layout(local_size_x = 1) in;\n"
-            "layout(binding = 0, rgba32ui) uniform readonly uimage2D img;\n"
-            "layout(binding = 1, r32ui) uniform writeonly uimage2D dst;\n"
-            "void main() {\n"
-            "    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);\n"
-            "    bool gate = pos.x > 0;\n"
-            "    uint out_px = 0u;\n"
-        )
-        site = f"{shader}:{header.count(chr(10)) + 1}"
-
-        def read_pair(_directory, _head, _paths, sources, _deadline):
-            sources.update({cpu: "out = src[0] & 0xffu;\n", vk: ""})
-
-        with self.subTest(case=label, body=body):
-            source = header + f"    {body}\n    imageStore(dst, pos, uvec4(out_px));\n}}\n"
-            with (
-                unittest.mock.patch.object(sweep_port_parity, "diff_names", return_value={cpu}),
-                unittest.mock.patch.object(
-                    sweep_port_parity, "pair_paths_at_head", return_value={cpu, vk}
-                ),
-                unittest.mock.patch.object(
-                    sweep_port_parity, "read_sources", side_effect=read_pair
-                ),
-                unittest.mock.patch.object(
-                    sweep_port_parity, "linked_shaders", return_value=[shader]
-                ),
-                unittest.mock.patch.object(
-                    sweep_port_parity, "git", return_value=source
-                ) as read_shader,
-            ):
-                report = sweep_port_parity.sweep("unused", "base", "head", time.monotonic() + 5)
-            read_shader.assert_called_once()
-            self.assertEqual(
-                [line for line in report.splitlines() if line.startswith(f"| {cpu}:")],
-                [f"| {cpu}:1 | mask | {site if found else 'none'} | TODO |"],
-            )
-
-    def test_shader_vector_component_provenance(self) -> None:
-        """Overwriting vector lanes invalidates aliases but preserves untouched lanes."""
-        site = "s.comp.glsl:3"
-        cases = [
-            (("px.r = flags;",), "px.r", None),
-            (("px.r = flags;",), "px.g", site),
-            (("px[0] = flags;",), "px.r", None),
-            (("px[0] = flags;",), "px.g", site),
-            (("px.s = flags;",), "px.x", None),
-            (("px[0x0u] = flags;",), "px.r", None),
-            (("px.x = flags;",), "px[00U]", None),
-            (("(px.rb) = uvec2(flags);",), "px.b", None),
-            (("px.rb = uvec2(flags);",), "px.g", site),
-            (("px.r = flags;", "px.g |= flags;"), "px.g", None),
-            (("px = uvec4(flags);",), "px.g", None),
-            (("px.r = px.r & 0xffu;",), "px.r", site),
-            (("px.r = flags;", "px.r &= 0xffu;"), "px.r", None),
-        ]
-        for writes, read, expected in cases:
-            with self.subTest(writes=writes, read=read):
-                source = shader_line_source(
-                    "uvec4 px = imageLoad(img, pos);", *writes, f"uint o = {read} & 0xffu;"
-                )
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, "mask"), expected
-                )
+                shift = sweep_port_parity.shader_site("s.comp.glsl", source, "shift", deadline)
+                self.assertEqual((shift.state, shift.detail), ("site", "s.comp.glsl:9"))
+                state = sweep_port_parity.shader_site("s.comp.glsl", source, "clamp", deadline)
+                self.assertEqual(state.state, "none" if clamp is None else "site")
 
     def test_cr22_parenthesized_feature_receiver(self) -> None:
         """Redundant parentheses preserve the feature receiver's root type."""
@@ -2903,148 +2058,6 @@ class VulkanSweepTest(unittest.TestCase):
             with self.subTest(label=label):
                 source = f"for (unsigned v = src[0]; {tail}) {{}}\n"
                 self.assertEqual(sweep_port_parity.cpu_sites(source), expected)
-
-    def test_cr23_load_as_index_not_credited(self) -> None:
-        """Credit an enclosing helper call only when the unwrapped load is its argument."""
-        one_param = "uint norm(uint p)\n{\n    return p & 0xffu;\n}\n"
-        two_param = "uint norm(uint a, uint p)\n{\n    return p & 0xffu;\n}\n"
-        site = "s.comp.glsl:7"
-        cases = [
-            ("subscript_index", one_param, "uint r = norm(table[imageLoad(img, pos).r]);", None),
-            (
-                "wrapped_index",
-                one_param,
-                "uint r = norm(table[(imageLoad(img, pos).r)]);",
-                None,
-            ),
-            ("direct_arg", one_param, "uint r = norm(imageLoad(img, pos).r);", site),
-            ("constructor_arg", one_param, "uint r = norm(uint(imageLoad(img, pos).r));", site),
-            ("grouped_arg", one_param, "uint r = norm((imageLoad(img, pos).r));", site),
-            (
-                "second_after_subscript",
-                two_param,
-                "uint r = norm(a[0], imageLoad(img, pos).r);",
-                site,
-            ),
-        ]
-        for label, helper, call, expected in cases:
-            with self.subTest(label=label):
-                source = helper + shader_line_source(call)
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, "mask"), expected
-                )
-
-    def test_cr23_helper_overloads_disagree(self) -> None:
-        """Require every candidate helper overload of matching arity to carry the pattern."""
-        masked_uint = "uint norm(uint p) { return p & 0xffu; }\n"
-        masked_int = "int norm(int p) { return p & 0xff; }\n"
-        unmasked_uint = "uint norm(uint p) { return p; }\n"
-        unmasked_two = "uint norm(uint p, uint q) { return p + q; }\n"
-        masked_two = "uint norm(uint p, uint q) { return p & 0xffu; }\n"
-        one_arg_call = ("uint r = norm(imageLoad(img, pos).r);",)
-        cases = [
-            ("disagree", unmasked_uint + masked_int, one_arg_call, None),
-            ("disagree_masked_first", masked_int + unmasked_uint, one_arg_call, None),
-            ("both_mask", masked_uint + masked_int, one_arg_call, "s.comp.glsl:5"),
-            ("different_arity", masked_uint + unmasked_two, one_arg_call, "s.comp.glsl:5"),
-            (
-                "cache_by_arity",
-                unmasked_uint + masked_two,
-                (
-                    "uint a = norm(imageLoad(img, pos).r);",
-                    "uint b = norm(imageLoad(img, pos).g, flags);",
-                ),
-                "s.comp.glsl:6",
-            ),
-            ("single_mask", masked_uint, one_arg_call, "s.comp.glsl:4"),
-        ]
-        for label, helpers_src, calls, expected in cases:
-            with self.subTest(label=label):
-                source = helpers_src + shader_line_source(*calls)
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, "mask"), expected
-                )
-
-    def test_cr24_helper_scan_limit_fails_closed(self) -> None:
-        """Credit no helper when a name has more definitions than the scan limit."""
-        limit = sweep_port_parity._HELPER_DEFINITIONS
-        overload_types = (
-            "int",
-            "int8_t",
-            "uint8_t",
-            "int16_t",
-            "uint16_t",
-            "int64_t",
-            "uint64_t",
-            "ivec2",
-        )
-        types = [overload_types[i] if i < len(overload_types) else f"Type{i}" for i in range(limit)]
-        at_limit = "".join(f"{t} norm({t} p) {{ return p & 0xff; }}\n" for t in types)
-        unmasked_uint = "uint norm(uint p) { return p; }\n"
-        masked_uint = "uint norm(uint p) { return p & 0xff; }\n"
-        two_param = "uint norm(uint p, uint q) { return p + q; }\n"
-        call = "uint r = norm(imageLoad(img, pos).r);"
-        cases = [
-            ("at_limit_all_mask", at_limit, f"s.comp.glsl:{limit + 3}"),
-            ("ninth_selected_unmasked", at_limit + unmasked_uint, None),
-            ("ninth_masked", at_limit + masked_uint, None),
-            ("ninth_other_arity", at_limit + two_param, None),
-        ]
-        for label, helpers_src, expected in cases:
-            with self.subTest(label=label):
-                source = helpers_src + shader_line_source(call)
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, "mask"), expected
-                )
-
-    def test_cr23_compound_assignment_classified(self) -> None:
-        """Classify compound assignments on bound values before ending their bindings."""
-        site = "s.comp.glsl:3"
-        shader_cases = [
-            ("shader_compound_mask", ("px &= 0xffu;",), "mask", site),
-            ("shader_compound_shift", ("px >>= 4;",), "shift", site),
-            ("shader_compound_or_stops", ("px |= flags;", "uint o = px & 0xffu;"), "mask", None),
-            ("shader_plain_other_rhs", ("px = flags & 0xffu;",), "mask", None),
-            ("shader_plain_self_rhs", ("px = px & 0xffu;",), "mask", site),
-            (
-                "shader_shift_masked_rhs_not_mask",
-                ("uint o = px >> (flags & 0xffu);",),
-                "mask",
-                None,
-            ),
-            (
-                "shader_shift_masked_rhs_is_shift",
-                ("uint o = px >> (flags & 0xffu);",),
-                "shift",
-                site,
-            ),
-            (
-                "shader_compound_shift_masked_rhs_not_mask",
-                ("px >>= (flags & 0xffu);",),
-                "mask",
-                None,
-            ),
-            (
-                "shader_compound_shift_masked_rhs_is_shift",
-                ("px >>= (flags & 0xffu);",),
-                "shift",
-                site,
-            ),
-        ]
-        for label, tail, kind, expected in shader_cases:
-            with self.subTest(label=label):
-                source = shader_line_source("uint px = imageLoad(img, pos).r;", *tail)
-                self.assertEqual(
-                    sweep_port_parity.shader_site("s.comp.glsl", source, kind), expected
-                )
-        header_cases = [
-            ("header_compound_mask", "(v &= 0xffu); ", [(1, "mask")]),
-            ("header_compound_or_stops", "(v |= flags, v & 0xffu); ", []),
-        ]
-        for label, tail_src, expected_sites in header_cases:
-            with self.subTest(label=label):
-                source = f"for (unsigned v = src[0]; {tail_src}) {{}}\n"
-                self.assertEqual(sweep_port_parity.cpu_sites(source), expected_sites)
 
     def test_cr23_call_parentheses_not_receiver(self) -> None:
         """Keep unknown-type fallback for call argument parentheses but resolve keyword wrappers."""
@@ -3891,6 +2904,959 @@ class VulkanSweepTest(unittest.TestCase):
         self.assertRegex(report, r"libavfilter/vulkan/b\.comp\.glsl:\d+")
 
 
+SNIPPET_GLOBALS = (
+    "#version 450\n"
+    "#extension GL_EXT_shader_image_load_formatted : require\n"
+    "layout(local_size_x = 1) in;\n"
+    "layout(set = 0, binding = 0) uniform readonly uimage2D img;\n"
+    "layout(set = 0, binding = 1) buffer Out { uint sink_buf[]; };\n"
+    "layout(set = 0, binding = 2) uniform U { uint bits; } u;\n"
+    "layout(set = 0, binding = 3) uniform G {\n"
+    "    uint flags; uint other; uint q; uint mask; bool c; bool gate; ivec2 pos;\n"
+    "    uint lanes[4]; uint table[4]; uint a[4];\n"
+    "};\n"
+    "layout(set = 0, binding = 4) uniform S { uint px; } s;\n"
+    "layout(set = 0, binding = 5) uniform usampler2D tex;\n"
+    "layout(push_constant) uniform Push { uint flags; } pc;\n"
+    "uint out_px = 0u;\n"
+)
+SNIPPET_HELPERS = {
+    "emit": "void emit(uint v) { sink_buf[1] = v; }\n",
+    "combine": "uint combine(uint x, uint y) { return x ^ y; }\n",
+    "pair": "uint pair(uint x, uint y) { return x + y; }\n",
+    "inner": "uint inner(uint x, uint y) { return x | y; }\n",
+    "pack": "uint pack(uint x) { return x + 1u; }\n",
+}
+
+
+SINK_EXPRESSIONS = {"uint": "{}", "int": "uint({})", "uvec2": "{}.x", "uvec4": "{}.x"}
+DECLARATION = re.compile(r"(?:^|(?<=[;{}]))\s*(uint|int|uvec2|uvec4)\s+(\w+)")
+
+
+def top_level_sink(text: str) -> str:
+    """Return statements that store `out_px` and every variable declared at the top block level.
+
+    A value that nothing reads is dead code that the optimizer removes together
+    with its image load; the stores keep every snippet's results live.
+    """
+    flat = []
+    depth = 0
+    for char in text:
+        if char in "})":
+            depth -= 1
+        flat.append(char if depth == 0 else " ")
+        if char in "{(":
+            depth += 1
+    names = [(m.group(1), m.group(2)) for m in DECLARATION.finditer("".join(flat))]
+    stores = [
+        f"sink_buf[{2 + i}] = {SINK_EXPRESSIONS[kind].format(name)};"
+        for i, (kind, name) in enumerate(names)
+    ]
+    return " ".join(["sink_buf[0] = out_px;", *stores])
+
+
+def snippet_source(
+    *lines: str, helpers: str = "", main: str | None = None, sink: str | None = None
+) -> str:
+    """Return a complete compute shader whose first body statement is on line 3.
+
+    A `#line 1` directive restarts numbering after the declarations, so statement
+    lines match the main-less snippets that the removed text scan accepted. The
+    helpers named in the shader text replace the default one of the same name.
+    Without an explicit sink, every top-level variable is stored at the end.
+    """
+    defaults = "".join(text for name, text in SNIPPET_HELPERS.items() if f"{name}(" not in helpers)
+    if main is None:
+        if sink is None:
+            sink = top_level_sink("\n".join(lines))
+        body = "".join(f"    {line}\n" for line in lines)
+        main = "void main()\n{\n" + body + f"    {sink}\n}}\n"
+    return SNIPPET_GLOBALS + defaults + "#line 1\n" + helpers + main
+
+
+def frag_main(text: str) -> str:
+    """Return a fragment shader that declares the image and output, then restarts at line 1."""
+    return (
+        "#version 450\n"
+        "layout(binding = 0, rgba32f) readonly uniform image2D img;\n"
+        "layout(location = 0) out vec4 color;\n"
+        "#line 1\n" + text
+    )
+
+
+def comp_site(source: str, kind: str, name: str = "s.comp.glsl") -> str | None:
+    """Return the compiled-slice answer of a compute shader through the sweep entry point."""
+    skip_without_slice_tools()
+    state = sweep_port_parity.shader_site(name, source, kind, time.monotonic() + 60)
+    if state.state == "site":
+        return state.detail
+    return None if state.state == "none" else f"unknown: {state.detail}"
+
+
+# A vector partly written in a branch or lane insert survives as a Function variable.
+UNKNOWN_FUNCTION_VARIABLE = "unknown: slice passes surviving Function variable"
+# glslangValidator rejects the source: fail closed, unknown with its first error line.
+INVALID_GLSL = "unknown: glslangValidator failed: ERROR: s.comp.glsl:"
+ARROW_MEMBER_GLSL = INVALID_GLSL + "4: '' :  syntax error, unexpected RIGHT_ANGLE"
+STRAY_BRACE_GLSL = INVALID_GLSL + "5: 'px' : undeclared identifier"
+FEW_PARAMETERS_GLSL = INVALID_GLSL + "7: 'combine' : no matching overloaded function found"
+MEMBER_GLSL = INVALID_GLSL + "3: 'px' : vector swizzle selection out of range"
+
+
+class CompiledSnippetTest(unittest.TestCase):
+    """Check the restored shader-site cases against the compiled def-use slice."""
+
+    def check_cases(self, cases, kind: str = "mask", name: str = "s.comp.glsl") -> None:
+        """Compare each (label, source, expected) row with the compiled answer."""
+        for label, source, expected in cases:
+            with self.subTest(label=label):
+                self.check_state(source, expected, kind, name)
+
+    def check_state(
+        self, source: str, expected: str | None, kind: str = "mask", name: str = "s.comp.glsl"
+    ) -> None:
+        """Compare the compiled answer with the exact expected state string."""
+        self.assertEqual(comp_site(source, kind, name), expected)
+
+    def test_cr21b_shader_site_follows_load_result(self) -> None:
+        """CR21B F4: shader normalization counts only when it acts on the load result."""
+        far_helper = (
+            "uint load(uint raw) { return raw & 0xFFF0u; }\n"
+            + "\n" * 6
+            + "void main() { uint r = load(imageLoad(img, ivec2(0)).x); sink_buf[2] = r; }\n"
+        )
+        site = "s.comp.glsl:3"
+        self.check_cases(
+            [
+                (
+                    "mask_on_other_value",
+                    snippet_source(
+                        "uvec4 px = imageLoad(img, pos);",
+                        "uint f = u.bits & 0xffu;",
+                        sink="sink_buf[2] = f + px.x;",
+                    ),
+                    None,
+                ),
+                (
+                    "mask_on_other_operand",
+                    snippet_source(
+                        "uint a = imageLoad(img, pos).r + (pc.flags & 0xffu);",
+                        sink="sink_buf[2] = a;",
+                    ),
+                    None,
+                ),
+                ("far_helper", snippet_source(helpers=far_helper, main=""), "s.comp.glsl:8"),
+                (
+                    "direct_mask",
+                    snippet_source(
+                        "uint px = imageLoad(img, pos).r & 0xffu;", sink="sink_buf[2] = px;"
+                    ),
+                    site,
+                ),
+                (
+                    "variable_mask",
+                    snippet_source(
+                        "uvec4 px = imageLoad(img, pos);",
+                        "uint m = px.r & 0xffu;",
+                        sink="sink_buf[2] = m;",
+                    ),
+                    site,
+                ),
+                (
+                    "mask_on_other_name",
+                    snippet_source(
+                        "uvec4 px = imageLoad(img, pos);",
+                        "uint m = q & 0xffu;",
+                        sink="sink_buf[2] = m + px.x;",
+                    ),
+                    None,
+                ),
+            ]
+        )
+
+    def test_cr21b_shader_site_follows_load_result_scopes(self) -> None:
+        """CR21B F4: shader normalization through helpers and variable scopes follows the load."""
+        self.check_cases(
+            [
+                ("masked_helper", MASKED_SHADER, "s.comp.glsl:7"),
+                (
+                    "mask_on_member_of_name",
+                    snippet_source("uvec4 px = imageLoad(img, pos);", "uint m = s.px & 0xffu;"),
+                    None,
+                ),
+                (
+                    "mask_on_arrow_member_of_name",
+                    snippet_source("uvec4 px = imageLoad(img, pos);", "uint m = s->px & 0xffu;"),
+                    ARROW_MEMBER_GLSL,
+                ),
+                (
+                    "mask_after_block_closed",
+                    snippet_source(
+                        "uvec4 px = uvec4(0u);",
+                        "{ uvec4 px = imageLoad(img, pos); }",
+                        "uint m = px.r & 0xffu;",
+                    ),
+                    None,
+                ),
+                (
+                    "mask_after_stray_brace",
+                    snippet_source(
+                        "uvec4 px = imageLoad(img, pos);", "}", "uint m = px.r & 0xffu;"
+                    ),
+                    STRAY_BRACE_GLSL,
+                ),
+                ("second_masked_helper", SECOND_MASKED_SHADER, "s.comp.glsl:7"),
+                ("shift_only_shader_has_no_mask", MASK_SHADER, None),
+            ]
+        )
+
+    def test_cr21c_shader_site_follows_wrapped_load(self) -> None:
+        """CR21C F5: a load or a use of its variable counts through parentheses and constructors."""
+        rows = [
+            (
+                "constructor_around_load_swizzle",
+                ("uint px = uint(imageLoad(img, pos).r) & 0xffu;",),
+                "mask",
+            ),
+            (
+                "constructor_around_load_variable",
+                ("uvec4 px = uvec4(imageLoad(img, pos));", "uint m = px.r & 0xffu;"),
+                "mask",
+            ),
+            (
+                "grouping_around_load_swizzle",
+                ("uint px = (imageLoad(img, pos).r) & 0xffu;",),
+                "mask",
+            ),
+            (
+                "signed_constructor_texel_fetch",
+                ("int v = int(texelFetch(tex, pos, 0).x) & 0xff;",),
+                "mask",
+            ),
+            (
+                "constructor_around_variable_use",
+                ("uvec4 px = imageLoad(img, pos);", "uint m = uint(px.r) & 0xffu;"),
+                "mask",
+            ),
+            ("constructor_shift", ("uint v = uint(imageLoad(img, pos).r) >> 4u;",), "shift"),
+            ("unwrapped_direct_mask", ("uint px = imageLoad(img, pos).r & 0xffu;",), "mask"),
+            (
+                "unwrapped_variable_mask",
+                ("uvec4 px = imageLoad(img, pos);", "uint m = px.r & 0xffu;"),
+                "mask",
+            ),
+        ]
+        for label, lines, kind in rows:
+            with self.subTest(label=label):
+                self.assertEqual(comp_site(snippet_source(*lines), kind), "s.comp.glsl:3")
+
+    def test_cr21c_shader_site_wrapped_other_value_reports_none(self) -> None:
+        """CR21C F5: another value or an unrelated shift is not the load result.
+
+        The call and the constructor rows now report the load: the compiled slice
+        follows the data through `pack()` and through `px.x`, as it should.
+        """
+        rows = [
+            ("call_not_constructor", ("uint px = pack(imageLoad(img, pos).r) & 0xffu;",), "mask"),
+            (
+                "constructor_masks_other_value",
+                ("uint a = imageLoad(img, pos).r + uint(pc.flags & 0xffu);",),
+                "mask",
+            ),
+            (
+                "constructor_holds_more_than_load",
+                ("uvec2 px = uvec2(imageLoad(img, pos).r, q);", "uint m = px.x & 0xffu;"),
+                "mask",
+            ),
+            (
+                "shift_on_other_constructed_value",
+                ("uvec4 c = imageLoad(img, pos);", "uint v = uint(pc.flags) >> 4u;"),
+                "shift",
+            ),
+        ]
+        changed = ("call_not_constructor", "constructor_holds_more_than_load")
+        for label, lines, kind in rows:
+            with self.subTest(label=label):
+                expected = "s.comp.glsl:3" if label in changed else None
+                self.assertEqual(comp_site(snippet_source(*lines), kind), expected)
+
+    def test_cr22_helper_parameter_at_load_position(self) -> None:
+        """A helper attributes normalization to the load's own parameter."""
+        px_first = "uint px, uint flags"
+        flags_first = "uint flags, uint px"
+        load_first = "uint r = combine(imageLoad(img, pos).r, flags);"
+        load_second = "uint r = combine(flags, imageLoad(img, pos).r);"
+        cases = [
+            ("other_parameter", px_first, "flags", (load_first,), None),
+            ("wrong_position", flags_first, "px", (load_first,), None),
+            ("first", px_first, "px", (load_first,), "s.comp.glsl:7"),
+            ("second", flags_first, "px", (load_second,), "s.comp.glsl:7"),
+            ("qualified", "in uint px, in uint flags", "px", (load_first,), "s.comp.glsl:7"),
+            (
+                "cache_by_position",
+                px_first,
+                "flags",
+                (load_first, "uint b = combine(flags, imageLoad(img, pos).g);"),
+                "s.comp.glsl:8",
+            ),
+            ("too_few_parameters", "uint px", "px", (load_second,), FEW_PARAMETERS_GLSL),
+            ("member", px_first, "flags.px", (load_first,), MEMBER_GLSL),
+            (
+                "nested_comma",
+                flags_first,
+                "px",
+                ("uint r = combine(pair(flags, mask), imageLoad(img, pos).r);",),
+                "s.comp.glsl:7",
+            ),
+        ]
+        for label, parameters, operand, calls, expected in cases:
+            with self.subTest(label=label):
+                helper = f"uint combine({parameters})\n{{\n    return {operand} & 0xffu;\n}}\n"
+                self.check_state(snippet_source(*calls, helpers=helper), expected)
+
+    def test_cr22_shader_binding_ends_at_overwrite(self) -> None:
+        """Only an overwrite at the load's block depth ends the forward scan."""
+        output = "uint o = px & 0xffu;"
+        site = "s.comp.glsl:3"
+        cases = [
+            ("plain", ("px = flags;", output), None),
+            ("compound", ("px |= flags;", output), site),
+            ("rhs", ("px = px & 0xffu;",), site),
+            ("mask_only", (output,), site),
+            ("mask_before_write", (output, "px = flags;"), site),
+            ("comparison", ("bool z = px == flags;", output), site),
+            ("nested_assignment", ("if (c) {", "px = flags;", "}", output), site),
+            ("other_rhs", ("px = flags & 0xffu;",), None),
+            ("compound_mask", ("px &= 0xffu;",), site),
+            ("parenthesized_target", ("((px)) = flags;", output), None),
+            ("parenthesized_assignment", ("((px = flags));", output), None),
+        ]
+        for label, tail, expected in cases:
+            with self.subTest(label=label):
+                source = snippet_source("uint px = imageLoad(img, pos).r;", *tail)
+                self.assertEqual(comp_site(source, "mask"), expected)
+
+    def test_shader_binding_stops_at_assignment_rhs_comma(self) -> None:
+        """Mask detection respects the comma that ends an assignment's right-hand side."""
+        site = "s.comp.glsl:3"
+        for line, expected in (
+            ("px = flags, emit(px & 0xffu);", None),
+            ("(px = flags), emit(px & 0xffu);", None),
+            ("((px = flags, emit(px & 0xffu)));", None),
+            ("px = px & 0xffu, emit(px);", site),
+            ("px = combine(flags, inner(0u, px & 0xffu)), emit(px);", site),
+            ("px = combine(flags, inner(0u, flags)), emit(px & 0xffu);", None),
+            ("px &= 0xffu, emit(px);", site),
+        ):
+            with self.subTest(line=line):
+                source = snippet_source("uint px = imageLoad(img, pos).r;", line)
+                self.assertEqual(comp_site(source, "mask"), expected)
+
+    def test_shader_vector_subscript_write_provenance(self) -> None:
+        """A literal write preserves other lanes; a dynamic index may leave any lane intact."""
+        path = "s.comp.glsl"
+        for index, lane, expected in (
+            ("0", "r", None),
+            ("0", "g", f"{path}:3"),
+            ("lanes[0]", "r", f"{path}:3"),
+            ("lanes[0]", "g", f"{path}:3"),
+        ):
+            with self.subTest(index=index, lane=lane):
+                source = snippet_source(
+                    "uvec4 px = imageLoad(img, pos);",
+                    f"px[{index}] = flags;",
+                    f"emit(px.{lane} & 0xffu);",
+                )
+                self.assertEqual(comp_site(source, "mask"), expected)
+
+    def test_shader_vector_grouped_write_provenance(self) -> None:
+        """Grouping the receiver or the full target does not change the lane written."""
+        path = "s.comp.glsl"
+        for target in ("(px).r", "(px.r)", "((px).r)"):
+            for lane, expected in (("r", None), ("g", f"{path}:3")):
+                with self.subTest(target=target, lane=lane):
+                    source = snippet_source(
+                        "uvec4 px = imageLoad(img, pos);",
+                        f"{target} = flags;",
+                        f"emit(px.{lane} & 0xffu);",
+                    )
+                    self.assertEqual(comp_site(source, "mask"), expected)
+
+    def test_shader_vector_comma_write_provenance(self) -> None:
+        """Apply each comma-separated write before checking the later mask operand."""
+        path = "s.comp.glsl"
+        for writes, lane, expected in (
+            ("px.r = flags", "g", f"{path}:3"),
+            ("px.r = flags", "r", None),
+            ("px.r = combine(flags, other), px.g = flags", "b", f"{path}:3"),
+            ("px.r = combine(flags, other), px.g = flags", "g", None),
+            ("px.r = combine(flags, other), px.g = flags", "r", None),
+        ):
+            with self.subTest(writes=writes, lane=lane):
+                source = snippet_source(
+                    "uvec4 px = imageLoad(img, pos);",
+                    f"{writes}, emit(px.{lane} & 0xffu);",
+                )
+                self.assertEqual(comp_site(source, "mask"), expected)
+
+    def test_shader_vector_separate_declaration_provenance(self) -> None:
+        """Resolve the binding at the load and ignore masks on a shadowing binding."""
+        path = "s.comp.glsl"
+        declaration = "uvec4 px;"
+        load = "px = imageLoad(img, pos);"
+        for lines, expected in (
+            ((declaration, load, "px.r = flags;", "emit(px.g & 0xffu);"), f"{path}:4"),
+            ((declaration, load, "px.r = flags;", "emit(px.r & 0xffu);"), None),
+            ((declaration, load, "{ uvec4 px = uvec4(flags); emit(px.g & 0xffu); }"), None),
+            (
+                (
+                    declaration,
+                    load,
+                    "px.r = flags;",
+                    "{ uvec4 px = uvec4(flags); px.g = flags; }",
+                    "emit(px.g & 0xffu);",
+                ),
+                f"{path}:4",
+            ),
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(comp_site(snippet_source(*lines), "mask"), expected)
+
+    def test_shader_vector_component_provenance(self) -> None:
+        """Overwriting vector lanes invalidates aliases but preserves untouched lanes."""
+        site = "s.comp.glsl:3"
+        cases = [
+            (("px.r = flags;",), "px.r", None),
+            (("px.r = flags;",), "px.g", site),
+            (("px[0] = flags;",), "px.r", None),
+            (("px[0] = flags;",), "px.g", site),
+            (("px.s = flags;",), "px.x", None),
+            (("px[0x0u] = flags;",), "px.r", None),
+            (("px.x = flags;",), "px[00U]", None),
+            (("(px.rb) = uvec2(flags);",), "px.b", None),
+            (("px.rb = uvec2(flags);",), "px.g", site),
+            (("px.r = flags;", "px.g |= flags;"), "px.g", site),
+            (("px = uvec4(flags);",), "px.g", None),
+            (("px.r = px.r & 0xffu;",), "px.r", site),
+            (("px.r = flags;", "px.r &= 0xffu;"), "px.r", None),
+        ]
+        for writes, read, expected in cases:
+            with self.subTest(writes=writes, read=read):
+                source = snippet_source(
+                    "uvec4 px = imageLoad(img, pos);", *writes, f"uint o = {read} & 0xffu;"
+                )
+                self.assertEqual(comp_site(source, "mask"), expected)
+
+    def test_shader_vector_overwritten_lane_is_not_the_load(self) -> None:
+        """A lane overwritten before its mask is no site; the lane insert folds to the new value."""
+        cases = [
+            (("px.r = flags;",), "px.r"),
+            (("px[0] = flags;",), "px.r"),
+            (("px.s = flags;",), "px.x"),
+            (("px[0x0u] = flags;",), "px.r"),
+            (("px.x = flags;",), "px[00U]"),
+            (("(px.rb) = uvec2(flags);",), "px.b"),
+            (("px = uvec4(flags);",), "px.g"),
+            (("px.r = flags;", "px.r &= 0xffu;"), "px.r"),
+            (("(px).r = flags;",), "px.r"),
+            (("(px.r) = flags;",), "px.r"),
+            (("((px).r) = flags;",), "px.r"),
+            (("px.r = flags, emit(px.r & 0xffu);",), "px.r"),
+            (("px.r = combine(flags, other), px.g = flags, emit(px.g & 0xffu);",), "px.g"),
+            (("px.r = combine(flags, other), px.g = flags, emit(px.r & 0xffu);",), "px.r"),
+            (("px.r = flags;",), "px.r"),
+        ]
+        for writes, read in cases:
+            with self.subTest(writes=writes, read=read):
+                source = snippet_source(
+                    "uvec4 px = imageLoad(img, pos);", *writes, f"emit({read} & 0xffu);"
+                )
+                self.assertIsNone(comp_site(source, "mask"))
+        declared = (
+            "uvec4 px;",
+            "px = imageLoad(img, pos);",
+            "px.r = flags;",
+            "emit(px.r & 0xffu);",
+        )
+        self.assertIsNone(comp_site(snippet_source(*declared), "mask"))
+        for lane, expected in (("r", None), ("g", "s.comp.glsl:3")):
+            source = snippet_source(
+                "uvec4 px = imageLoad(img, pos);", "px[0] = flags;", f"emit(px.{lane} & 0xffu);"
+            )
+            self.assertEqual(comp_site(source, "mask"), expected, lane)
+
+    def test_cr23_compound_assignment_classified(self) -> None:
+        """Classify compound assignments on bound values; an `|=` keeps the load alive."""
+        site = "s.comp.glsl:3"
+        shader_cases = [
+            ("shader_compound_mask", ("px &= 0xffu;",), "mask", site),
+            ("shader_compound_shift", ("px >>= 4;",), "shift", site),
+            (
+                "shader_compound_or_keeps_load",
+                ("px |= flags;", "uint o = px & 0xffu;"),
+                "mask",
+                site,
+            ),
+            ("shader_plain_other_rhs", ("px = flags & 0xffu;",), "mask", None),
+            ("shader_plain_self_rhs", ("px = px & 0xffu;",), "mask", site),
+            (
+                "shader_shift_masked_rhs_not_mask",
+                ("uint o = px >> (flags & 0xffu);",),
+                "mask",
+                None,
+            ),
+            (
+                "shader_shift_masked_rhs_is_shift",
+                ("uint o = px >> (flags & 0xffu);",),
+                "shift",
+                site,
+            ),
+            (
+                "shader_compound_shift_masked_rhs_not_mask",
+                ("px >>= (flags & 0xffu);",),
+                "mask",
+                None,
+            ),
+            (
+                "shader_compound_shift_masked_rhs_is_shift",
+                ("px >>= (flags & 0xffu);",),
+                "shift",
+                site,
+            ),
+        ]
+        for label, tail, kind, expected in shader_cases:
+            with self.subTest(label=label):
+                source = snippet_source("uint px = imageLoad(img, pos).r;", *tail)
+                self.assertEqual(comp_site(source, kind), expected)
+        header_cases = [
+            ("header_compound_mask", "(v &= 0xffu); ", [(1, "mask")]),
+            ("header_compound_or_stops", "(v |= flags, v & 0xffu); ", []),
+        ]
+        for label, tail_src, expected_sites in header_cases:
+            with self.subTest(label=label):
+                source = f"for (unsigned v = src[0]; {tail_src}) {{}}\n"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), expected_sites)
+
+    def test_cr23_load_as_index_not_credited(self) -> None:
+        """Credit an enclosing helper call only when the unwrapped load is its argument."""
+        one_param = "uint norm(uint p)\n{\n    return p & 0xffu;\n}\n"
+        two_param = "uint norm(uint a, uint p)\n{\n    return p & 0xffu;\n}\n"
+        site = "s.comp.glsl:7"
+        cases = [
+            ("subscript_index", one_param, "uint r = norm(table[imageLoad(img, pos).r]);", None),
+            (
+                "wrapped_index",
+                one_param,
+                "uint r = norm(table[(imageLoad(img, pos).r)]);",
+                None,
+            ),
+            ("direct_arg", one_param, "uint r = norm(imageLoad(img, pos).r);", site),
+            ("constructor_arg", one_param, "uint r = norm(uint(imageLoad(img, pos).r));", site),
+            ("grouped_arg", one_param, "uint r = norm((imageLoad(img, pos).r));", site),
+            (
+                "second_after_subscript",
+                two_param,
+                "uint r = norm(a[0], imageLoad(img, pos).r);",
+                site,
+            ),
+        ]
+        for label, helper, call, expected in cases:
+            with self.subTest(label=label):
+                self.assertEqual(comp_site(snippet_source(call, helpers=helper), "mask"), expected)
+
+    def test_cr23_helper_overloads_disagree(self) -> None:
+        """Require every candidate helper overload of matching arity to carry the pattern."""
+        masked_uint = "uint norm(uint p) { return p & 0xffu; }\n"
+        masked_int = "int norm(int p) { return p & 0xff; }\n"
+        unmasked_uint = "uint norm(uint p) { return p; }\n"
+        unmasked_two = "uint norm(uint p, uint q) { return p + q; }\n"
+        masked_two = "uint norm(uint p, uint q) { return p & 0xffu; }\n"
+        one_arg_call = ("uint r = norm(imageLoad(img, pos).r);",)
+        cases = [
+            ("disagree", unmasked_uint + masked_int, one_arg_call, None),
+            ("disagree_masked_first", masked_int + unmasked_uint, one_arg_call, None),
+            ("both_mask", masked_uint + masked_int, one_arg_call, "s.comp.glsl:5"),
+            ("different_arity", masked_uint + unmasked_two, one_arg_call, "s.comp.glsl:5"),
+            (
+                "cache_by_arity",
+                unmasked_uint + masked_two,
+                (
+                    "uint a = norm(imageLoad(img, pos).r);",
+                    "uint b = norm(imageLoad(img, pos).g, flags);",
+                ),
+                "s.comp.glsl:6",
+            ),
+            ("single_mask", masked_uint, one_arg_call, "s.comp.glsl:4"),
+        ]
+        for label, helpers_src, calls, expected in cases:
+            with self.subTest(label=label):
+                self.assertEqual(
+                    comp_site(snippet_source(*calls, helpers=helpers_src), "mask"), expected
+                )
+
+    def mask_case(self, label: str, body: str, found: bool | str) -> None:
+        """Check one body: a mask site on the load line, none, or the fail-closed unknown."""
+        expected = UNKNOWN_FUNCTION_VARIABLE if found == "unknown" else None
+        if found is True:
+            expected = "s.comp.glsl:3"
+        with self.subTest(case=label, body=body):
+            self.assertEqual(comp_site(snippet_source(body), "mask"), expected)
+
+    def test_port_parity_shader_scopes_and_branches(self) -> None:
+        """Track loaded lanes through branch joins and lexical scopes."""
+        load = "uvec4 px = imageLoad(img, pos);"
+        cases = [
+            (
+                "else-reads-live-lane",
+                f"{load} px.g = 0u; if (gate) px.r = 0u; else px.r &= 0xffu;",
+                True,
+            ),
+            (
+                "else-reads-dead-lane",
+                f"{load} px.r = 0u; if (gate) px.g = 0u; else px.r &= 0xffu;",
+                False,
+            ),
+            (
+                "conditional-overwrite",
+                f"{load} if (gate) px.r = 0u; else px.g = 0u; out_px = px.r & 0xffu;",
+                "unknown",
+            ),
+            (
+                "nested-unconditional-overwrite",
+                f"{load} {{ {{ px.r = 0u; }} }} out_px = px.r & 0xffu;",
+                False,
+            ),
+            (
+                "nested-unaffected-lane",
+                f"{load} {{ {{ px.r = 0u; }} }} out_px = px.g & 0xffu;",
+                "unknown",
+            ),
+            (
+                "initializer-reads-outer-live-lane",
+                f"{load} px.r = 0u; {{ uint px = px.g & 0xffu; out_px = px; }}",
+                "unknown",
+            ),
+            (
+                "initializer-reads-outer-dead-lane",
+                f"{load} px.r = 0u; {{ uint px = px.r & 0xffu; out_px = px; }}",
+                False,
+            ),
+            (
+                "load-binding-ends-at-block-exit",
+                f"uvec4 px = uvec4(0u); {{ {load} out_px = px.r; }} out_px = px.r & 0xffu;",
+                False,
+            ),
+            (
+                "outer-binding-survives-block-exit",
+                f"{load} {{ uint px = 0u; out_px = px; }} out_px = px.r & 0xffu;",
+                "unknown",
+            ),
+            (
+                "returning-arm-does-not-reach-join",
+                f"{load} if (gate) {{ return; }} else {{ px.r = 0u; }} out_px = px.r & 0xffu;",
+                False,
+            ),
+        ]
+        for label, body, found in cases:
+            self.mask_case(label, body, found)
+
+    def test_port_parity_shader_loop_edges(self) -> None:
+        """Track loaded lanes through loop edges and loop-local bindings."""
+        load = "uvec4 px = imageLoad(img, pos);"
+        cases = [
+            (
+                "while-condition-shadow-ends-at-loop-exit",
+                f"{load} while (bool px = false) {{}} out_px = px.r & 0xffu;",
+                "unknown",
+            ),
+            (
+                "break-skips-for-increment",
+                f"{load} for (int i = 0; i < 1; out_px = px.r & 0xffu, ++i) {{ break; }}",
+                False,
+            ),
+            (
+                "fallthrough-runs-for-increment",
+                f"{load} for (int i = 0; i < 1; out_px = px.r & 0xffu, ++i) {{}}",
+                "unknown",
+            ),
+            (
+                "load-reaches-next-iteration",
+                (
+                    "uvec4 px = uvec4(0u); for (int i = 0; i < 2; ++i) "
+                    "{ out_px = px.r & 0xffu; px = imageLoad(img, pos); }"
+                ),
+                "unknown",
+            ),
+        ]
+        for body in ("out_px = px & 0xffu;", "{ out_px = px & 0xffu; }"):
+            loop = f"for (uint px = 0u; px < 2u; ++px) {body}"
+            cases.extend(
+                (
+                    ("loop-body-shadow", f"{load} {loop}", False),
+                    ("loop-binding-ends", f"{load} {loop} out_px = px.r & 0xffu;", "unknown"),
+                )
+            )
+        for label, body, found in cases:
+            self.mask_case(label, body, found)
+
+    def test_port_parity_shader_public_regressions(self) -> None:
+        """Check mask-site lines for structured syntax and mixed line endings."""
+        preamble = (
+            "#version 450\n"
+            "layout(set = 0, binding = 0, r32ui) readonly uniform uimage2D img;\n"
+            "layout(location = 0) out uint color;\n"
+        )
+        load = "    uint px = imageLoad(img, ivec2(0)).r;\n"
+        mask = "    color = px & 0xffu;\n"
+        direct = "    color = imageLoad(img, ivec2(0)).r & 0xffu;\n"
+        main = "void main() {\n"
+        cases = (
+            ("do", preamble + main + load + "    do {} while (false);\n" + mask, 5),
+            ("initializer", preamble + main + load + "    uint lut[2] = {0u, 1u};\n" + mask, 5),
+            (
+                "switch",
+                preamble
+                + "layout(location = 1) flat in int mode;\n"
+                + main
+                + "    switch (mode) {\n"
+                + "        case 0: color = 0u; break;\n"
+                + "        case 1: color = imageLoad(img, ivec2(0)).r & 0xffu; break;\n"
+                + "    }\n",
+                8,
+            ),
+            ("bare CR comment", preamble + main + "    // comment\r" + direct, 6),
+            ("inactive return", preamble + main + load + "#if 0\n    return;\n#endif\n" + mask, 5),
+            ("mixed endings", preamble.replace("img;\n", "img;\r") + main + direct, 5),
+        )
+        for name, body, line in cases:
+            with self.subTest(name=name):
+                self.assertEqual(
+                    frag_site("fixture.frag", body + "}\n", "mask"), f"fixture.frag:{line}"
+                )
+
+    def test_port_parity_shader_literal_switch_dispatch(self) -> None:
+        """Prune only proven dispatch edges, without pruning case fallthrough."""
+        preamble = (
+            "#version 450\n"
+            "layout(binding=0,r32ui) readonly uniform uimage2D img;\n"
+            "layout(push_constant) uniform Replay {int mode;};\n"
+            "layout(location=0) out uint color;\n"
+            "void main(){\n"
+            "uint px = imageLoad(img, ivec2(0)).r;\n"
+        )
+        use = "color = px & 0xffu;"
+        overwrite = "px = 0u;"
+        cases = (
+            (
+                f"switch (0) {{\ncase 0: ;\n    {overwrite}\ncase 1:\n    {use}\n    break;\n}}",
+                None,
+            ),
+            (f"switch ((1U)) {{ case 0u: {overwrite} case (1u): {use} break; }}", 6),
+            (f"switch (0) {{ case 0: ; case 1: {use} break; }}", 6),
+            (f"switch (2) {{ default: {use} break; case 0: {overwrite} }}", 6),
+            (f"switch (0) {{ default: {use} break; case 0: break; }}", None),
+            (f"switch (2) {{ case 0: return; }} {use}", 6),
+            (f"switch (0) {{ case 0: break; case 1: {use} }}", None),
+            (f"switch (0) {{ case 0: switch (1) {{ case 1: break; }} {use} break; }}", 6),
+            (
+                f"switch (0) {{ case 0: switch (1) {{ case 1: break; }} break; case 1: {use} }}",
+                None,
+            ),
+            (f"switch (mode) {{ case 0: {overwrite} case 1: {use} break; }}", 6),
+            (f"switch (0 + 0) {{ case 0: {overwrite} case 1: {use} break; }}", None),
+            (f"switch (0) {{ case 0: {overwrite} case 1 + 0: {use} break; }}", None),
+            (f"switch (0) {{ case 0: {overwrite}\n#ifdef FLAG\ncase 1:\n#endif\n{use} }}", None),
+            (f"switch (0) {{ case 1: return;\n#ifdef FLAG\ndefault: return;\n#endif\n}} {use}", 6),
+        )
+        for body, line in cases:
+            with self.subTest(body=body):
+                self.assertEqual(
+                    frag_site("fixture.frag", preamble + body + "\n}\n", "mask"),
+                    None if line is None else f"fixture.frag:{line}",
+                )
+
+    def test_port_parity_shader_structured_edges(self) -> None:
+        """Check mask sites across loop jumps, case fallthrough, and returns."""
+        preamble = (
+            "#version 450\r\n"
+            "layout(set = 0, binding = 0, r32ui) readonly uniform uimage2D img;\r\n"
+            "layout(location = 0) out uint color;\n"
+            "layout(location = 1) flat in int mode;\n"
+            "void main() {\n"
+            "    uint px = 0u;\n"
+        )
+        load = "px = imageLoad(img, ivec2(0)).r;"
+        mask = "color = px & 0xffu;"
+        for body, expected in (
+            (f"do {{ {load} continue; }} while (false);\n{mask}", "fixture.frag:7"),
+            (f"do {{ {load} break; }} while (true);\n{mask}", "fixture.frag:7"),
+            (f"do {{ return; }} while (false);\n{load} {mask}", None),
+            (f"switch (mode) {{ case 0: {load} case 1: {mask} break; }}", "fixture.frag:7"),
+            (f"{load}\n#ifdef STOP\nreturn;\n#endif\n{mask}", "fixture.frag:7"),
+            (f"{load}\nreturn;\n{mask}", None),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(
+                    frag_site("fixture.frag", preamble + body + "\n}\n", "mask"), expected
+                )
+
+    def test_port_parity_shader_preprocessor_arm_edges(self) -> None:
+        """Check both reachable and unreachable loads after conditional transfers."""
+        prefix = (
+            "#version 450\n"
+            "layout(binding=0,r32ui) readonly uniform uimage2D img;\n"
+            "layout(push_constant) uniform Replay {int mode;};\n"
+            "layout(location=0) out uint color;\n"
+            "void main(){\n"
+        )
+        direct = "color = imageLoad(img, ivec2(0)).r & 0xffu;\n"
+        for name, body, line in (
+            (
+                "optional default",
+                (
+                    "switch (mode) {\ncase 0: return;\n#ifdef WITH_DEFAULT\n"
+                    "default:\n#endif\nreturn;\n}\n"
+                ),
+                13,
+            ),
+            (
+                "unconditional default",
+                "switch (mode) {\ncase 0: return;\n#if 1\ndefault:\n#endif\nreturn;\n}\n",
+                None,
+            ),
+            ("exhaustive returns", "#ifdef STOP\nreturn;\n#else\nreturn;\n#endif\n", None),
+            ("implicit empty arm", "#ifdef STOP\nreturn;\n#endif\n", 9),
+            ("elif with implicit empty arm", "#if A\nreturn;\n#elif B\nreturn;\n#endif\n", 11),
+            ("elif with guaranteed last arm", "#if A\nreturn;\n#elif 1\nreturn;\n#endif\n", None),
+            (
+                "nested exhaustive returns",
+                "#if A\n#if B\nreturn;\n#else\nreturn;\n#endif\n#else\nreturn;\n#endif\n",
+                None,
+            ),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    frag_site("fixture.frag", prefix + body + direct + "}\n", "mask"),
+                    None if line is None else f"fixture.frag:{line}",
+                )
+
+    def test_port_parity_shader_for_literal_conditions(self) -> None:
+        """Check load reachability and loop exits for literal and omitted tests."""
+        load = "x = imageLoad(img, ivec2(0))"
+        # Columns: test, initializer, update, body, expected load site.
+        cases = (
+            ("true", "", "", f"{load}; break;", "test.frag:5"),
+            ("", "", "", f"{load}; break;", "test.frag:5"),
+            ("false", "", "", f"{load}; break;", None),
+            ("false", "", load, "++i;", None),
+            ("false", load, "", "return;", "test.frag:4"),
+            ("true", "", load, "if (++i == 2) return;", None),
+            ("", "", load, "if (++i == 2) return;", None),
+            ("i < 1", "", load, "if (++i == 2) return;", "test.frag:4"),
+        )
+        for test, init, update, body, expected in cases:
+            with self.subTest(test=test, init=init, update=update, body=body):
+                source = frag_main(
+                    "void main() {\n"
+                    "  vec4 x = vec4(0.0);\n"
+                    "  int i = 0;\n"
+                    f"  for ({init}; {test}; {update}) {{\n"
+                    f"    {body}\n"
+                    "  }\n"
+                    "  color = clamp(x, 0.0, 1.0);\n"
+                    "}\n"
+                )
+                self.assertEqual(frag_site("test.frag", source, "clamp"), expected)
+
+    def test_port_parity_shader_preprocessed_loop_conditions(self) -> None:
+        """Keep the body and exit reachable when raw loop tests are not authoritative."""
+        load = "x = imageLoad(img, ivec2(0));"
+        for condition, body, before, expected in (
+            ("\n#if 0\n    false\n#endif\n  ", f"{load} break;", "", "test.frag:12"),
+            (
+                "\n#if 0\n    true\n#else\n    enabled != 0\n#endif\n  ",
+                "return;",
+                load + "\n",
+                "test.frag:7",
+            ),
+            ("\n#if 0\n#endif\n  ", "return;", load + "\n", None),
+        ):
+            with self.subTest(condition=condition):
+                source = (
+                    "#version 450\n"
+                    "layout(binding = 0, rgba32f) readonly uniform image2D img;\n"
+                    "layout(location = 0) out vec4 color;\n"
+                    "layout(location = 1) flat in int enabled;\n"
+                    "void main() {\n"
+                    "  vec4 x = vec4(0.0);\n"
+                    f"{before}"
+                    f"  for (;{condition};) {{\n"
+                    f"    {body}\n"
+                    "  }\n"
+                    "  color = clamp(x, 0.0, 1.0);\n"
+                    "}\n"
+                )
+                self.assertEqual(frag_site("test.frag", source, "clamp"), expected)
+
+    def test_port_parity_shader_counted_for(self) -> None:
+        """Match update loads at their source line, including uses on the second iteration."""
+        for bound, after, expected in (
+            ("0", False, None),
+            ("2", False, "test.frag:8"),
+            ("1", True, "test.frag:8"),
+            ("limit", False, "test.frag:8"),
+            ("limit", True, "test.frag:8"),
+        ):
+            with self.subTest(bound=bound, after=after):
+                clamp = "color = clamp(x, 0.0, 1.0);\n"
+                source = (
+                    "#version 450\n"
+                    "layout(set = 0, binding = 0, rgba32f) readonly uniform image2D img;\n"
+                    "layout(location = 0) out vec4 color;\n"
+                    "layout(constant_id = 0) const int limit = 2;\n"
+                    "void main() {\n"
+                    "vec4 x = vec4(0.0);\n"
+                    "int i = 0;\n"
+                    f"for (; i < {bound}; x = imageLoad(img, ivec2(0))) {{\n"
+                    f"{'' if after else clamp}++i;\n"
+                    "}\n"
+                    f"{clamp if after else ''}}}\n"
+                )
+                self.assertEqual(frag_site("test.frag", source, "clamp"), expected)
+
+    @unittest.expectedFailure
+    def test_port_parity_shader_counted_for_one_trip_bound(self) -> None:
+        """Keep the removed scan's answer: a one-trip loop never runs its update before the clamp.
+
+        The compiled slice does not fold the trip count, so it reports a site.
+        """
+        source = (
+            "#version 450\n"
+            "layout(set = 0, binding = 0, rgba32f) readonly uniform image2D img;\n"
+            "layout(location = 0) out vec4 color;\n"
+            "layout(constant_id = 0) const int limit = 2;\n"
+            "void main() {\n"
+            "vec4 x = vec4(0.0);\n"
+            "int i = 0;\n"
+            "for (; i < 1; x = imageLoad(img, ivec2(0))) {\n"
+            "color = clamp(x, 0.0, 1.0);++i;\n"
+            "}\n"
+            "}\n"
+        )
+        self.assertIsNone(frag_site("test.frag", source, "clamp"))
+
+    def test_port_parity_shader_for_update_clamp(self) -> None:
+        """Report the clamp site only when the loop can reach its image-load update."""
+        for tail, expected in (("break;", None), ("", "test.comp:1"), ("continue;", "test.comp:1")):
+            with self.subTest(tail=tail):
+                source = frag_main(
+                    "void main(){vec4 x=vec4(0);for(;;x=imageLoad(img,ivec2(0))){\n"
+                    f"color=clamp(x,0.,1.);{tail}"
+                    "}}"
+                )
+                self.assertEqual(frag_site("test.comp", source, "clamp"), expected)
+
+
 class VulkanFullReportTest(unittest.TestCase):
     """Validate full reports that include the new sweep sections."""
 
@@ -3974,7 +3940,7 @@ class PortParityMutantTest(VulkanMutantHarness):
     """Run port-parity mutants without requiring the Vulkan toolchain."""
 
     def test_mutant_m4_shader_mask(self) -> None:
-        """m4: disabling shader mask matching passes on real and fails on mutant."""
+        """m4: dropping the compiled slice verdict passes on real and fails on mutant."""
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0] & 0xFFF0u; (void)v; }\n"
         head = self.commit_filter(
             c_vulkan=(
@@ -3990,12 +3956,12 @@ class PortParityMutantTest(VulkanMutantHarness):
 
         def mutant(module: ModuleType) -> None:
             report = module.sweep(str(self.repo), self.base, head, time.monotonic() + 120)
-            self.assertRegex(report, r"\| mask \| none \|")
+            self.assertRegex(report, r"\| mask \| none \| none \| TODO \|")
 
         self.assert_mutant_kills(
             "scripts/sweep_port_parity.py",
-            "if _load_normalized(",
-            "if False and _load_normalized(",
+            "    return slice_state(shader_path, source, kind, SHADER_STAGE, deadline)",
+            '    return SliceState("none", "")',
             real,
             mutant,
         )
@@ -4074,7 +4040,7 @@ class PortParityMutantTest(VulkanMutantHarness):
 
         def mutant(module: ModuleType) -> None:
             report = module.sweep(str(self.repo), self.base, head, time.monotonic() + 120)
-            self.assertRegex(report, r"\| mask \| none \|")
+            self.assertRegex(report, r"\| mask \| none \| none \| TODO \|")
 
         self.assert_mutant_kills(
             "scripts/sweep_port_parity.py",

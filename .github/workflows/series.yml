@@ -103,6 +103,12 @@ jobs:
       - name: Install cosign
         if: github.event.pull_request.draft != true
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The port-parity shader site compiles each shader with glslangValidator and
+      # slices it with spirv-opt, spirv-val and spirv-dis; without these tools the
+      # compiled-slice tests skip and the sweep cannot run on this runner.
+      - name: Install the SPIR-V tools
+        if: github.event.pull_request.draft != true
+        run: sudo apt-get install -y --no-install-recommends glslang-tools spirv-tools
       # make test uses UNIT_JOBS=4 processes, class tasks and singleton forgejo methods.
       # unit_test_budget.py reads this job's timeout-minutes as the sole limit source,
       # reports job elapsed from the first step and unit wall time against its shared budget.

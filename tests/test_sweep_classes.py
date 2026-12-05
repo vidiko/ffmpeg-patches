@@ -791,7 +791,7 @@ class FullReportTest(unittest.TestCase):
             "no hits\n"
             f"class: port-parity\nhead: {sha}\n"
             f"{variant_sweep.REPORT_TABLES['port-parity']}\n"
-            "| --- | --- | --- | --- |\n"
+            "| --- | --- | --- | --- | --- |\n"
             "no hits\n"
         ) + variant_sweep.render_review_classes(sha).replace("| TODO |", "| no-variant: fixture |")
 

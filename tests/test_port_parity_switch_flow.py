@@ -2,7 +2,7 @@
 
 import unittest
 
-from scripts.sweep_port_parity import shader_site
+from tests.helpers import frag_site as shader_site
 
 _HEADER = (
     "#version 460",
@@ -22,7 +22,8 @@ class PortParitySwitchFlowTests(unittest.TestCase):
             ("0u", "", None, "fixture.frag:5"),
             ("1u", "px = 0u; break;", None, "fixture.frag:5"),
             ("uint(gl_FragCoord.x)", "px = 0u; break;", None, "fixture.frag:5"),
-            ("0u", "px = 0u; break;", "#define UNUSED 1", "fixture.frag:6"),
+            ("0u", "", "#define UNUSED 1", "fixture.frag:6"),
+            ("0u", "px = 0u; break;", "#define UNUSED 1", None),
         ):
             with self.subTest(selector=selector, breaker=breaker, define=define):
                 header = _HEADER if define is None else (_HEADER[0], define, *_HEADER[1:])

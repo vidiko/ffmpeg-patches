@@ -9,13 +9,14 @@ import io
 import os
 import subprocess  # nosec B404 - fixture-controlled git and encoder argv, no shell.
 import tempfile
+import time
 import unittest
 from array import array
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts import series, variant_sweep
+from scripts import series, spirv_slice, variant_sweep
 
 SOURCE = "testsrc2=s=320x184:d=0.32,noise=alls=20:allf=t"
 OPTIONS = ("", "=254:254:254:254", "=0.5:0.5:0.5:0.5", "=luma_spatial=60:luma_tmp=0:chroma_tmp=200")
@@ -102,6 +103,30 @@ def isolated_git_environment(
     if preserve_config:
         return variant_sweep.git_environment(source)
     return {name: value for name, value in source.items() if name not in GIT_ENVIRONMENT_NAMES}
+
+
+def missing_slice_tool() -> str | None:
+    """Return the first SPIR-V slice tool path that is absent, else None."""
+    for tool in spirv_slice.TOOLS:
+        if not Path(tool).is_file():
+            return str(tool)
+    return None
+
+
+def skip_without_slice_tools() -> None:
+    """Skip the running test, naming the missing tool, when the SPIR-V toolchain is absent."""
+    missing = missing_slice_tool()
+    if missing is not None:
+        raise unittest.SkipTest(f"SPIR-V slice tool missing: {missing}")
+
+
+def frag_site(name: str, source: str, kind: str, stage: str = "frag") -> str | None:
+    """Return the slice site as path:line, None for none, or 'unknown: reason' for unknown."""
+    skip_without_slice_tools()
+    state = spirv_slice.slice_state(name, source, kind, stage, time.monotonic() + 60)
+    if state.state == "site":
+        return state.detail
+    return None if state.state == "none" else f"unknown: {state.detail}"
 
 
 def full_sweep_report(sha: str) -> str:

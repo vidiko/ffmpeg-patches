@@ -41,7 +41,7 @@ REPORT_TABLES = {
     "state-advance": "| file:line | expression | first earlier error return line | disposition |",
     "doc-claims": "| file:line | claim text | library | oldest | newest | disposition |",
     "vulkan-features": "| file:line | feature | shader evidence | direction | disposition |",
-    "port-parity": "| file:line | normalization | shader site | disposition |",
+    "port-parity": "| file:line | normalization | shader site | slice state | disposition |",
 }
 REVIEW_TABLE = "| class | question | disposition |"
 REVIEW_SEPARATOR = "| --- | --- | --- |"

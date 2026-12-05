@@ -2,32 +2,21 @@
 
 import unittest
 
-from scripts.sweep_port_parity import shader_site
+from tests.helpers import frag_site as shader_site
 
 
 class PortParitySplicingTests(unittest.TestCase):
     """Check reachable normalization and physical load anchors after line splicing."""
 
-    def test_clamp_requires_load_in_value_argument(self) -> None:
-        """Grouped and conditional-middle commas do not split clamp arguments."""
+    def run_clamp_cases(self, cases: tuple[tuple[str, str | None, str | None], ...]) -> None:
+        """Check each (expr, unspliced site, spliced site) over every newline form."""
         for newline in ("\n", "\r\n", "\r"):
             for spliced in (False, True):
                 read = "imageLoad(img, ivec2(0)).r"
                 if spliced:
                     read = "image" + chr(92) + newline + "Load(img, ivec2(0)).r"
-                for expr, expected in (
-                    (f"clamp({read}, 0u, 7u)", "fixture.frag:7"),
-                    (f"clamp((pick(({read}), 0u)), 0u, 7u)", "fixture.frag:7"),
-                    (f"clamp(0u, {read}, 0xffffffffu)", None),
-                    (f"clamp(0u, 0u, {read})", None),
-                    (f"clamp(0u, 0u, (pick(({read}), 0u)))", None),
-                    (f"clamp(gl_FragCoord.x > 0.0 ? 0u, {read} : 0u, 0u, 7u)", "fixture.frag:7"),
-                    (f"clamp(gl_FragCoord.x > 0.0 ? (0u, {read}) : 0u, 0u, 7u)", "fixture.frag:7"),
-                    (f"clamp(0u, gl_FragCoord.x > 0.0 ? 0u, {read} : 0u, 7u)", None),
-                    (f"clamp(0u, gl_FragCoord.x > 0.0 ? (0u, {read}) : 0u, 7u)", None),
-                    (f"clamp(0u, 0u, gl_FragCoord.x > 0.0 ? 0u, {read} : 7u)", None),
-                    (f"clamp(0u, 0u, gl_FragCoord.x > 0.0 ? (0u, {read}) : 7u)", None),
-                ):
+                for expr, plain, joined in cases:
+                    expected = joined if spliced else plain
                     with self.subTest(newline=repr(newline), spliced=spliced, expr=expr):
                         source = newline.join(
                             (
@@ -37,11 +26,46 @@ class PortParitySplicingTests(unittest.TestCase):
                                 "uint pick(uint x, uint y) { return x + y; }",
                                 "void main() {",
                                 "    color =",
-                                f"        {expr};",
+                                f"        {expr.format(read=read)};",
                                 "}",
                             )
                         )
                         self.assertEqual(shader_site("fixture.frag", source, "clamp"), expected)
+
+    def test_clamp_requires_load_in_value_argument(self) -> None:
+        """Grouped and conditional-middle commas do not split clamp arguments."""
+        site, spliced_site = "fixture.frag:7", "fixture.frag:8"
+        self.run_clamp_cases(
+            (
+                ("clamp({read}, 0u, 7u)", site, spliced_site),
+                ("clamp((pick(({read}), 0u)), 0u, 7u)", site, spliced_site),
+                ("clamp(0u, 0u, {read})", None, None),
+                ("clamp(0u, 0u, (pick(({read}), 0u)))", None, None),
+                ("clamp(gl_FragCoord.x > 0.0 ? 0u, {read} : 0u, 0u, 7u)", site, spliced_site),
+                ("clamp(gl_FragCoord.x > 0.0 ? (0u, {read}) : 0u, 0u, 7u)", site, spliced_site),
+                ("clamp(0u, 0u, gl_FragCoord.x > 0.0 ? 0u, {read} : 7u)", None, None),
+                ("clamp(0u, 0u, gl_FragCoord.x > 0.0 ? (0u, {read}) : 7u)", None, None),
+            )
+        )
+
+    def test_clamp_min_bound_load_is_not_a_site(self) -> None:
+        """A load in the minVal position is a bound, not the clamped value (HEAD expects none)."""
+        self.run_clamp_cases(
+            (
+                ("clamp(0u, {read}, 0xffffffffu)", None, None),
+                ("clamp(0u, gl_FragCoord.x > 0.0 ? 0u, {read} : 0u, 7u)", None, None),
+                ("clamp(0u, gl_FragCoord.x > 0.0 ? (0u, {read}) : 0u, 7u)", None, None),
+            )
+        )
+
+    def test_clamp_unfolded_bound_load_is_not_a_site(self) -> None:
+        """A load in a bound position that does not fold to a constant is no site."""
+        self.run_clamp_cases(
+            (
+                ("clamp(uint(gl_FragCoord.x), 0u, {read})", None, None),
+                ("clamp(uint(gl_FragCoord.x), {read}, 7u)", None, None),
+            )
+        )
 
     def test_continued_comments_hide_apparent_directives(self) -> None:
         """A real overwrite kills the load; a commented overwrite does not."""

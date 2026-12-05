@@ -2,7 +2,7 @@
 
 import unittest
 
-from scripts.sweep_port_parity import shader_site
+from tests.helpers import frag_site as shader_site
 
 _FIXTURE = """#version 460
 layout(set = 0, binding = 0, r32ui) uniform uimage2D img;
@@ -56,7 +56,7 @@ class PortParityLoopFlowTests(unittest.TestCase):
                 self.assertEqual(shader_site("fixture.frag", source, "mask"), "fixture.frag:9")
 
     def test_spliced_false_tail_does_not_revisit_body(self) -> None:
-        """Splicing reconstructs false without moving the physical load anchor."""
+        """Splicing reconstructs false; the anchor is the line where the spliced load ends."""
         for newline in ("\n", "\r\n", "\r"):
             with self.subTest(newline=repr(newline)):
                 source = _FIXTURE.replace("imageLoad", "image" + chr(92) + "\nLoad")
@@ -67,7 +67,7 @@ class PortParityLoopFlowTests(unittest.TestCase):
                 source = source.replace("lse));", "lse));\n    color = px & 0xffu;")
                 self.assertEqual(
                     shader_site("fixture.frag", source.replace("\n", newline), "mask"),
-                    "fixture.frag:8",
+                    "fixture.frag:9",
                 )
 
     def test_false_tail_still_reaches_post_loop_use(self) -> None:

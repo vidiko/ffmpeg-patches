@@ -32,6 +32,7 @@ TABLE = REPORT_TABLES["vulkan-features"]
 GLSLANG = Path("/usr/bin/glslangValidator")
 SPIRV_DIS = Path("/usr/bin/spirv-dis")
 SPIRV_VAL = Path("/usr/bin/spirv-val")
+SPIRV_OPT = Path("/usr/bin/spirv-opt")
 VK_XML = Path("/usr/share/vulkan/registry/vk.xml")
 GLSLANG_ARGS = ("-V", "--target-env", "spirv1.6", "--glsl-version", "460", "-S", "comp")
 MAX_VULKAN_FILES = 64

@@ -2,16 +2,16 @@
 
 import unittest
 
-from scripts.sweep_port_parity import shader_site
+from tests.helpers import frag_site as shader_site
 
 
 class PortParityLexicalFlowTests(unittest.TestCase):
     """Check load provenance after line splicing and directive masking."""
 
     def test_spliced_load_identifier(self) -> None:
-        """A mask use anchors to the spliced load's first line only if it uses the load."""
+        """A mask use anchors to the spliced load's last line only if it uses the load."""
         for newline in ("\n", "\r\n", "\r"):
-            for use, expected in (("px & 0xffu", "fixture.frag:5"), ("0xffu", None)):
+            for use, expected in (("px & 0xffu", "fixture.frag:6"), ("0xffu", None)):
                 with self.subTest(newline=repr(newline), use=use):
                     source = newline.join(
                         (
@@ -30,7 +30,11 @@ class PortParityLexicalFlowTests(unittest.TestCase):
 
     def test_commented_conditional_preserves_feasible_arms(self) -> None:
         """A trailing comment keeps an unknown arm feasible and a false arm excluded."""
-        for condition, expected in (("0", "fixture.frag:9"), ("FEATURE", "fixture.frag:6")):
+        for condition, expected in (
+            ("0", "fixture.frag:9"),
+            ("1", "fixture.frag:6"),
+            ("FEATURE", "fixture.frag:9"),
+        ):
             with self.subTest(condition=condition):
                 source = "\n".join(
                     (

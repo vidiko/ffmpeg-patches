@@ -67,10 +67,10 @@ SCAN_BUDGET_SECONDS = 1800
 PAGE_SIZE = 50
 MAX_PULL_PAGES = 20
 MAX_PULL_ROWS = PAGE_SIZE * MAX_PULL_PAGES
-MAX_FILE_PAGES = 20
+MAX_FILE_PAGES = 30
 MAX_FILE_ROWS = PAGE_SIZE * MAX_FILE_PAGES
 MAX_CANDIDATES = MAX_PULL_ROWS
-# Validate all inline names before retaining the documented 1000-name prefix.
+# Validate all inline names before retaining the documented 1500-name prefix.
 MAX_INLINE_FILE_ROWS = 2 * MAX_FILE_ROWS
 
 

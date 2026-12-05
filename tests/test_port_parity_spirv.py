@@ -450,6 +450,51 @@ class CpuCommaOperatorTest(unittest.TestCase):
         line = "x = av_clip(c ? (d ? src[i], 0 : 1) : 0, 0, 7);"
         self.assertEqual(sweep_port_parity.cpu_sites(line), [])
 
+    def test_comma_after_nested_conditional_discards_it(self) -> None:
+        """An outer comma discards a whole unparenthesized nested conditional holding the read."""
+        for call in ("av_clip", "clamp"):
+            with self.subTest(call=call):
+                line = f"x = {call}(c ? d ? src[i] : 1, 0 : 0, 0, 7);"
+                self.assertEqual(sweep_port_parity.cpu_sites(line), [])
+
+    def test_nested_conditional_without_comma_keeps_the_site(self) -> None:
+        """Without the outer comma the nested conditional may select the read."""
+        line = "x = av_clip(c ? d ? src[i] : 1 : 0, 0, 7);"
+        self.assertEqual(sweep_port_parity.cpu_sites(line), [(1, "clip")])
+
+
+class CpuSampleReadNameTest(unittest.TestCase):
+    """A src array read matches only the whole identifier src."""
+
+    def test_name_ending_in_src_is_no_sample_read(self) -> None:
+        """A mask on flags_not_src[i] is no sample normalization."""
+        self.assertEqual(sweep_port_parity.cpu_sites("x = flags_not_src[i] & 0xffu;"), [])
+
+    def test_src_read_keeps_its_site(self) -> None:
+        """Positive controls: a bare src read and a member src read keep their mask site."""
+        for line in ("x = src[i] & 0xffu;", "x = s->src[i] & 0xffu;"):
+            with self.subTest(line=line):
+                self.assertEqual(sweep_port_parity.cpu_sites(line), [(1, "mask")])
+
+
+FOR_BODY = "void f(void)\n{\n    %s\n}\n"
+
+
+class CpuForInitOverwriteTest(unittest.TestCase):
+    """A later plain assignment in the for-init clause ends the sample binding of its target."""
+
+    def test_later_assignment_to_the_bound_name_drops_the_binding(self) -> None:
+        """for (v = src[0], v = flags; v & 0xffu;) masks flags, not the sample."""
+        source = FOR_BODY % "for (v = src[0], v = flags; v & 0xffu; ) {}"
+        self.assertEqual(sweep_port_parity.cpu_sites(source), [])
+
+    def test_later_initializers_of_other_targets_keep_the_binding(self) -> None:
+        """Writes to another name, a member, or a compound update keep the sample binding."""
+        for init in ("v = src[0], w = flags", "v = src[0], p->v = flags", "v = src[0], v += 1"):
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), [(3, "mask")])
+
 
 COMP_HEAD = (
     "#version 450\n"
@@ -505,10 +550,17 @@ class ReturnFlowTest(unittest.TestCase):
     """A load returned from a helper function follows to the shift of the call result."""
 
     def shift_site(self, source: str) -> str:
-        """Return the shift site line of a compute source, or none."""
-        result = analyse("ret.comp", source, "shift", "comp")
-        detail = result.state.detail if result.state.state == "site" else ""
-        return line_of(detail)
+        """Return the shift site line of a compute source, or its none or unknown verdict."""
+        state = analyse("ret.comp", source, "shift", "comp").state
+        return line_of(state.detail) if state.state == "site" else state.state
+
+    def test_unknown_verdict_stays_unknown(self) -> None:
+        """A slice that ends unknown is never read as none by the helper."""
+        unknown = spirv_slice.Analysis(
+            spirv_slice.SliceState("unknown", "spirv-opt timeout"), "", "0", "124", ""
+        )
+        with unittest.mock.patch.object(spirv_slice, "analyse_shader", return_value=unknown):
+            self.assertEqual(self.shift_site(COMP_HEAD + HELPER_PLAIN + MAIN_ONCE), "unknown")
 
     def test_returned_load_is_a_site_after_merge_return(self) -> None:
         """A load returned from each branch of a helper is a site and the call is inlined."""
@@ -604,6 +656,60 @@ class ImageReadOperandTest(unittest.TestCase):
         source = IMAGE_HEAD + "    imageStore(dst, p, uvec4(m));\n}\n"
         result = analyse("addr.comp.glsl", source, "mask", "comp")
         self.assertEqual(result.state, spirv_slice.SliceState("site", "addr.comp.glsl:9"))
+
+
+ATOMIC_HEAD = (
+    "#version 460\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0, r32ui) uniform readonly uimage2D src;\n"
+    "layout(set = 0, binding = 1, r32ui) uniform uimage2D acc;\n"
+    "void main()\n{\n"
+    "    ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+    "    uint m = imageLoad(src, p).x & 255u;\n"
+)
+
+
+class AtomicCompareExchangeTest(unittest.TestCase):
+    """A compare-exchange writes its Value operand; its Comparator is no write data."""
+
+    def test_mask_only_in_the_comparator_is_no_site(self) -> None:
+        """A masked comparator with a constant replacement value is a control dependence."""
+        source = ATOMIC_HEAD + "    imageAtomicCompSwap(acc, p, m, 7u);\n}\n"
+        result = analyse("swap.comp.glsl", source, "mask", "comp")
+        self.assertEqual(result.state, spirv_slice.SliceState("unknown", "control-dependent only"))
+        self.assertNotIn("contributing", result.classes)
+
+    def test_mask_in_the_replacement_value_is_a_site(self) -> None:
+        """The same mask as the replacement value is a site on its load line."""
+        source = ATOMIC_HEAD + "    imageAtomicCompSwap(acc, p, 7u, m);\n}\n"
+        result = analyse("swap.comp.glsl", source, "mask", "comp")
+        self.assertEqual(result.state, spirv_slice.SliceState("site", "swap.comp.glsl:8"))
+
+
+class VectorMaskTest(unittest.TestCase):
+    """A mask by a composite constant such as uvec4(255u) is a mask normalization."""
+
+    SOURCE = (
+        "#version 460\n"
+        "layout(local_size_x = 8, local_size_y = 8) in;\n"
+        "layout(set = 0, binding = 0, rgba8ui) uniform readonly uimage2D src;\n"
+        "layout(set = 0, binding = 1, rgba8ui) uniform writeonly uimage2D dst;\n"
+        "void main()\n{\n"
+        "    ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n"
+        "    uvec4 m = imageLoad(src, p) & uvec4(255u);\n"
+        "    imageStore(dst, p, m);\n}\n"
+    )
+
+    def test_uvec4_mask_written_is_a_site(self) -> None:
+        """The vector-masked texel stored as data is a site on its load line."""
+        result = analyse("vec.comp.glsl", self.SOURCE, "mask", "comp")
+        self.assertEqual(result.state, spirv_slice.SliceState("site", "vec.comp.glsl:8"))
+
+    def test_uvec4_mask_written_unmasked_is_none(self) -> None:
+        """Without the mask the same store gives no mask site."""
+        source = self.SOURCE.replace(" & uvec4(255u)", "")
+        result = analyse("vec.comp.glsl", source, "mask", "comp")
+        self.assertEqual(result.state, spirv_slice.SliceState("none", ""))
 
 
 DEADLINE_LOADS = 6

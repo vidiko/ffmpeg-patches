@@ -41,6 +41,8 @@ KINDS = ("clamp", "shift", "mask")
 CLAMPS = ("UClamp", "SClamp", "FClamp", "NClamp")
 SHIFTS = ("OpShiftRightLogical", "OpShiftRightArithmetic")
 LOADS = ("OpImageRead", "OpImageFetch")
+CMPXCHG = ("OpAtomicCompareExchange", "OpAtomicCompareExchangeWeak")
+CONSTS = ("OpConstant", "OpConstantComposite")
 PTR_OPS = ("OpAccessChain", "OpInBoundsAccessChain", "OpPtrAccessChain", "OpInBoundsPtrAccessChain")
 SINK_SC = ("Output", "StorageBuffer", "PhysicalStorageBuffer", "Workgroup")
 VAR_SC = ("Function", "Private")
@@ -335,13 +337,17 @@ def h_load(st: State, ins: Inst, o: list[str], v: str) -> None:
 
 
 def h_atomic(st: State, ins: Inst, o: list[str], v: str) -> None:
-    """Handle an atomic use of v."""
+    """Handle an atomic use of v: a compare-exchange writes only its Value operand, and its
+    Comparator only decides whether that write happens, a control dependence."""
     if o[0] == v:
         st.addr = True
-    if v in o[3:]:
+    swap = ins.op in CMPXCHG
+    if v in (o[4:5] if swap else o[3:]):
         st.data = True
         if ins.res is not None:
             st.taint(ins.res)
+    elif swap and o[5:6] == [v]:
+        st.ctrl = True
 
 
 def h_image_read(st: State, ins: Inst, o: list[str], v: str) -> None:
@@ -413,6 +419,11 @@ def propagate(mod: Module, seeds: list[str]) -> State:
     return st
 
 
+def is_const(mod: Module, ident: str) -> bool:
+    """Return True when ident is a scalar or composite constant, such as uvec4(255u)."""
+    return ident in mod.defs and mod.defs[ident].op in CONSTS
+
+
 def norm_key(mod: Module, ins: Inst, kind: str) -> str | None:
     """Return the normalization key of ins for the kind, or None."""
     o = ops(ins)
@@ -421,7 +432,7 @@ def norm_key(mod: Module, ins: Inst, kind: str) -> str | None:
     if kind == "shift" and ins.op in SHIFTS:
         return ins.op
     if kind == "mask" and ins.op == "OpBitwiseAnd" and len(o) == 2:
-        consts = [x for x in o if x in mod.defs and mod.defs[x].op == "OpConstant"]
+        consts = [x for x in o if is_const(mod, x)]
         return ins.op if len(consts) == 1 else None
     return None
 
@@ -454,7 +465,7 @@ def value_operands(mod: Module, ins: Inst, kind: str) -> list[str]:
         return [o[2]]
     if kind == "shift":
         return [o[0]]
-    return [x for x in o if not (x in mod.defs and mod.defs[x].op == "OpConstant")]
+    return [x for x in o if not is_const(mod, x)]
 
 
 def holds(mod: Module, norm: Inst, kind: str, sl: set[str]) -> bool:

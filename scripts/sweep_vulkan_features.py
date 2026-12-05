@@ -1397,11 +1397,14 @@ def compare_gates(
     checked: list[FeatureSite],
     needs: list[ShaderNeeds],
 ) -> list[tuple[str, str, str, str]]:
-    """Emit mismatch rows for one Vulkan filter file."""
+    """Emit mismatch rows for one Vulkan filter file; a shader both validator layouts
+    rejected confirms no requirement and is reported only by its unanalyzed row."""
     used: set[str] = set()
     evidence_by_feature: dict[str, str] = {}
     anchor_by_feature: dict[str, str] = {}
     for entry in needs:
+        if entry.unvalidated:
+            continue
         used |= entry.features
         for feature in entry.features:
             anchor_by_feature.setdefault(feature, entry.path)

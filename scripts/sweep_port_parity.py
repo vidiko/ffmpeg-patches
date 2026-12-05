@@ -36,7 +36,7 @@ MAX_PAIRS = 64
 FILTER_PAIR = re.compile(r"libavfilter/vf_(\w+)\.c\Z")
 VULKAN_PAIR = re.compile(r"libavfilter/vf_(\w+)_vulkan\.c\Z")
 SAMPLE_READ = re.compile(
-    r"(?:src\s*\[[^\]]+\]|AV_RN16[A-Z]?\s*\(|AV_RL16\s*\(|AV_RB16\s*\()",
+    r"(?:\bsrc\s*\[[^\]]+\]|AV_RN16[A-Z]?\s*\(|AV_RL16\s*\(|AV_RB16\s*\()",
     re.ASCII,
 )
 MASK = re.compile(r"&\s*0x[0-9A-Fa-f]+[uUlL]?", re.ASCII)
@@ -184,18 +184,22 @@ def sample_read_end(statement: str, read_start: int, read_end: int) -> int:
 
 
 def _comma_discards(text: str, start: int, end: int, read_start: int, read_end: int) -> bool:
-    """Return whether one expression level has the read left of a comma operator in a ?: middle."""
-    pending = 0
-    segment = start
+    """Return whether one expression level has the read left of a comma operator in a ?: middle.
+
+    Each open conditional keeps the start of its current middle operand, so the ':' of a nested
+    conditional ends that nested level without moving the outer comma operand start."""
+    starts: list[int] = []
     for index in _top_level_separators(text, start, end, "?,:"):
         ch = text[index]
-        if ch == "," and pending:
-            if segment <= read_start and read_end <= index:
+        if ch == "?":
+            starts.append(index + 1)
+        elif ch == ":":
+            if starts:
+                starts.pop()
+        elif starts:
+            if starts[-1] <= read_start and read_end <= index:
                 return True
-            segment = index + 1
-        elif ch in "?:":
-            pending = pending + 1 if ch == "?" else max(pending - 1, 0)
-            segment = index + 1
+            starts[-1] = index + 1
     return False
 
 
@@ -491,9 +495,34 @@ def for_init_bound_name(
             if rhs_start != read_start or rhs_end > init_end:
                 continue
             tail_at = _skip_space(statement, rhs_end, init_end)
-            if tail_at == init_end or statement[tail_at] == ",":
+            if _binding_survives(statement, name, tail_at, init_end):
                 return (name, init_end)
     return None
+
+
+def _binding_survives(statement: str, name: str, tail_at: int, init_end: int) -> bool:
+    """Return whether the init clause ends at tail_at, or goes on past a comma without a later
+    plain assignment to name; a compound assignment keeps the value derived from the sample."""
+    if tail_at == init_end:
+        return True
+    return statement[tail_at] == "," and not _overwritten_later(statement, name, tail_at, init_end)
+
+
+def _overwritten_later(statement: str, name: str, floor: int, end: int) -> bool:
+    """Return whether a plain '=' with name as its whole target follows floor before end."""
+    index = floor + 1
+    for _ in range(_OPERAND_OPS):
+        hit = statement.find(name, index, end)
+        if hit < 0:
+            return False
+        index = hit + len(name)
+        whole = _whole_word_at(statement, hit, name)
+        if not whole or _follows_member_operator(statement, hit, floor):
+            continue
+        rhs = _header_assignment_rhs(statement, hit, len(name), floor, end)
+        if rhs is not None and statement[rhs - 2] not in "+-*/%&|^<>":
+            return True
+    return False
 
 
 def _follows_member_operator(statement: str, name_start: int, floor: int) -> bool:

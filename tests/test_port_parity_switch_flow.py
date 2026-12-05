@@ -75,19 +75,58 @@ class PortParitySwitchFlowTests(unittest.TestCase):
                             None if second_default else f"fixture.frag:{17 + int(spliced)}",
                         )
 
+    def test_defined_flag_selects_the_first_arm(self) -> None:
+        """With FLAG defined only the first arm compiles; without it only the #else arm does."""
+        for define in ("#define FLAG 1", "#define OTHER 1"):
+            for first_default in (True, False):
+                with self.subTest(define=define, first_default=first_default):
+                    source = "\n".join(
+                        (
+                            _HEADER[0],
+                            define,
+                            *_HEADER[1:],
+                            "    uint sel = uint(gl_FragCoord.x);",
+                            "#ifdef FLAG",
+                            "    switch (sel) {",
+                            "        case 0u: return;",
+                            "        default: return;" if first_default else "",
+                            "    }",
+                            "#else",
+                            "    switch (sel) {",
+                            "        case 0u: return;",
+                            "    }",
+                            "#endif",
+                            "    color = imageLoad(img, ivec2(1)).r & 0xffu;",
+                            "}",
+                            "",
+                        )
+                    )
+                    flag = define == "#define FLAG 1"
+                    self.assertEqual(
+                        shader_site("fixture.frag", source, "mask"),
+                        None if flag and first_default else "fixture.frag:17",
+                    )
+
     def test_default_in_nested_optional_arm(self) -> None:
-        """A conditional default cannot remove the unmatched-selector path."""
-        source = "\n".join(
-            (
-                *_HEADER,
-                "    switch (uint(gl_FragCoord.x)) {",
-                "        case 0u: return;",
-                "#ifdef FLAG",
-                "        default: return;",
-                "#endif",
-                "    }",
-                "    color = imageLoad(img, ivec2(1)).r & 0xffu;",
-                "}",
-            )
-        )
-        self.assertEqual(shader_site("fixture.frag", source, "mask"), "fixture.frag:11")
+        """A conditional default removes the unmatched-selector path only when FLAG is defined."""
+        for define, expected in (
+            (None, "fixture.frag:11"),
+            ("#define OTHER 1", "fixture.frag:12"),
+            ("#define FLAG 1", None),
+        ):
+            with self.subTest(define=define):
+                header = _HEADER if define is None else (_HEADER[0], define, *_HEADER[1:])
+                source = "\n".join(
+                    (
+                        *header,
+                        "    switch (uint(gl_FragCoord.x)) {",
+                        "        case 0u: return;",
+                        "#ifdef FLAG",
+                        "        default: return;",
+                        "#endif",
+                        "    }",
+                        "    color = imageLoad(img, ivec2(1)).r & 0xffu;",
+                        "}",
+                    )
+                )
+                self.assertEqual(shader_site("fixture.frag", source, "mask"), expected)

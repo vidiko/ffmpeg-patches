@@ -4,41 +4,20 @@
 
 from __future__ import annotations
 
-import ast
 import unittest
 from pathlib import Path
 
 from tests.helpers import python_sources
+from tests.test_unittest_shape import statements_after_main_guard
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def is_main_guard(node: ast.stmt) -> bool:
-    """Return whether a statement is an if-name-equals-main block."""
-
-    if not isinstance(node, ast.If):
-        return False
-    test = node.test
-    return (
-        isinstance(test, ast.Compare)
-        and isinstance(test.left, ast.Name)
-        and test.left.id == "__name__"
-        and len(test.ops) == 1
-        and isinstance(test.ops[0], ast.Eq)
-        and len(test.comparators) == 1
-        and isinstance(test.comparators[0], ast.Constant)
-        and test.comparators[0].value == "__main__"
-    )
-
-
 def lines_after_main_guard(source: str, *, filename: str = "<unknown>") -> list[int]:
-    """Return line numbers of top-level statements after the last main guard."""
+    """Return line numbers of top-level statements after the last main guard; the guard
+    matcher is the one of test_unittest_shape, so both checks accept the same guards."""
 
-    tree = ast.parse(source, filename=filename)
-    guards = [index for index, node in enumerate(tree.body) if is_main_guard(node)]
-    if not guards:
-        return []
-    return [node.lineno for node in tree.body[guards[-1] + 1 :]]
+    return statements_after_main_guard(source, filename=filename)
 
 
 class MainGuardLastTest(unittest.TestCase):
@@ -74,6 +53,13 @@ class MainGuardLastTest(unittest.TestCase):
             "if __name__ == '__main__':\n    pass\n"
         )
         self.assertEqual(lines_after_main_guard(source), [])
+
+    def test_reversed_final_guard_is_recognized(self) -> None:
+        """A final reversed guard after a standard one ends the module; later code still counts."""
+
+        source = "if __name__ == '__main__':\n    pass\nif '__main__' == __name__:\n    pass\n"
+        self.assertEqual(lines_after_main_guard(source), [])
+        self.assertEqual(lines_after_main_guard(source + "VALUE = 1\n"), [5])
 
     def test_syntax_error_names_file(self) -> None:
         """A syntax error identifies the file being scanned."""

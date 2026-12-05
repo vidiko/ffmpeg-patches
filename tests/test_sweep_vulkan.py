@@ -679,11 +679,7 @@ class VulkanSweepTest(unittest.TestCase):
         skip_without_slice_tools()
         cpu = "void f(const uint16_t *src) { uint16_t v = src[0] & 0xFFF0u; (void)v; }\n"
         c_vulkan = "extern const unsigned char ff_test_comp_spv_data[];\nint f(void){return 0;}\n"
-        shader = MASK_SHADER.replace(
-            "void main() { imageLoad(img, ivec2(0)); }\n",
-            "void main()\n{\n    uvec4 px = imageLoad(img, ivec2(0));\n"
-            "    uint flags = u.bits & 0xFFu;\n}\n",
-        ).replace("raw >> 4u", "raw")
+        shader = shader_line_source("o[0] = imageLoad(img, ivec2(0)).x + (pc.n & 0xFFu);")
         head = self.commit_filter(
             c_vulkan=c_vulkan,
             shader_name="test.comp.glsl",
@@ -2027,6 +2023,31 @@ class VulkanSweepTest(unittest.TestCase):
                 self.assertEqual(
                     sweep_vulkan_features.compare_gates(owner, checked, needs), expected
                 )
+
+    def test_rejected_shader_confirms_no_requirement(self) -> None:
+        """A shader both validator layouts reject keeps its unanalyzed row and adds no
+        used-unchecked row; a validated shader with the same feature keeps its row and path.
+        """
+        bind_g3_maps_fixture(self)
+        owner = "libavfilter/vf_t_vulkan.c"
+        rejected = "libavfilter/vulkan/a.comp.glsl"
+        validated = "libavfilter/vulkan/b.comp.glsl"
+        evidence = {"shaderInt64": "capability:Int64"}
+        unanalyzed = (
+            f"{rejected}:1",
+            "scalarBlockLayout",
+            "spirv-val rejected both layouts: error: bad",
+            "unanalyzed",
+        )
+        bad = sweep_vulkan_features.ShaderNeeds(rejected, {"shaderInt64"}, evidence, "error: bad")
+        good = sweep_vulkan_features.ShaderNeeds(validated, {"shaderInt64"}, evidence)
+        used = (f"{validated}:1", "shaderInt64", "capability:Int64", "used-unchecked")
+        for label, needs, expected in (
+            ("rejected only", [bad], [unanalyzed]),
+            ("rejected and validated", [bad, good], [used, unanalyzed]),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(sweep_vulkan_features.compare_gates(owner, [], needs), expected)
 
     def test_cr23_inner_subscript_read_classified(self) -> None:
         """Classify sample reads nested inside balanced subscripts on their own lines."""

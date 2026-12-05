@@ -2185,6 +2185,26 @@ class NullFileListingTest(unittest.TestCase):
         )
         self.assertEqual(read, [f"{API}/pulls/10/files?limit=50&page=1"])
 
+    def test_memoized_ordinary_empty_listing_serves_a_repeat_positive_count(self) -> None:
+        """An empty list answer memoized beside changed_files 3 serves the same pull again."""
+        files: dict = {}
+        read: list[str] = []
+
+        def fetch(url: str) -> list:
+            """Record url and answer an empty JSON list."""
+            read.append(url)
+            return []
+
+        item = {
+            "number": 10,
+            "inline_files": False,
+            "revision": ("a" * 40, "master"),
+            "changed_files": 3,
+        }
+        self.assertEqual(upstream_forge._resolved_files(item, fetch, files), [])
+        self.assertEqual(upstream_forge._resolved_files(dict(item), fetch, files), [])
+        self.assertEqual(read, [f"{API}/pulls/10/files?limit=50&page=1"])
+
 
 class OversizedCandidateTest(unittest.TestCase):
     """Keep partial external file evidence without hiding other candidates or errors."""

@@ -388,7 +388,9 @@ def read_pull_files(
         batch = fetch(url)
         if batch is None:
             _null_listing(url, page, changed_files)
-            return _file_result(files, True, partial, pull_url, "")
+            result = _file_result(files, True, partial, pull_url, "")
+            result.null_listing = True
+            return result
         if not isinstance(batch, list) or len(batch) > PAGE_SIZE:
             raise DriftError(f"{url}: expected a JSON list of at most {PAGE_SIZE} file entries")
         names = [name for row in batch[:PAGE_SIZE] for name in _file_names_from_row(row, url)[:2]]
@@ -569,13 +571,8 @@ def memoized_files(
 
 
 def _stale_empty_memo(cached: FileNames | None, changed_files: object, number: int) -> None:
-    """Refuse a memoized empty file list once a later pull observation reports changed files."""
-    if (
-        cached is not None
-        and cached.file_count == 0
-        and type(changed_files) is int
-        and changed_files > 0
-    ):
+    """Refuse a memoized null listing once a later pull observation reports changed files."""
+    if getattr(cached, "null_listing", False) and type(changed_files) is int and changed_files > 0:
         raise DriftError(
             f"{pull_api_url(number)}/files: memoized file list is empty "
             f"but changed_files is now {changed_files!r}"

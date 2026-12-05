@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import sys
 import tempfile
 import time
 import unittest
@@ -320,6 +321,33 @@ class ClipAndFailureTest(unittest.TestCase):
         source = HEADER + "void main() { color = " + LOAD + " & 0xffu; }\n"
         self.assertEqual(frag_site("dir/x.frag", source, "mask"), "dir/x.frag:4")
 
+    def test_failed_tool_error_on_standard_output_is_reported(self) -> None:
+        """A failed tool that writes its error only to standard output names it in the message."""
+        program = "import sys; print('ERROR: out.glsl:2: on stdout'); sys.exit(2)"
+        with self.assertRaises(sweep_vulkan_features.VulkanFeatureSweepError) as caught:
+            sweep_vulkan_features.run_tool(
+                [sys.executable, "-c", program], time.monotonic() + 60, 4096, "fake"
+            )
+        self.assertIn("fake failed: ERROR: out.glsl:2: on stdout", str(caught.exception))
+
+    def test_failed_tool_error_on_standard_error_is_reported(self) -> None:
+        """A failed tool that writes its error only to standard error names it in the message."""
+        program = "import sys; sys.stderr.write('ERROR: err.glsl:2: on stderr\\n'); sys.exit(2)"
+        with self.assertRaises(sweep_vulkan_features.VulkanFeatureSweepError) as caught:
+            sweep_vulkan_features.run_tool(
+                [sys.executable, "-c", program], time.monotonic() + 60, 4096, "fake"
+            )
+        self.assertIn("fake failed: ERROR: err.glsl:2: on stderr", str(caught.exception))
+
+    def test_failed_step_detail_reads_error_line_from_standard_output(self) -> None:
+        """A failed step keeps the error line printed after a file line on standard output."""
+        program = "import sys; print('x.glsl'); print('ERROR: x.glsl:3: bad'); sys.exit(2)"
+        with self.assertRaises(spirv_slice.ToolFailure) as caught:
+            spirv_slice.run_step(
+                "compile", Path(sys.executable), ["-c", program], time.monotonic() + 60
+            )
+        self.assertEqual(caught.exception.detail, "ERROR: x.glsl:3: bad")
+
 
 class AnalysisLimitTest(unittest.TestCase):
     """Check that each analysis limit fails closed to unknown and names itself."""
@@ -437,10 +465,11 @@ HELPER_LOADS = (
     "    return imageLoad(img, ivec2(2)).r;\n"
     "}\n"
 )
-HELPER_PLAIN = HELPER_LOADS.replace("imageLoad(img, ivec2(0)).r", "pc.value").replace(
-    "imageLoad(img, ivec2(1)).r", "pc.value + 1u"
+HELPER_PLAIN = (
+    HELPER_LOADS.replace("imageLoad(img, ivec2(0)).r", "pc.value")
+    .replace("imageLoad(img, ivec2(1)).r", "pc.value + 1u")
+    .replace("imageLoad(img, ivec2(2)).r", "pc.value + 2u")
 )
-HELPER_PLAIN = HELPER_PLAIN.replace("imageLoad(img, ivec2(2)).r", "pc.value + 2u")
 MAIN_ONCE = (
     "void main() {\n    uint v = helper() >> 2u;\n    imageStore(out_img, ivec2(0), uvec4(v));\n}\n"
 )

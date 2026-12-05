@@ -237,9 +237,14 @@ def run_tool(argv: list[str], deadline: float, maximum: int, label: str) -> str:
         )
         check_deadline(deadline)
         if result.returncode:
+            # glslang 16.2.0 (the CI image) writes compile errors to standard output, later
+            # versions to standard error: report both, standard error first.
             stderr.seek(0)
-            detail = stderr.read(4096).decode("utf-8", errors="replace")
-            raise VulkanFeatureSweepError(f"{label} failed: {detail.strip()}")
+            stdout.seek(0)
+            err = stderr.read(4096).decode("utf-8", errors="replace").strip()
+            out = stdout.read(4096).decode("utf-8", errors="replace").strip()
+            detail = f"{err}\n{out}".strip()
+            raise VulkanFeatureSweepError(f"{label} failed: {detail}")
         stdout.seek(0, 2)
         size = stdout.tell()
         check_limit(label, size, maximum)

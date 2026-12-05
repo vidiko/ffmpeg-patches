@@ -602,7 +602,7 @@ class LefthookPushGuardTest(unittest.TestCase):
         self.assertFalse(result.errors)
 
     def test_series_build_enables_qpfile_encoder_dependencies(self) -> None:
-        """The Linux series build installs, probes and enables the encoders 0043 changes."""
+        """The Linux series build installs, probes and enables the encoders 0040 changes."""
         action = yaml.safe_load(
             (ROOT / ".github/actions/prepare-series/action.yml").read_text(encoding="utf-8")
         )

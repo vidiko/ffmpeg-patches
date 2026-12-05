@@ -594,7 +594,7 @@ open candidates remain eligible when their updates fall inside the run window
 and at or after that own opening. Every remaining candidate can
 match files even when its subject differs. Existing related
 records are retained; skipped candidates produce no new records.
-When a candidate's file listing is incomplete at the 1000-name or 20-page
+When a candidate's file listing is incomplete at the 1500-name or 30-page
 limit without a proven shared file, `fill --dry-run`, `fill` and `check` print
 its pull number, the number of files read and `same-files undecided`; it is
 not recorded as a relation, and `check` exits 1 for the undecided comparison.
@@ -606,7 +606,7 @@ entry's `rel` parameter is read independently of parameter order, case and
 quoting, with space-separated relation values. Only the exact `next` relation
 continues; unknown relations still prove completion. An entry without `rel`
 supplies no relation evidence. A short nonempty page alone never proves
-completion; the next page is read within the 20-page budget.
+completion; the next page is read within the 30-page budget.
 At exactly the name cap, an available extra page is read without retaining more
 names: empty proves completion and more names prove overflow. If all file pages
 are used without completion evidence, external candidates remain undecided and
@@ -632,8 +632,8 @@ narrow a check's candidate window with `check --since YYYY-MM-DD`
 (`check_window` in `scripts/upstream_links.py`), or add check targets with
 `check --pull N` (`_check_targets` in `scripts/upstream_links.py`).
 Both commands derive their request cap as
-`N + 20 + (N + 1000) * 20` from the own-pull count, 20 list pages, 1000
-candidate rows and 20 file pages per pull. Before reading files, a progress
+`N + 20 + (N + 1000) * 30` from the own-pull count, 20 list pages, 1000
+candidate rows and 30 file pages per pull. Before reading files, a progress
 line gives the candidate count, expected requests assuming one file page per
 pull and a file-page upper bound.
 The monotonic `SCAN_BUDGET_SECONDS` budget is 1800 seconds for network waits
@@ -701,7 +701,7 @@ removal occurs. Other writers must coordinate
 with that lock to exclude edits during the final compare-and-replace step.
 Missing or malformed decision fields, responses over 16 MiB, titles or paths
 over 4096 characters, names over 256 characters, bodies over 256 Ki characters,
-inline file lists over 2000 names, duplicate JSON keys, and JSON objects over
+inline file lists over 3000 names, duplicate JSON keys, and JSON objects over
 1024 keys fail with exit 2. Related authors use the shared
 `MAX_RELATED_AUTHOR_CHARS` limit of 256; only nonblank printable text is
 accepted, excluding every control character and line separator before

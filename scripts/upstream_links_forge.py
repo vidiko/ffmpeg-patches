@@ -57,7 +57,7 @@ else:
     )
 
 
-Fetch = Callable[[str], dict | list]
+Fetch = Callable[[str], dict | list | None]
 Sleep = Callable[[float], None]
 REQUEST_TIMEOUT = upstream_drift.REQUEST_TIMEOUT
 REQUEST_PAUSE_SECONDS = 0.5
@@ -90,7 +90,7 @@ class _ScanReader:
 
     def read(
         self, url: str, remaining: float, admit: Callable[[], object] | None = None
-    ) -> dict | list:
+    ) -> dict | list | None:
         """Wait for this response only until the scan's remaining elapsed budget."""
         self.tasks.put_nowait((url, admit))
         try:
@@ -161,7 +161,7 @@ class RequestBudget:
         self.sleep(REQUEST_PAUSE_SECONDS)
         return self.ensure_time(REQUEST_TIMEOUT)
 
-    def __call__(self, url: str) -> dict | list:
+    def __call__(self, url: str) -> dict | list | None:
         """Pause once per admitted request and preserve the underlying per-operation timeout."""
         remaining = self.admit()
         result = self.reader.read(url, remaining, self.admit)
@@ -218,6 +218,16 @@ def _is_file_listing(url: str) -> bool:
     return url.partition("?")[0].endswith("/files")
 
 
+def _null_total(url: str, headers: dict[str, str]) -> None:
+    """Accept a JSON null file listing only without X-Total-Count or with a count of 0."""
+    total = headers.get("X-Total-Count")
+    if total is None or (re.fullmatch(r"[0-9]{1,20}", total) and int(total) == 0):
+        return
+    raise DriftError(
+        f"{url}: the answer was JSON null with X-Total-Count {total!r}; expected 0 or no header"
+    )
+
+
 def fetch_forge(url: str) -> dict | list | None:
     """Fetch a JSON object or list from the forge; only a file listing may answer JSON null."""
     headers: dict[str, str] = {}
@@ -227,6 +237,8 @@ def fetch_forge(url: str) -> dict | list | None:
         allow_null=_is_file_listing(url),
         response_headers=headers,
     )
+    if data is None:
+        _null_total(url, headers)
     return _ForgePage(data, headers) if isinstance(data, list) else data
 
 
@@ -556,6 +568,20 @@ def memoized_files(
     return _item_files(files[number], number, partial)
 
 
+def _stale_empty_memo(cached: FileNames | None, changed_files: object, number: int) -> None:
+    """Refuse a memoized empty file list once a later pull observation reports changed files."""
+    if (
+        cached is not None
+        and cached.file_count == 0
+        and type(changed_files) is int
+        and changed_files > 0
+    ):
+        raise DriftError(
+            f"{pull_api_url(number)}/files: memoized file list is empty "
+            f"but changed_files is now {changed_files!r}"
+        )
+
+
 def _resolved_files(
     item: dict, fetch: Fetch, files: dict[int, FileNames], *, partial: bool = False
 ) -> FileNames:
@@ -573,6 +599,7 @@ def _resolved_files(
         raise DriftError(
             f"{pull_api_url(number)}/files: inconsistent pull revision for memoized file list"
         )
+    _stale_empty_memo(cached, item.get("changed_files"), number)
     resolved = memoized_files(
         number, fetch, files, partial=partial, changed_files=item.get("changed_files")
     )

@@ -2093,6 +2093,21 @@ class NullFileListingTest(unittest.TestCase):
             upstream_forge.read_pull_files(f"{API}/pulls/10", forge, changed_files=0)
         self.assertEqual(len(forge.read), 2)
 
+    def test_null_listing_refuses_a_zero_count_that_is_not_an_integer(self) -> None:
+        """A null page 1 beside changed_files False, 0.0 or "0" fails; only the integer 0 passes."""
+        listing = f"{API}/pulls/10/files?limit=50&page=1"
+        for value in (False, 0.0, "0"):
+            with self.subTest(value=value):
+                forge = FakeForge({listing: "null"})
+                pattern = (
+                    re.escape(listing)
+                    + ".*JSON null on page 1.*"
+                    + re.escape(f"changed_files is {value!r}")
+                )
+                with self.assertRaisesRegex(upstream_parse.DriftError, pattern):
+                    upstream_forge.read_pull_files(f"{API}/pulls/10", forge, changed_files=value)
+                self.assertEqual(forge.read, [listing])
+
     def test_null_bytes_reach_the_file_reader_only_through_the_opt_in(self) -> None:
         """Body null reads as None for a file listing and stays refused without the opt-in."""
         drift = upstream_links.upstream_drift
@@ -2114,6 +2129,61 @@ class NullFileListingTest(unittest.TestCase):
             self.assertRaisesRegex(drift.DriftError, "the answer is not a JSON object"),
         ):
             drift.fetch_json(listing, allow_list=True)
+
+    def test_null_listing_needs_a_zero_or_absent_total_count_header(self) -> None:
+        """A null file listing reads as None only without X-Total-Count or with a count of 0."""
+        drift = upstream_links.upstream_drift
+        listing = f"{API}/pulls/10/files?limit=50&page=1"
+        for headers in (None, {}, {"X-Total-Count": "0"}):
+            with self.subTest(headers=headers):
+                answer = io.BytesIO(b"null\n")
+                if headers is not None:
+                    answer.headers = headers
+                with unittest.mock.patch.object(drift, "open_url", return_value=answer):
+                    self.assertIsNone(upstream_forge.fetch_forge(listing))
+        for total in ("2", "abc", ""):
+            with self.subTest(total=total):
+                answer = io.BytesIO(b"null\n")
+                answer.headers = {"X-Total-Count": total}
+                with (
+                    unittest.mock.patch.object(drift, "open_url", return_value=answer),
+                    self.assertRaises(upstream_parse.DriftError) as caught,
+                ):
+                    upstream_forge.fetch_forge(listing)
+                message = str(caught.exception)
+                self.assertIn(listing, message)
+                self.assertIn("JSON null", message)
+                self.assertIn(f"X-Total-Count {total!r}", message)
+
+    def test_memoized_empty_listing_refuses_a_later_positive_count(self) -> None:
+        """A memoized empty listing serves changed_files 0 again and fails at a positive integer."""
+        files: dict = {}
+        read: list[str] = []
+
+        def fetch(url: str) -> None:
+            """Record url and answer JSON null."""
+            read.append(url)
+
+        item = {
+            "number": 10,
+            "inline_files": False,
+            "revision": ("a" * 40, "master"),
+            "changed_files": 0,
+        }
+        self.assertEqual(upstream_forge._resolved_files(item, fetch, files), [])
+        self.assertEqual(len(read), 1)
+        self.assertEqual(upstream_forge._resolved_files(dict(item), fetch, files), [])
+        self.assertEqual(len(read), 1)
+        with self.assertRaises(upstream_parse.DriftError) as caught:
+            upstream_forge._resolved_files(item | {"changed_files": 3}, fetch, files)
+        message = str(caught.exception)
+        self.assertIn(upstream_forge.pull_api_url(10), message)
+        self.assertIn("memoized file list is empty", message)
+        self.assertIn("3", message)
+        self.assertEqual(
+            upstream_forge._resolved_files(item | {"changed_files": True}, fetch, files), []
+        )
+        self.assertEqual(read, [f"{API}/pulls/10/files?limit=50&page=1"])
 
 
 class OversizedCandidateTest(unittest.TestCase):

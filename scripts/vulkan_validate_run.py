@@ -11,7 +11,9 @@ a 600-frame H.264 Vulkan decode. Under the 1024 soft RLIMIT_NOFILE default of
 systemd user units, validation runs exhaust descriptors and crash; see
 https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/13849. This
 runner raises the soft limit to the hard limit and refuses before FFmpeg starts
-when the limit stays below the required descriptor count.
+when the limit stays below the required descriptor count. The guard treats every
+load of VK_LAYER_KHRONOS_validation as a validation run, because GPU-assisted
+validation can be switched on by layer settings outside FFmpeg.
 
 Exit status: the child's status (128 + signal number when a signal ended it),
 2 on a usage error, 78 when RLIMIT_NOFILE stays below the need, 124 on timeout,
@@ -22,9 +24,10 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import subprocess  # nosec B404 - runner executes explicit caller argv without a shell.
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 try:
     import resource
@@ -32,8 +35,8 @@ except ImportError:
     # Windows has no RLIMIT_NOFILE; callers emit a HISS-21 skip notice.
     resource = None  # type: ignore[assignment]
 
-# 2660 open descriptors measured on an RTX 4090 (driver 620.85.02, 2026-12-06)
-# for a 600-frame H.264 Vulkan decode with debug=validate.
+# 2660 to 2697 descriptors measured on an RTX 4090 (driver 620.85.02,
+# 2026-12-06) whenever GPU-assisted validation runs.
 NOFILE_NEED = 4096
 ISSUE_URL = "https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/13849"
 EXIT_USAGE = 2
@@ -42,7 +45,9 @@ EXIT_TIMEOUT = 124
 EXIT_NOT_STARTED = 127
 DEFAULT_TIMEOUT_S = 3600
 
-VALIDATION_DEBUG_OPTS = frozenset({"debug=validate", "debug=1"})
+VALIDATION_LAYER = "VK_LAYER_KHRONOS_validation"
+LAYER_DEBUG_NAMES = frozenset({"validate", "printf", "practices"})
+LAYER_DEBUG_LEVELS = frozenset({1, 2, 3})
 SKIP_NO_RLIMIT_LINE = (
     "vulkan_validate_run: open-file guard skipped: no RLIMIT_NOFILE on this platform"
 )
@@ -52,20 +57,65 @@ class NofileError(RuntimeError):
     """Raised when RLIMIT_NOFILE cannot reach the descriptor count needed."""
 
 
+def _debug_loads_layer(value: str) -> bool:
+    """Return True when an FFmpeg Vulkan debug= value loads the validation layer."""
+    if value in LAYER_DEBUG_NAMES:
+        return True
+    try:
+        level = int(value)
+    except ValueError:
+        return False
+    return level in LAYER_DEBUG_LEVELS
+
+
 def _is_vulkan_validation_device(spec: str) -> bool:
-    """Return True when a -init_hw_device spec enables Vulkan validation."""
+    """Return True when a -init_hw_device spec loads the Vulkan validation layer."""
     head, sep, tail = spec.partition(":")
     if not sep or head.partition("=")[0] != "vulkan":
         return False
-    return any(opt in VALIDATION_DEBUG_OPTS for opt in tail.split(","))
+    for opt in tail.split(","):
+        key, eq, value = opt.partition("=")
+        if not eq:
+            continue
+        if key == "debug" and _debug_loads_layer(value):
+            return True
+        if key == "layers" and VALIDATION_LAYER in value.split("+"):
+            return True
+    return False
 
 
-def validation_requested(argv: Sequence[str]) -> bool:
-    """Return True when argv initializes a Vulkan device with validation enabled."""
+def _glob_matches_layer(glob: str) -> bool:
+    """Return True when one VK_LOADER_LAYERS_ENABLE glob matches the validation layer."""
+    token = glob.strip().lower()
+    if not token:
+        return False
+    if token in {"~all~", "~explicit~"}:
+        return True
+    layer = VALIDATION_LAYER.lower()
+    if len(token) >= 2 and token.startswith("*") and token.endswith("*"):
+        return token[1:-1] in layer
+    if token.startswith("*"):
+        return layer.endswith(token[1:])
+    if token.endswith("*"):
+        return layer.startswith(token[:-1])
+    return token == layer
+
+
+def _env_loads_layer(env: Mapping[str, str]) -> bool:
+    """Check loader env vars; VK_LOADER_LAYERS_DISABLE is ignored and never lowers the guard."""
+    instance_layers = env.get("VK_INSTANCE_LAYERS", "")
+    if instance_layers and VALIDATION_LAYER in instance_layers.replace(";", ":").split(":"):
+        return True
+    enabled = env.get("VK_LOADER_LAYERS_ENABLE", "")
+    return bool(enabled) and any(_glob_matches_layer(glob) for glob in enabled.split(","))
+
+
+def validation_requested(argv: Sequence[str], env: Mapping[str, str] | None = None) -> bool:
+    """Return True when argv or env loads the Vulkan validation layer."""
     for idx in range(len(argv) - 1):
         if argv[idx] == "-init_hw_device" and _is_vulkan_validation_device(argv[idx + 1]):
             return True
-    return False
+    return _env_loads_layer(os.environ if env is None else env)
 
 
 def _nofile_message(soft: int, hard: int, need: int, detail: str = "") -> str:
@@ -97,9 +147,13 @@ def ensure_nofile(need: int = NOFILE_NEED) -> int:
     return soft
 
 
-def guard_argv(argv: Sequence[str], need: int = NOFILE_NEED) -> None:
-    """Ensure RLIMIT_NOFILE meets need when argv enables Vulkan validation."""
-    if not validation_requested(argv):
+def guard_argv(
+    argv: Sequence[str],
+    need: int = NOFILE_NEED,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Ensure RLIMIT_NOFILE meets need when argv or env loads Vulkan validation."""
+    if not validation_requested(argv, env=env):
         return
     ensure_nofile(need)
     if resource is None:

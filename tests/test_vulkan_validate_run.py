@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import signal
 import subprocess  # nosec B404 - test fixture spawns runner subprocesses with explicit argv.
 import sys
@@ -194,39 +195,61 @@ class VulkanValidateRunTests(unittest.TestCase):
                 self.assertFalse(marker.exists())
 
     def test_t7_validation_requested(self) -> None:
-        """validation_requested matches only Vulkan -init_hw_device with debug=validate or 1."""
+        """validation_requested with empty env matches Vulkan debug 1..3/names and layers=."""
         true_specs = (
             "vulkan=vk:0,debug=validate",
             "vulkan=vk:0,debug=1",
             "vulkan:0,debug=validate",
+            "vulkan=vk:0,debug=printf",
+            "vulkan=vk:0,debug=2",
+            "vulkan=vk:0,debug=practices",
+            "vulkan=vk:0,debug=3",
+            "vulkan=vk:0,debug=0,layers=VK_LAYER_KHRONOS_validation",
+            "vulkan=vk:0,layers=VK_LAYER_A+VK_LAYER_KHRONOS_validation",
         )
         for spec in true_specs:
             self.assertTrue(
-                vulkan_validate_run.validation_requested(["ffmpeg", "-init_hw_device", spec]),
+                vulkan_validate_run.validation_requested(
+                    ["ffmpeg", "-init_hw_device", spec], env={}
+                ),
                 spec,
             )
         false_argvs = [
             ["ffmpeg", "-init_hw_device", "vulkan=vk:0"],
-            ["ffmpeg", "-init_hw_device", "vulkan=vk:0,debug=practices"],
+            ["ffmpeg", "-init_hw_device", "vulkan=vk:0,debug=0"],
+            ["ffmpeg", "-init_hw_device", "vulkan=vk:0,debug=4"],
             ["ffmpeg", "-init_hw_device", "vulkan=vk:0,debug=validated"],
+            ["ffmpeg", "-init_hw_device", "vulkan=vk:0,layers=VK_LAYER_KHRONOS_validation_x"],
+            ["ffmpeg", "-init_hw_device", "vulkan=vk:0,layers=vk_layer_khronos_validation"],
             ["ffmpeg", "-init_hw_device", "cuda=cu:0,debug=validate"],
             ["ffmpeg", "-init_hw_device"],
             ["ffmpeg", "-init_hw_device", "vulkan=vk:0", "-vf", "hqdn3d=debug=validate"],
         ]
         for argv in false_argvs:
-            self.assertFalse(vulkan_validate_run.validation_requested(argv), repr(argv))
+            self.assertFalse(vulkan_validate_run.validation_requested(argv, env={}), repr(argv))
 
     def test_t8_guard_argv(self) -> None:
-        """guard_argv invokes ensure_nofile once on validation argv, skips plain, and propagates."""
+        """guard_argv checks argv and explicit or inherited env, skips plain, and propagates."""
         valid_argv = ["ffmpeg", "-init_hw_device", "vulkan=vk:0,debug=validate"]
         plain_argv = ["ffmpeg", "-init_hw_device", "vulkan=vk:0"]
+        layer_env = {"VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation"}
         with unittest.mock.patch.object(
             vulkan_validate_run, "ensure_nofile", return_value=8192
         ) as mocked:
-            vulkan_validate_run.guard_argv(plain_argv)
+            vulkan_validate_run.guard_argv(plain_argv, env={})
             mocked.assert_not_called()
-            vulkan_validate_run.guard_argv(valid_argv, need=5000)
+            vulkan_validate_run.guard_argv(valid_argv, need=5000, env={})
             mocked.assert_called_once_with(5000)
+            mocked.reset_mock()
+            vulkan_validate_run.guard_argv(plain_argv, env=layer_env)
+            mocked.assert_called_once_with(vulkan_validate_run.NOFILE_NEED)
+            mocked.reset_mock()
+            with unittest.mock.patch.dict(os.environ, {}, clear=True):
+                vulkan_validate_run.guard_argv(plain_argv)
+            mocked.assert_not_called()
+            with unittest.mock.patch.dict(os.environ, layer_env, clear=True):
+                vulkan_validate_run.guard_argv(plain_argv)
+            mocked.assert_called_once_with(vulkan_validate_run.NOFILE_NEED)
         with (
             unittest.mock.patch.object(
                 vulkan_validate_run,
@@ -235,7 +258,7 @@ class VulkanValidateRunTests(unittest.TestCase):
             ),
             self.assertRaises(vulkan_validate_run.NofileError),
         ):
-            vulkan_validate_run.guard_argv(valid_argv)
+            vulkan_validate_run.guard_argv(valid_argv, env={})
 
     def _assert_guarded_and_plain(
         self,
@@ -293,6 +316,40 @@ class VulkanValidateRunTests(unittest.TestCase):
                 ["ffmpeg", "-init_hw_device", "vulkan=vk:0", "-f", "null", "-"]
             ),
         )
+
+    def test_t10_validation_requested_env(self) -> None:
+        """validation_requested matches VK_INSTANCE_LAYERS and VK_LOADER_LAYERS_ENABLE globs."""
+        plain_argv = ["ffmpeg", "-init_hw_device", "vulkan=vk:0"]
+        true_envs = (
+            {"VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation"},
+            {"VK_INSTANCE_LAYERS": "VK_LAYER_A:VK_LAYER_KHRONOS_validation"},
+            {"VK_INSTANCE_LAYERS": "VK_LAYER_A;VK_LAYER_KHRONOS_validation"},
+            {"VK_LOADER_LAYERS_ENABLE": "*validation"},
+            {"VK_LOADER_LAYERS_ENABLE": "VK_LAYER_KHRONOS_*"},
+            {"VK_LOADER_LAYERS_ENABLE": "*khronos_val*"},
+            {"VK_LOADER_LAYERS_ENABLE": "vk_layer_khronos_validation"},
+            {"VK_LOADER_LAYERS_ENABLE": "~all~"},
+            {"VK_LOADER_LAYERS_ENABLE": "~explicit~"},
+            {"VK_LOADER_LAYERS_ENABLE": "VK_LAYER_A,*validation"},
+        )
+        for env in true_envs:
+            self.assertTrue(
+                vulkan_validate_run.validation_requested(plain_argv, env=env), repr(env)
+            )
+        false_envs: tuple[dict[str, str], ...] = (
+            {},
+            {"VK_INSTANCE_LAYERS": ""},
+            {"VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation_x"},
+            {"VK_LOADER_LAYERS_ENABLE": ""},
+            {"VK_LOADER_LAYERS_ENABLE": "~implicit~"},
+            {"VK_LOADER_LAYERS_ENABLE": "VK_LAYER_VMAFX_fault"},
+            {"VK_LOADER_LAYERS_ENABLE": "*fault"},
+            {"VK_LOADER_LAYERS_ENABLE": "validation"},
+        )
+        for env in false_envs:
+            self.assertFalse(
+                vulkan_validate_run.validation_requested(plain_argv, env=env), repr(env)
+            )
 
 
 if __name__ == "__main__":

@@ -28,6 +28,67 @@ GREEN_24970_LINES = (
     "     * (VUID-VkImageMemoryBarrier2-image-09118): keep the current owner. */",
 )
 CODE_24970_LINE = "    if (new_qf == VK_QUEUE_FAMILY_IGNORED &&"
+CODE_AFTER_COMMENT_CASES: tuple[tuple[str, tuple[str, ...], int], ...] = (
+    ("inline_block_then_code", ("    /* note */ work();",) * 4, 0),
+    ("inline_block_only", ("    /* note */",) * 4, 1),
+    ("block_then_line_comment", ("    /* a */ // b",) * 4, 1),
+    (
+        "open_block_closed_with_code",
+        ("    /* a", "     * b", "     * c", "     */ work();"),
+        0,
+    ),
+    (
+        "reopened_block_after_close",
+        ("    /* a */ /* b", "     * c", "     * d", "     * e */"),
+        1,
+    ),
+)
+DECODED_HEADER_CASES: tuple[tuple[str, str, int, str | None], ...] = (
+    ("quoted_utf8", r'+++ "b/libavutil/\303\251.c"', 1, "libavutil/\u00e9.c"),
+    ("unquoted_space_tab", "+++ b/libavutil/a b.c\t", 1, "libavutil/a b.c"),
+    ("quoted_utf8_space_tab", '+++ "b/libavutil/\\303\\251 b.c"\t', 1, "libavutil/\u00e9 b.c"),
+    ("quoted_escapes", r'+++ "b/libavutil/a\tb\"c\\d.c"', 1, 'libavutil/a\tb"c\\d.c'),
+    ("raw_utf8_unquoted", "+++ b/libavutil/\u00e9.c", 1, "libavutil/\u00e9.c"),
+    ("quoted_non_c_suffix", r'+++ "b/tools/\303\251.py"', 0, None),
+)
+MALFORMED_HEADER_CASES: tuple[tuple[str, str], ...] = (
+    ("missing_closing_quote", '+++ "b/libavutil/x.c'),
+    ("unknown_escape", r'+++ "b/libavutil/\q.c"'),
+    ("octal_overflow", r'+++ "b/libavutil/\400.c"'),
+    ("short_octal", r'+++ "b/libavutil/\3.c"'),
+)
+
+
+def _diff_section(
+    file_path: str,
+    added_lines: tuple[str, ...] | list[str],
+    *,
+    start_line: int = 200,
+    new_file: bool = False,
+    plus_header: str | None = None,
+) -> list[str]:
+    """Build one unified-diff file section with accurate hunk line counts."""
+    target = f"+++ b/{file_path}" if plus_header is None else plus_header
+    head = f"diff --git a/{file_path} b/{file_path}"
+    if new_file:
+        return [
+            head,
+            "new file mode 100644",
+            "--- /dev/null",
+            target,
+            f"@@ -0,0 +1,{len(added_lines)} @@",
+            *(f"+{line}" for line in added_lines),
+        ]
+    new_count = 2 + len(added_lines)
+    return [
+        head,
+        f"--- a/{file_path}",
+        target,
+        f"@@ -{start_line},2 +{start_line},{new_count} @@ static int transfer_image(void)",
+        " int before = 0;",
+        *(f"+{line}" for line in added_lines),
+        " return before;",
+    ]
 
 
 def _format_patch(
@@ -36,8 +97,16 @@ def _format_patch(
     *,
     start_line: int = 200,
     new_file: bool = False,
+    plus_header: str | None = None,
 ) -> str:
     """Build a minimal git format-patch document with accurate hunk line counts."""
+    section = _diff_section(
+        file_path,
+        added_lines,
+        start_line=start_line,
+        new_file=new_file,
+        plus_header=plus_header,
+    )
     header = [
         "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001",
         "From: Fixture <fixture@invalid>",
@@ -48,27 +117,19 @@ def _format_patch(
         "---",
         f" {file_path} | {len(added_lines)} +",
         "",
-        f"diff --git a/{file_path} b/{file_path}",
     ]
-    if new_file:
-        hunk = [
-            "new file mode 100644",
-            "--- /dev/null",
-            f"+++ b/{file_path}",
-            f"@@ -0,0 +1,{len(added_lines)} @@",
-            *(f"+{line}" for line in added_lines),
-        ]
-    else:
-        new_count = 2 + len(added_lines)
-        hunk = [
-            f"--- a/{file_path}",
-            f"+++ b/{file_path}",
-            f"@@ -{start_line},2 +{start_line},{new_count} @@ static int transfer_image(void)",
-            " int before = 0;",
-            *(f"+{line}" for line in added_lines),
-            " return before;",
-        ]
-    return "\n".join([*header, *hunk, "-- ", "2.47.0", ""])
+    return "\n".join([*header, *section, "-- ", "2.47.0", ""])
+
+
+def _two_file_patch(
+    first: tuple[str, list[str]], second: tuple[str, list[str]], *, start_line: int = 200
+) -> str:
+    """Build a two-file patch document for multi-path grandfathering checks."""
+    sections = [
+        *_diff_section(first[0], first[1], start_line=start_line),
+        *_diff_section(second[0], second[1], start_line=start_line),
+    ]
+    return "\n".join(["Subject: [PATCH] vulkan: two files", "---", *sections, "-- ", "2.47.0", ""])
 
 
 def _noisy_non_hunk_patch(noise: tuple[str, ...]) -> str:
@@ -137,14 +198,16 @@ class CommentBlocksTest(unittest.TestCase):
 
     def run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         """Run scripts/comment_blocks.py with cwd at the fixture repository."""
+        env = isolated_git_environment()
+        env["PYTHONIOENCODING"] = "utf-8"
         return subprocess.run(  # nosec B603 - fixed Python executable and local script path.
             [sys.executable, str(SCRIPT), *args],
             cwd=self.root,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=False,
             timeout=30,
-            env=isolated_git_environment(),
+            env=env,
         )
 
     def stage_patch(
@@ -352,6 +415,96 @@ class CommentBlocksTest(unittest.TestCase):
         self.assertEqual(green.returncode, 0, green.stdout)
         bad = self.run_cli("range", "--tree", str(tree), "--base", "deadbeefdeadbeef")
         self.assertEqual(bad.returncode, 2)
+
+    def test_code_after_comment_is_not_comment_only(self) -> None:
+        """Code following a closed comment ends the run while comment-only tails count."""
+        for label, lines, expected_rc in CODE_AFTER_COMMENT_CASES:
+            with self.subTest(case=label):
+                self.stage_patch("0002-tail", _format_patch("libavutil/mem.c", lines))
+                result = self.run_cli("patches", "--base", "HEAD")
+                self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
+
+    def test_quoted_and_tab_path_headers_are_decoded(self) -> None:
+        """Quoted and TAB-terminated +++ headers decode before suffix filtering."""
+        lines = [*_block_lines(4), CODE_24970_LINE]
+        for label, header, expected_rc, expected_path in DECODED_HEADER_CASES:
+            with self.subTest(case=label):
+                patch_text = _format_patch("libavutil/mem.c", lines, plus_header=header)
+                rel_patch = self.stage_patch("0002-hdr", patch_text)
+                result = self.run_cli("patches", "--base", "HEAD")
+                self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
+                if expected_path is not None:
+                    self.assertIn(f"{rel_patch}: {expected_path}:", result.stdout)
+
+    def test_malformed_quoted_path_exits_two(self) -> None:
+        """Malformed C-quoted +++ headers fail closed with exit status 2."""
+        lines = [*_block_lines(4), CODE_24970_LINE]
+        for label, header in MALFORMED_HEADER_CASES:
+            with self.subTest(case=label):
+                patch_text = _format_patch("libavutil/mem.c", lines, plus_header=header)
+                self.stage_patch("0002-bad", patch_text)
+                result = self.run_cli("patches", "--base", "HEAD")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertTrue(result.stderr.startswith("comment_blocks:"), result.stderr)
+
+    def test_range_reports_quoted_and_spaced_paths(self) -> None:
+        """The range subcommand decodes quoted UTF-8 and TAB-terminated spaced paths."""
+        with tempfile.TemporaryDirectory() as raw_dir:
+            tree = Path(raw_dir)
+            run_git(tree, "init", "-q", preserve_config=True)
+            targets = ("libavutil/\u00e9.c", "libavutil/a b.c")
+            (tree / "libavutil").mkdir()
+            for rel in targets:
+                (tree / rel).write_text("int sample(void) {\n    return 0;\n}\n", encoding="utf-8")
+            run_git(tree, "add", *targets, preserve_config=True)
+            run_git(tree, "commit", "-qm", "base", preserve_config=True)
+            base_rev = run_git(tree, "rev-parse", "HEAD", preserve_config=True)
+            updated = "\n".join(
+                ["int sample(void) {", *_block_lines(4), "    int v = 1;", "    return v;", "}", ""]
+            )
+            for rel in targets:
+                (tree / rel).write_text(updated, encoding="utf-8")
+            run_git(tree, "add", *targets, preserve_config=True)
+            run_git(tree, "commit", "-qm", "add comments", preserve_config=True)
+            result = self.run_cli("range", "--tree", str(tree), "--base", base_rev)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            for rel in targets:
+                with self.subTest(path=rel):
+                    self.assertIn(
+                        f"{rel}:2: plain comment block of 4 lines exceeds 3", result.stdout
+                    )
+
+    def test_grandfathering_counts_each_identical_block(self) -> None:
+        """One committed violation exempts at most one identical block at the same path."""
+        one_block = [*RED_24970_LINES, CODE_24970_LINE]
+        two_blocks = [*one_block, *one_block]
+        initial = _format_patch("libavutil/vulkan.c", one_block, start_line=100)
+        self.stage_patch("0002-count", initial)
+        run_git(self.root, "commit", "-qm", "one grandfathered block", preserve_config=True)
+        twice = _format_patch("libavutil/vulkan.c", two_blocks, start_line=100)
+        self.stage_patch("0002-count", twice)
+        with self.subTest(case="duplicate_at_same_path"):
+            dup = self.run_cli("patches", "--base", "HEAD")
+            self.assertEqual(dup.returncode, 1, dup.stdout + dup.stderr)
+            self.assertIn("findings 1", dup.stdout)
+        run_git(self.root, "commit", "-qm", "two grandfathered blocks", preserve_config=True)
+        with self.subTest(case="two_shifted_pass"):
+            shifted_patch = _format_patch("libavutil/vulkan.c", two_blocks, start_line=260)
+            self.stage_patch("0002-count", shifted_patch)
+            shifted = self.run_cli("patches", "--base", "HEAD")
+            self.assertEqual(shifted.returncode, 0, shifted.stdout + shifted.stderr)
+        with self.subTest(case="moved_to_other_source_path"):
+            split_patch = _two_file_patch(
+                ("libavutil/vulkan.c", one_block),
+                ("libavutil/hwcontext.c", one_block),
+                start_line=260,
+            )
+            rel_patch = self.stage_patch("0002-count", split_patch)
+            split = self.run_cli("patches", "--base", "HEAD")
+            self.assertEqual(split.returncode, 1, split.stdout + split.stderr)
+            self.assertIn("findings 1", split.stdout)
+            self.assertIn(f"{rel_patch}: libavutil/hwcontext.c:", split.stdout)
+            self.assertNotIn("libavutil/vulkan.c:", split.stdout)
 
 
 if __name__ == "__main__":

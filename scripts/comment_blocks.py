@@ -10,10 +10,10 @@
 
 A block is a maximal run of consecutive added comment-only lines starting with
 `//` or `/*`, or continuing while a `/*` opened earlier in the same run remains
-open until `*/` (trailing comments after code do not count). Plain blocks fail
-above 3 lines and doxygen blocks (`/**`) fail above 6 lines; licence headers
-are exempt. Exit status: 0 when clean, 1 for findings, 2 for usage, Git, or
-file errors.
+open until `*/`; a line counts only when it holds nothing but comments and
+whitespace. Plain blocks fail above 3 lines and doxygen blocks (`/**`) fail
+above 6 lines; licence headers are exempt. Exit status: 0 when clean, 1 for
+findings, 2 for usage, Git, or file errors.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import tomllib
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +41,18 @@ UPSTREAM_BOUND_STATUSES = ("unsubmitted", "submitted")
 SKIPPED_STATUSES = ("merged", "rejected")
 EXEMPT_MARKERS = ("This file is part of FFmpeg", "SPDX-License-Identifier")
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_OCTAL_DIGITS = "01234567"
+_C_ESCAPES: dict[str, int] = {
+    "a": 0x07,
+    "b": 0x08,
+    "f": 0x0C,
+    "n": 0x0A,
+    "r": 0x0D,
+    "t": 0x09,
+    "v": 0x0B,
+    "\\": 0x5C,
+    '"': 0x22,
+}
 
 
 @dataclass(frozen=True)
@@ -110,6 +123,29 @@ def _validate_rev(rev: str, flag: str) -> None:
         raise ValueError(f"{flag} requires a revision name, got {rev!r}")
 
 
+def _comment_tail(text: str, open_at_start: bool) -> tuple[bool, bool]:
+    """Scan stripped line text and return (comment_only, open_at_end)."""
+    in_block = open_at_start
+    index = 0
+    while index < len(text):
+        if in_block:
+            close = text.find("*/", index)
+            if close < 0:
+                return True, True
+            in_block = False
+            index = close + 2
+        elif text[index].isspace():
+            index += 1
+        elif text.startswith("//", index):
+            return True, False
+        elif text.startswith("/*", index):
+            in_block = True
+            index += 2
+        else:
+            return False, False
+    return True, in_block
+
+
 def _consume_added_line(
     run: _RunState, path: str | None, line_no: int, content: str, out: list[CommentBlock]
 ) -> None:
@@ -118,15 +154,15 @@ def _consume_added_line(
         return
     stripped = content.strip()
     if run.open_block:
-        run.append(line_no, stripped, False, "*/" not in stripped)
-        return
-    if stripped.startswith("//"):
-        run.append(line_no, stripped, False, False)
-        return
-    if stripped.startswith("/*"):
-        opens = "*/" not in stripped[2:]
-        run.append(line_no, stripped, stripped.startswith("/**"), opens)
-        return
+        comment_only, opens = _comment_tail(stripped, True)
+        if comment_only:
+            run.append(line_no, stripped, False, opens)
+            return
+    elif stripped.startswith(("//", "/*")):
+        comment_only, opens = _comment_tail(stripped, False)
+        if comment_only:
+            run.append(line_no, stripped, stripped.startswith("/**"), opens)
+            return
     run.flush(path, out)
 
 
@@ -152,6 +188,53 @@ def _step_hunk(state: _DiffState, run: _RunState, line: str, out: list[CommentBl
         run.flush(state.path, out)
 
 
+def _decode_escape(quoted: str, index: int) -> tuple[int, int]:
+    """Decode one backslash escape at index in quoted; return (byte, width)."""
+    if index + 1 >= len(quoted):
+        raise ValueError(f"unterminated escape in diff path: {quoted!r}")
+    esc = quoted[index + 1]
+    if esc in _C_ESCAPES:
+        return _C_ESCAPES[esc], 2
+    octal = quoted[index + 1 : index + 4]
+    if esc in "0123" and len(octal) == 3 and all(ch in _OCTAL_DIGITS for ch in octal):
+        return int(octal, 8), 4
+    raise ValueError(f"invalid escape in diff path: {quoted!r}")
+
+
+def _unquote_c_path(quoted: str) -> str:
+    """Decode a C-quoted Git header token into a filesystem path string."""
+    out = bytearray()
+    index = 1
+    while index < len(quoted):
+        ch = quoted[index]
+        if ch == '"':
+            if index != len(quoted) - 1:
+                raise ValueError(f"trailing characters after quoted diff path: {quoted!r}")
+            return os.fsdecode(bytes(out))
+        if ch == "\\":
+            byte, width = _decode_escape(quoted, index)
+            out.append(byte)
+            index += width
+        else:
+            out.extend(ch.encode("utf-8"))
+            index += 1
+    raise ValueError(f"unterminated quoted diff path: {quoted!r}")
+
+
+def _destination_path(line: str) -> str | None:
+    """Extract and filter the destination path from a +++ diff header line."""
+    raw = line[4:]
+    if raw == "/dev/null":
+        return None
+    if raw.endswith("\t"):
+        raw = raw[:-1]
+    decoded = _unquote_c_path(raw) if raw.startswith('"') else raw
+    if not decoded.startswith("b/"):
+        return None
+    candidate = decoded[2:]
+    return candidate if candidate.endswith(COMMENT_SUFFIXES) else None
+
+
 def _step_header(state: _DiffState, run: _RunState, line: str, out: list[CommentBlock]) -> None:
     """Update file or hunk state for one line outside a hunk body."""
     if line.startswith("diff --git "):
@@ -161,12 +244,8 @@ def _step_header(state: _DiffState, run: _RunState, line: str, out: list[Comment
         return
     if not state.in_diff:
         return
-    if line == "+++ /dev/null":
-        state.path = None
-        return
-    if line.startswith("+++ b/"):
-        candidate = line[6:]
-        state.path = candidate if candidate.endswith(COMMENT_SUFFIXES) else None
+    if line.startswith("+++ "):
+        state.path = _destination_path(line)
         return
     match = HUNK_RE.match(line)
     if match:
@@ -280,19 +359,22 @@ def sidecar_status(patch_path: str) -> str | None:
 
 
 def _patch_findings(base: str, old_path: str | None, new_path: str) -> list[str]:
-    """Return new findings in new_path excluding grandfathered old findings."""
+    """Return findings in new_path; one old block exempts one identical new block."""
     new_text = Path(new_path).read_text(encoding="utf-8")
     old_text = (
         ""
         if old_path is None
         else git("show", f"{base}:{old_path}").decode("utf-8", errors="replace")
     )
-    old_keys = {(block.path, block.text) for block in find_violations(old_text)}
-    return [
-        format_finding(block, new_path)
-        for block in find_violations(new_text)
-        if (block.path, block.text) not in old_keys
-    ]
+    remaining = Counter((block.path, block.text) for block in find_violations(old_text))
+    findings: list[str] = []
+    for block in find_violations(new_text):
+        key = (block.path, block.text)
+        if remaining[key] > 0:
+            remaining[key] -= 1
+        else:
+            findings.append(format_finding(block, new_path))
+    return findings
 
 
 def run_patches(base_ref: str) -> int:

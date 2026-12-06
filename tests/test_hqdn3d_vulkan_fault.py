@@ -40,6 +40,7 @@ import unittest.mock
 from dataclasses import dataclass
 from pathlib import Path
 
+from scripts import vulkan_validate_run
 from tests import helpers
 
 FFMPEG, DEVICE = helpers.device_environment("VK")
@@ -221,6 +222,7 @@ def run_fault(binary: str, device: str, layer_dir: Path, fault: str) -> FaultRun
         "-",
     ]
     env = _fault_environment(layer_dir, fault)
+    vulkan_validate_run.guard_argv(cmd, env=env)
     try:
         done = subprocess.run(  # nosec B603 - explicit FFmpeg binary and fixed filter graph.
             cmd, env=env, capture_output=True, timeout=DEADLINE, check=False
@@ -266,6 +268,51 @@ class FaultEnvironmentTest(unittest.TestCase):
         self.assertEqual(env["VK_ADD_LAYER_PATH"], str(layer_dir))
         self.assertEqual(env["VK_LOADER_LAYERS_ENABLE"], LAYER_NAME)
         self.assertEqual(env["VMAFX_VK_FAULT"], "")
+
+    def test_run_fault_guards_validation_device_before_subprocess(self) -> None:
+        """Refuse before starting FFmpeg when the device spec enables validation."""
+        done = subprocess.CompletedProcess([], 0, b"", b"")
+        with (
+            unittest.mock.patch.dict(os.environ, {}, clear=True),
+            unittest.mock.patch.object(
+                vulkan_validate_run,
+                "ensure_nofile",
+                side_effect=vulkan_validate_run.NofileError("planted"),
+            ),
+            unittest.mock.patch.object(subprocess, "run", return_value=done) as mock_run,
+        ):
+            with self.assertRaises(vulkan_validate_run.NofileError):
+                run_fault("ffmpeg", "0,debug=validate", Path("fault-layer"), "")
+            mock_run.assert_not_called()
+
+    def _run_fault_under(
+        self, environ: dict[str, str]
+    ) -> tuple[unittest.mock.MagicMock, unittest.mock.MagicMock]:
+        """Run run_fault under a clean caller environment and return the guard and run mocks."""
+        done = subprocess.CompletedProcess([], 0, b"", b"")
+        with (
+            unittest.mock.patch.dict(os.environ, environ, clear=True),
+            unittest.mock.patch.object(
+                vulkan_validate_run, "ensure_nofile", return_value=8192
+            ) as mock_ensure,
+            unittest.mock.patch.object(subprocess, "run", return_value=done) as mock_run,
+        ):
+            run_fault("ffmpeg", "0", Path("fault-layer"), "")
+        return mock_ensure, mock_run
+
+    def test_run_fault_guards_inherited_instance_layers(self) -> None:
+        """Check the open-file limit when VK_INSTANCE_LAYERS enables the validation layer."""
+        mock_ensure, mock_run = self._run_fault_under(
+            {"VK_INSTANCE_LAYERS": "VK_LAYER_KHRONOS_validation"}
+        )
+        mock_ensure.assert_called_once_with(vulkan_validate_run.NOFILE_NEED)
+        mock_run.assert_called_once()
+
+    def test_run_fault_ignores_overwritten_caller_layers_enable(self) -> None:
+        """Skip the open-file guard when the fault environment replaces VK_LOADER_LAYERS_ENABLE."""
+        mock_ensure, mock_run = self._run_fault_under({"VK_LOADER_LAYERS_ENABLE": "*validation"})
+        mock_ensure.assert_not_called()
+        mock_run.assert_called_once()
 
 
 class FaultRuleTest(unittest.TestCase):

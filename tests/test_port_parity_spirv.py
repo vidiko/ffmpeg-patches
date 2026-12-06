@@ -591,6 +591,7 @@ class CpuForInitOverwriteTest(unittest.TestCase):
             "v = src[0], (void)sizeof _Generic(0, default: (v = flags))",
             "v = src[0], (void)sizeof arr[(v = flags)]",
             "v = src[0], (void)sizeof (arr)[(v = flags)]",
+            "v = src[0], (void)sizeof (arr) [(v = flags)] ",
             "v = src[0], (void)sizeof *g((v = flags))",
         )
         for init in inits:
@@ -661,9 +662,12 @@ class CpuForInitOverwriteTest(unittest.TestCase):
 
     def test_write_in_a_variable_length_array_bound_drops_the_binding(self) -> None:
         """sizeof evaluates an operand of variable length array type (C11 6.5.3.4p2); a bound
-        that holds an assignment is no integer constant expression (C11 6.6p3)."""
+        that holds an assignment is no integer constant expression (C11 6.6p3). Space after the
+        group does not change its end."""
         inits = (
             "v = src[0], (void)sizeof(int[(v = flags)])",
+            "v = src[0], (void)sizeof(int[(v = flags)]) ",
+            "v = src[0], (void)sizeof(int[(v = flags)])\t",
             "v = src[0], (void)sizeof(unsigned char[(v = flags)])",
             "v = src[0], (void)sizeof (int[2][(v = flags)])",
             "v = src[0], (void)sizeof(struct s[(v = flags)])",

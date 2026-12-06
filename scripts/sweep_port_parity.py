@@ -683,12 +683,12 @@ def _unparenthesized_operands(statement: str, floor: int, end: int) -> dict[int,
 def _unary_operand_end(statement: str, start: int, end: int) -> int:
     """Return where the unary operand starting at start ends (C11 6.5.3): prefix operators,
     then a name, constant or bracket group with its postfix brackets, calls, member accesses
-    and ++ or --; a name after a group is the operand of a cast. A span that runs long only
-    makes more writes count for nothing."""
+    and ++ or --; a name after a group is the operand of a cast. The end excludes trailing
+    space. A span that runs long only makes more writes count for nothing."""
     index, need = start, True
     for _ in range(end - start):
-        index = _skip_space(statement, index, end)
-        step = _operand_step(statement, index, end, need) if index < end else None
+        token = _skip_space(statement, index, end)
+        step = _operand_step(statement, token, end, need) if token < end else None
         if step is None:
             return index
         index, need = step

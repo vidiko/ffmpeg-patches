@@ -139,5 +139,49 @@ class Candidate(unittest.TestCase):
         self.assertEqual((row["error"], row["pass"]), ("ffmpeg exit 187", False))
 
 
+class VulkanGuard(unittest.TestCase):
+    """Open-file guard wiring for dump_samples and timed_run."""
+
+    def _assert_guard(self, call) -> None:
+        """Assert call refuses validation pre before subprocess work and allows plain pre."""
+        valid_pre = ["-init_hw_device", "vulkan=vk:0,debug=validate"]
+        plain_pre = ["-init_hw_device", "vulkan=vk:0"]
+        done: subprocess.CompletedProcess[bytes] = subprocess.CompletedProcess([], 0)
+        with (
+            unittest.mock.patch.object(
+                tp.vulkan_validate_run,
+                "ensure_nofile",
+                side_effect=tp.vulkan_validate_run.NofileError("planted"),
+            ),
+            unittest.mock.patch.object(tp.subprocess, "run", return_value=done) as mock_run,
+            unittest.mock.patch.object(tp.subprocess, "Popen") as mock_popen,
+            unittest.mock.patch.object(tp, "vram_mib", return_value=None) as mock_vram,
+        ):
+            with self.assertRaises(tp.vulkan_validate_run.NofileError):
+                call(valid_pre)
+            mock_run.assert_not_called()
+            mock_popen.assert_not_called()
+            mock_vram.assert_not_called()
+        with (
+            unittest.mock.patch.dict("os.environ", clear=True),
+            unittest.mock.patch.object(tp.vulkan_validate_run, "ensure_nofile") as mock_ensure,
+            unittest.mock.patch.object(tp.subprocess, "run", return_value=done) as mock_run,
+            unittest.mock.patch.object(tp, "vram_mib", return_value=None),
+        ):
+            call(plain_pre)
+            mock_ensure.assert_not_called()
+            mock_run.assert_called_once()
+
+    def test_dump_samples_vulkan_guard(self) -> None:
+        """dump_samples refuses before subprocess.run on validation pre and skips plain pre."""
+        self._assert_guard(
+            lambda pre: tp.dump_samples("ffmpeg", pre, "clip.mp4", "null", Path("out.rgb"))
+        )
+
+    def test_timed_run_vulkan_guard(self) -> None:
+        """timed_run refuses before vram_mib, Popen, and subprocess.run, and skips plain pre."""
+        self._assert_guard(lambda pre: tp.timed_run("ffmpeg", pre, "clip.mp4", "null", Path(".")))
+
+
 if __name__ == "__main__":
     unittest.main()

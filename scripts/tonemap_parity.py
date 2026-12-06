@@ -35,6 +35,13 @@ from pathlib import Path
 
 import numpy as np
 
+# Ensure repository root is on sys.path for test/tool imports
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts import vulkan_validate_run  # noqa: E402
+
 STEP = 30
 RUN_TIMEOUT_S = 1800
 PROBE_TIMEOUT_S = 60
@@ -133,6 +140,7 @@ def frame_size(ffprobe: str, clip: str) -> tuple[int, int]:
 
 
 def dump_samples(ffmpeg: str, pre: list[str], clip: str, vf: str, out: Path) -> None:
+    """Decode every STEP-th filtered frame of clip into raw RGB24 samples at out."""
     chain = f"{vf},select='not(mod(n\\,{STEP}))',{TO_RGB}"
     cmd = [
         ffmpeg,
@@ -151,6 +159,7 @@ def dump_samples(ffmpeg: str, pre: list[str], clip: str, vf: str, out: Path) -> 
         "rawvideo",
         str(out),
     ]
+    vulkan_validate_run.guard_argv(cmd)
     subprocess.run(  # nosec B603 - measurement argv is assembled from validated inputs.
         cmd, check=True, timeout=RUN_TIMEOUT_S
     )
@@ -179,6 +188,22 @@ def vram_mib() -> int | None:
 
 def timed_run(ffmpeg: str, pre: list[str], clip: str, vf: str, work: Path) -> dict:
     """Wall time of a full run; peak VRAM from nvidia-smi sampled every 100 ms."""
+    cmd = [
+        ffmpeg,
+        "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "error",
+        *pre,
+        "-i",
+        clip,
+        "-vf",
+        vf,
+        "-f",
+        "null",
+        "-",
+    ]
+    vulkan_validate_run.guard_argv(cmd)
     idle = vram_mib()
     log = work / "vram.txt"
     smi = None
@@ -196,21 +221,6 @@ def timed_run(ffmpeg: str, pre: list[str], clip: str, vf: str, work: Path) -> di
                 ],
                 stdout=fh,
             )
-    cmd = [
-        ffmpeg,
-        "-hide_banner",
-        "-nostats",
-        "-loglevel",
-        "error",
-        *pre,
-        "-i",
-        clip,
-        "-vf",
-        vf,
-        "-f",
-        "null",
-        "-",
-    ]
     t0 = time.monotonic()
     rc = subprocess.run(  # nosec B603 - benchmark argv is assembled from validated inputs.
         cmd, check=False, timeout=RUN_TIMEOUT_S

@@ -127,6 +127,7 @@ classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
 | `upstream-contributions.json` | Upstream pull-request records and states; source of the contributions table |
 | `scripts/series.py` | `check`, `apply`, `export`, the `coverage` and `warnings` gates, the `contributions` table and release `notes` |
 | `scripts/upstream_drift.py` | Compares `upstream-contributions.json` with the FFmpeg forge |
+| `scripts/upstream_conflicts.py` | Lists own open forge pulls whose mergeable flag is false |
 | `scripts/upstream_links.py` | Fills linked upstream issues and related pulls, and checks open pulls for overlaps |
 | `scripts/upstream_links_parse.py` | Parses upstream records, issue references and overlap evidence |
 | `scripts/upstream_links_forge.py` | Fetches forge pages within request and scan limits |
@@ -134,6 +135,7 @@ classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
 | `scripts/upstream_links_manifest.py` | Fills and atomically publishes contribution manifests |
 | `scripts/consumer_stacks.py` | Applies each consumer's patch stack on top of the applied series |
 | `scripts/graph_check.py` | Reports conversion filters FFmpeg inserted on its own into a filtergraph |
+| `scripts/vulkan_validate_run.py` | Runs FFmpeg under Vulkan validation with the open-file limit it needs |
 | `scripts/tonemap_parity.py` | Colour difference, time and VRAM of tone-map filter chains against `vf_libplacebo` (ADR-0002) |
 
 Metadata keys:
@@ -343,6 +345,30 @@ python3 scripts/graph_check.py graphs.json --allow aresample
 `tests/test_graph_check.py` runs it on two real dumps, one with an
 `auto_scale_0` and one without.
 
+### Vulkan validation runs
+
+A 600-frame H.264 Vulkan decode with `debug=validate` peaks at 2660 open file
+descriptors against the 1024 soft `RLIMIT_NOFILE` default of systemd user
+units, crashing inside the validation layer
+(<https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/13849>).
+
+```sh
+python3 scripts/vulkan_validate_run.py -- ffmpeg -init_hw_device vulkan=vk:0,debug=validate -hwaccel vulkan -hwaccel_device vk -i clip.mp4 -f framemd5 out.framemd5
+```
+
+The runner raises the soft limit to the hard limit before FFmpeg starts, exits
+78 below 4096 descriptors (raise the hard limit with `LimitNOFILE=` in the
+systemd unit or `ulimit -Hn` in the parent shell), and exits 124 on timeout.
+`scripts/measure_hqdn3d.py`, the `hqdn3d` test helpers,
+`scripts/tonemap_parity.py` and the `hqdn3d` fault test apply the same guard
+(requiring `NOFILE_NEED` in `scripts/vulkan_validate_run.py`) on every load of
+`VK_LAYER_KHRONOS_validation`: `debug=validate`, `printf` or `practices` or
+`1` to `3`, `layers=VK_LAYER_KHRONOS_validation`, the layer named in
+`VK_INSTANCE_LAYERS`, or a matching `VK_LOADER_LAYERS_ENABLE` glob including
+`~all~`. GPU-assisted validation switched on by
+`VK_KHRONOS_VALIDATION_GPUAV_ENABLE=1` reached 2660 descriptors with
+`debug=printf`, so every load of the layer counts as a validation run.
+
 ### Tone-map parity
 
 [ADR-0002](docs/adr/0002-dovi-reshape-and-tone-mapping.md) lets a tone-map path
@@ -412,6 +438,8 @@ https://github.com/vidiko/ffmpeg-patches/actions/workflows/consumers.yml),
 https://github.com/vidiko/ffmpeg-patches/actions/workflows/master.yml),
 [Upstream Drift](
 https://github.com/vidiko/ffmpeg-patches/actions/workflows/upstream.yml),
+[Upstream Conflicts](
+https://github.com/vidiko/ffmpeg-patches/actions/workflows/upstream-conflicts.yml),
 [Release](
 https://github.com/vidiko/ffmpeg-patches/actions/workflows/release.yml),
 and [Scanners](
@@ -464,7 +492,7 @@ without a series patch is a change the series does not carry.
 | --- | --- | --- | --- | --- |
 | [24045](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24045) | `master` | merged 2026-08-07 (`63d0237033cc`), in no release yet | avutil/hwcontext_vulkan: Query export support with the real image flags | 0035 |
 | [24835](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24835) | `master` | merged 2026-10-19 (`fd9a8f25a07b`), in no release yet | avfilter/vf_tonemap_opencl: zero the peak detection buffer | 0016 |
-| [24970](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24970) | `master` | open | avutil/vulkan: don't release frames to VK_QUEUE_FAMILY_IGNORED | 0001 |
+| [24970](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24970) | `master` | merged 2026-12-05 (`b4379bc26349`), in no release yet | avutil/vulkan: don't release frames to VK_QUEUE_FAMILY_IGNORED | 0001 |
 | [24973](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24973) | `master` | open | avfilter/vf_libvmaf: fix error paths (frame leak, frame count, uninitialized score, CUDA context) | 0042 |
 | [24974](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24974) | `master` | merged 2026-10-20 (`2a8c6d30b934`), in no release yet | avcodec/av1dec: remove the coding bias from exported chroma grain params | none |
 | [24975](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24975) | `release/9.0` | merged 2026-10-12 (`7e93014c5bbb`), in no release yet | [release/9.0] hwcontext_vulkan: only originate host image layout transitions from copyable layouts | none |
@@ -503,7 +531,7 @@ without a series patch is a change the series does not carry.
 | [25879](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25879) | `master` | open | avfilter/vf_hqdn3d_vulkan: add a Vulkan hqdn3d filter | 0023 |
 | [25885](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25885) | `master` | open | avfilter/vf_tonemap: add the bt2408_hable tone map | 0012, 0013 |
 
-State read from the FFmpeg forge on 2026-11-24.
+State read from the FFmpeg forge on 2026-12-05.
 <!-- upstream-contributions:end -->
 
 A pull request against a release branch is a backport. It reaches a pinned
@@ -544,6 +572,20 @@ Changes appear in its job summary and the `upstream-drift` artifact as
 `upstream-drift.patch`; the job fails whenever changes need review or drift
 remains. Apply the downloaded patch with `git apply upstream-drift.patch`,
 review it and submit the update through the usual pull request process.
+
+Run `python3 scripts/upstream_conflicts.py` to list the own open pull requests
+(filtered by poster for the configured login) that the FFmpeg forge marks as
+not mergeable. It prints one line per pull and exits 1 when any is found. The
+live scan reads at most 5 pages; a listing longer than one page is read twice,
+and the two reads are compared on pull number, `mergeable`, `head.ref`, URL and
+poster; any difference or a repeated pull exits 2, as do settings, network and
+incomplete-listing errors. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN`,
+reads one regular file of at most 16 MiB and makes no network or keyring
+access. A pull read right after a push can transiently report `mergeable` as
+false while the forge still checks it, so rerun before rebasing. The upstream
+conflicts workflow (`upstream-conflicts.yml`) runs this check every six hours
+and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable, and a
+red run names the pulls to rebase.
 
 Each contribution record in `upstream-contributions.json` may also carry two
 optional lists that do not change the README table:
@@ -594,7 +636,7 @@ open candidates remain eligible when their updates fall inside the run window
 and at or after that own opening. Every remaining candidate can
 match files even when its subject differs. Existing related
 records are retained; skipped candidates produce no new records.
-When a candidate's file listing is incomplete at the 1000-name or 20-page
+When a candidate's file listing is incomplete at the 1500-name or 30-page
 limit without a proven shared file, `fill --dry-run`, `fill` and `check` print
 its pull number, the number of files read and `same-files undecided`; it is
 not recorded as a relation, and `check` exits 1 for the undecided comparison.
@@ -606,7 +648,7 @@ entry's `rel` parameter is read independently of parameter order, case and
 quoting, with space-separated relation values. Only the exact `next` relation
 continues; unknown relations still prove completion. An entry without `rel`
 supplies no relation evidence. A short nonempty page alone never proves
-completion; the next page is read within the 20-page budget.
+completion; the next page is read within the 30-page budget.
 At exactly the name cap, an available extra page is read without retaining more
 names: empty proves completion and more names prove overflow. If all file pages
 are used without completion evidence, external candidates remain undecided and
@@ -632,8 +674,8 @@ narrow a check's candidate window with `check --since YYYY-MM-DD`
 (`check_window` in `scripts/upstream_links.py`), or add check targets with
 `check --pull N` (`_check_targets` in `scripts/upstream_links.py`).
 Both commands derive their request cap as
-`N + 20 + (N + 1000) * 20` from the own-pull count, 20 list pages, 1000
-candidate rows and 20 file pages per pull. Before reading files, a progress
+`N + 20 + (N + 1000) * 30` from the own-pull count, 20 list pages, 1000
+candidate rows and 30 file pages per pull. Before reading files, a progress
 line gives the candidate count, expected requests assuming one file page per
 pull and a file-page upper bound.
 The monotonic `SCAN_BUDGET_SECONDS` budget is 1800 seconds for network waits
@@ -701,7 +743,7 @@ removal occurs. Other writers must coordinate
 with that lock to exclude edits during the final compare-and-replace step.
 Missing or malformed decision fields, responses over 16 MiB, titles or paths
 over 4096 characters, names over 256 characters, bodies over 256 Ki characters,
-inline file lists over 2000 names, duplicate JSON keys, and JSON objects over
+inline file lists over 3000 names, duplicate JSON keys, and JSON objects over
 1024 keys fail with exit 2. Related authors use the shared
 `MAX_RELATED_AUTHOR_CHARS` limit of 256; only nonblank printable text is
 accepted, excluding every control character and line separator before

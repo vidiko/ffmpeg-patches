@@ -3,26 +3,31 @@
 # SPDX-License-Identifier: EUPL-1.2
 """List own open FFmpeg forge pull requests whose mergeable flag is false.
 
-Reads open pull requests filtered by poster=<login> with a 30 s request
-deadline per HTTP GET, or classifies a saved JSON list via --from-json FILE.
-Prints one tab-separated stdout line per non-mergeable pull:
+The live scan reads at most 5 pages of open pull requests filtered by
+poster=<login> with a 30 s deadline per HTTP GET; a listing longer than one
+page is read twice and exits 2 when it changed or repeats a pull. With
+--from-json FILE, FFMPEG_FORGEJO_LOGIN must be set; the script reads one
+regular file of at most 16 MiB and makes no network or keyring access. Prints
+one tab-separated stdout line per non-mergeable pull:
 <number>\\tmergeable=false\\t<head.ref>\\t<html_url>
 and one stderr summary line:
 open_pulls=N mergeable_false=M login=LOGIN read_from=T1 read_to=T2
 
 Exit status: 0 when no pull is mergeable=false, 1 when at least one pull is
 mergeable=false, and 2 on invalid settings, network or HTTP errors, a refused
-URL, a malformed or possibly incomplete listing, or an unreadable stub file.
-The forge can transiently report mergeable=false while still checking a pull
-right after a push; a rerun clears that state.
+URL, a malformed, duplicate, changed or incomplete listing, or an unreadable
+stub file. The forge can transiently report mergeable=false while still
+checking a pull right after a push; a rerun clears that state.
 """
 
 import argparse
+import http.client
 import json
+import os
+import stat
 import sys
 import urllib.error
 import urllib.parse
-from pathlib import Path
 
 try:
     import fairy_unanswered
@@ -30,7 +35,9 @@ try:
 except ModuleNotFoundError:
     from scripts import fairy_unanswered, forge_settings
 
-MAX_PAGES = 20
+MAX_PAGES = 5
+# About three times a 5-page listing at the largest measured pull object.
+MAX_STUB_BYTES = 16 * 1024 * 1024
 
 
 def _validate_pull_shape(row):
@@ -67,30 +74,67 @@ def classify(pulls, login):
     return sorted(conflicts, key=lambda item: item["number"])
 
 
-def _read_stub_file(path):
-    """Read and decode a JSON pull listing from a local stub file."""
+def _read_regular_bytes(path, max_bytes):
+    """Read at most max_bytes from a regular file opened non-blocking."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    fd_owned = True
     try:
-        with Path(path).open(encoding="utf-8") as handle:
-            return json.load(handle)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f"cannot read {path}: not a regular file")
+        if info.st_size > max_bytes:
+            raise RuntimeError(f"cannot read {path}: file exceeds {max_bytes} bytes")
+        fd_owned = False
+        with os.fdopen(fd, "rb") as handle:
+            raw = handle.read(max_bytes + 1)
+    finally:
+        if fd_owned:
+            os.close(fd)
+    if len(raw) > max_bytes:
+        raise RuntimeError(f"cannot read {path}: file exceeds {max_bytes} bytes")
+    return raw
+
+
+def _read_stub_file(path):
+    """Read and decode a bounded JSON pull listing from a regular stub file."""
+    try:
+        raw = _read_regular_bytes(path, MAX_STUB_BYTES)
+        return json.loads(raw.decode("utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise RuntimeError(f"cannot read {path}: {error}") from error
 
 
-def _read_forge_pulls(login):
-    """Read bounded open pull pages for login and fail if the cap is reached."""
-    fairy_unanswered.PAGE_CACHE.clear()
-    page_size = fairy_unanswered.discover_page_size()
-    quoted = urllib.parse.quote(login, safe="")
-    pulls = fairy_unanswered.paginated(
-        f"/pulls?state=open&poster={quoted}",
-        max_pages=MAX_PAGES,
-        older="pulls",
-    )
+def _read_pull_snapshot(path, page_size):
+    """Read one bounded pull listing and return rows with unique pull numbers."""
+    pulls = fairy_unanswered.paginated(path, max_pages=MAX_PAGES, older="pulls")
     if len(pulls) >= MAX_PAGES * page_size:
         raise RuntimeError(
             f"incomplete pull listing: reached {MAX_PAGES} full pages ({len(pulls)} pulls)"
         )
-    return pulls
+    numbers = set()
+    for row in pulls:
+        _validate_pull_shape(row)
+        number = row["number"]
+        if number in numbers:
+            raise RuntimeError(f"duplicate pull number in listing: {number}")
+        numbers.add(number)
+    return pulls, numbers
+
+
+def _read_forge_pulls(login):
+    """Read bounded open pull pages for login and re-read multi-page listings."""
+    fairy_unanswered.PAGE_CACHE.clear()
+    page_size = fairy_unanswered.discover_page_size()
+    quoted = urllib.parse.quote(login, safe="")
+    path = f"/pulls?state=open&poster={quoted}"
+    pulls, first_numbers = _read_pull_snapshot(path, page_size)
+    if len(pulls) < page_size:
+        return pulls
+    second_pulls, second_numbers = _read_pull_snapshot(path, page_size)
+    if second_numbers != first_numbers:
+        raise RuntimeError("pull listing changed during the read; rerun upstream_conflicts")
+    return second_pulls
 
 
 def _parse_args(argv):
@@ -108,7 +152,7 @@ def _parse_args(argv):
 
 
 def _close_if_http_error(error):
-    """Close the response body when an OSError is an urllib HTTPError."""
+    """Close the response body when an error is an urllib HTTPError."""
     if isinstance(error, urllib.error.HTTPError):
         error.close()
 
@@ -116,14 +160,18 @@ def _close_if_http_error(error):
 def _resolve_login(use_forge):
     """Validate and return the configured login, or None on settings failure."""
     try:
-        user_login = forge_settings.login()
         if use_forge:
+            user_login = forge_settings.login()
             fairy_unanswered.api_url()
-        return user_login
+            return user_login
+        raw_login = os.environ.get("FFMPEG_FORGEJO_LOGIN")
+        if raw_login is None:
+            raise ValueError("FFMPEG_FORGEJO_LOGIN must be set with --from-json")
+        return forge_settings.validate_login(raw_login)
     except (ValueError, RuntimeError) as error:
         print(f"upstream_conflicts: {error}", file=sys.stderr)
         return None
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         print(f"upstream_conflicts: {error}", file=sys.stderr)
         _close_if_http_error(error)
         return None
@@ -155,7 +203,7 @@ def main(argv):
     except RuntimeError as error:
         print(f"upstream_conflicts: {error}", file=sys.stderr)
         return 2
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         print(f"upstream_conflicts: {error}", file=sys.stderr)
         _close_if_http_error(error)
         return 2

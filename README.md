@@ -550,14 +550,16 @@ review it and submit the update through the usual pull request process.
 
 Run `python3 scripts/upstream_conflicts.py` to list the own open pull requests
 (filtered by poster for the configured login) that the FFmpeg forge marks as
-not mergeable. It prints one line per pull and exits 1 when any is found, or
-exits 2 on a settings, network or possibly incomplete listing error;
-`--from-json FILE` classifies a saved JSON listing without network access. A
-pull read right after a push can transiently report `mergeable` as false while
-the forge still checks it, so rerun before rebasing. The upstream conflicts
-workflow (`upstream-conflicts.yml`) runs this check every six hours and on
-demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable, and a red run
-names the pulls to rebase.
+not mergeable. It prints one line per pull and exits 1 when any is found. The
+live scan reads at most 5 pages; a listing longer than one page is read twice
+and exits 2 when it changed or repeats a pull, as do settings, network and
+incomplete-listing errors. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN`,
+reads one regular file of at most 16 MiB and makes no network or keyring
+access. A pull read right after a push can transiently report `mergeable` as
+false while the forge still checks it, so rerun before rebasing. The upstream
+conflicts workflow (`upstream-conflicts.yml`) runs this check every six hours
+and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable, and a
+red run names the pulls to rebase.
 
 Each contribution record in `upstream-contributions.json` may also carry two
 optional lists that do not change the README table:

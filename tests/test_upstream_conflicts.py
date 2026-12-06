@@ -3,6 +3,7 @@
 """Network-free tests for upstream pull-request conflict detection."""
 
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -53,7 +54,7 @@ def _write_json(directory, name, payload):
     return path
 
 
-def _run_cli(*args):
+def _run_cli(*args, timeout=30):
     """Execute upstream_conflicts.py with an explicit environment and deadline."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("FFMPEG_FORGEJO_")}
     env["FFMPEG_FORGEJO_LOGIN"] = "lusoris"
@@ -62,9 +63,18 @@ def _run_cli(*args):
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=timeout,
         check=False,
     )
+
+
+def _paged_get(sequences, counts, path):
+    """Serve page-size-2 settings or the next queued listing page while counting reads."""
+    if path == "https://code.ffmpeg.org/api/v1/settings/api":
+        return {"max_response_items": 2}
+    index = counts.get(path, 0)
+    counts[path] = index + 1
+    return sequences[path][index]
 
 
 class UpstreamConflictsTest(unittest.TestCase):
@@ -180,9 +190,9 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertIn("open_pulls=3 mergeable_false=1 login=lusoris", stderr)
 
     def test_incomplete_listing(self):
-        """Exit 2 when every page up to the 20-page cap is full."""
+        """Exit 2 when every page up to the configured page cap is full."""
         routes = {"https://code.ffmpeg.org/api/v1/settings/api": {"max_response_items": 2}}
-        for page in range(1, 21):
+        for page in range(1, conflicts.MAX_PAGES + 1):
             routes[f"/pulls?state=open&poster=lusoris&limit=2&page={page}"] = [
                 _pull(page * 2 - 1, True),
                 _pull(page * 2, True),
@@ -192,6 +202,144 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertEqual(stdout, "")
         self.assertIn("incomplete", stderr)
+
+    def test_offline_login_without_keyring_or_network(self):
+        """Require FFMPEG_FORGEJO_LOGIN for --from-json without keyring or /user access."""
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            unittest.mock.patch.object(
+                conflicts.forge_settings,
+                "_lookup_keyring_token",
+                side_effect=AssertionError("keyring forbidden"),
+            ) as keyring_mock,
+            unittest.mock.patch.object(
+                conflicts.forge_settings,
+                "_fetch_user_login",
+                side_effect=AssertionError("user fetch forbidden"),
+            ) as user_mock,
+        ):
+            stub = _write_json(tmp, "red.json", [_pull(25664, False)])
+            os.environ.pop("FFMPEG_FORGEJO_LOGIN", None)
+            rc, stdout, stderr = _run_main("--from-json", str(stub))
+            self.assertEqual(rc, 2)
+            self.assertEqual(stdout, "")
+            self.assertTrue(stderr.startswith("upstream_conflicts: "))
+            self.assertIn("FFMPEG_FORGEJO_LOGIN", stderr)
+            keyring_mock.assert_not_called()
+            user_mock.assert_not_called()
+            os.environ["FFMPEG_FORGEJO_LOGIN"] = "lusoris"
+            set_rc, set_out, _ = _run_main("--from-json", str(stub))
+            self.assertEqual(set_rc, 1)
+            self.assertIn("25664\tmergeable=false", set_out)
+            keyring_mock.assert_not_called()
+            user_mock.assert_not_called()
+        os.environ.pop("FFMPEG_FORGEJO_LOGIN", None)
+        routes = {
+            "https://code.ffmpeg.org/api/v1/settings/api": {"max_response_items": 50},
+            "/pulls?state=open&poster=lusoris&limit=50&page=1": [_pull(25664, False)],
+        }
+        with (
+            unittest.mock.patch.object(
+                conflicts.forge_settings, "_lookup_keyring_token", return_value="tok"
+            ) as live_keyring,
+            unittest.mock.patch.object(
+                conflicts.forge_settings, "_fetch_user_login", return_value="lusoris"
+            ) as live_user,
+            unittest.mock.patch.object(fairy, "get", side_effect=routes.__getitem__),
+        ):
+            live_rc, live_out, _ = _run_main()
+        self.assertEqual(live_rc, 1)
+        self.assertIn("25664\tmergeable=false", live_out)
+        live_keyring.assert_called_once()
+        live_user.assert_called_once()
+
+    def test_multi_page_changed_listing_exits_two(self):
+        """Exit 2 when a second multi-page read observes a different set of pull numbers."""
+        page_1 = "/pulls?state=open&poster=lusoris&limit=2&page=1"
+        page_2 = "/pulls?state=open&poster=lusoris&limit=2&page=2"
+        sequences = {
+            page_1: [
+                [_pull(25713, True), _pull(25707, True)],
+                [_pull(25707, True), _pull(25664, False)],
+            ],
+            page_2: [[_pull(25664, False)], []],
+        }
+        counts = {}
+        with unittest.mock.patch.object(
+            fairy, "get", side_effect=lambda path: _paged_get(sequences, counts, path)
+        ):
+            rc, stdout, stderr = _run_main()
+        self.assertEqual(rc, 2)
+        self.assertEqual(stdout, "")
+        self.assertTrue(stderr.startswith("upstream_conflicts: "))
+        self.assertIn("changed", stderr)
+        self.assertIn("rerun", stderr)
+        self.assertEqual(counts, {page_1: 2, page_2: 2})
+
+    def test_multi_page_duplicate_pull_exits_two(self):
+        """Exit 2 and name the repeated pull when a number appears across pages."""
+        page_1 = "/pulls?state=open&poster=lusoris&limit=2&page=1"
+        page_2 = "/pulls?state=open&poster=lusoris&limit=2&page=2"
+        sequences = {
+            page_1: [[_pull(25713, True), _pull(25707, True)]],
+            page_2: [[_pull(25707, True)]],
+        }
+        counts = {}
+        with unittest.mock.patch.object(
+            fairy, "get", side_effect=lambda path: _paged_get(sequences, counts, path)
+        ):
+            rc, stdout, stderr = _run_main()
+        self.assertEqual(rc, 2)
+        self.assertEqual(stdout, "")
+        self.assertTrue(stderr.startswith("upstream_conflicts: "))
+        self.assertIn("duplicate", stderr)
+        self.assertIn("25707", stderr)
+        self.assertEqual(counts, {page_1: 1, page_2: 1})
+
+    def test_multi_page_identical_reads_classify(self):
+        """Classify conflicts when two consecutive multi-page reads match."""
+        page_1 = "/pulls?state=open&poster=lusoris&limit=2&page=1"
+        page_2 = "/pulls?state=open&poster=lusoris&limit=2&page=2"
+        sequences = {
+            page_1: [
+                [_pull(25713, True), _pull(25707, True)],
+                [_pull(25713, True), _pull(25707, True)],
+            ],
+            page_2: [[_pull(25664, False)], [_pull(25664, False)]],
+        }
+        counts = {}
+        with unittest.mock.patch.object(
+            fairy, "get", side_effect=lambda path: _paged_get(sequences, counts, path)
+        ):
+            rc, stdout, stderr = _run_main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(
+            stdout,
+            "25664\tmergeable=false\tbranch-25664\t"
+            "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25664\n",
+        )
+        self.assertIn("open_pulls=3 mergeable_false=1 login=lusoris", stderr)
+
+    def test_single_full_page_boundary_rereads(self):
+        """Request listing pages twice when the first read fills page 1 followed by empty page 2."""
+        page_1 = "/pulls?state=open&poster=lusoris&limit=2&page=1"
+        page_2 = "/pulls?state=open&poster=lusoris&limit=2&page=2"
+        sequences = {
+            page_1: [
+                [_pull(25713, True), _pull(25707, True)],
+                [_pull(25713, True), _pull(25707, True)],
+            ],
+            page_2: [[], []],
+        }
+        counts = {}
+        with unittest.mock.patch.object(
+            fairy, "get", side_effect=lambda path: _paged_get(sequences, counts, path)
+        ):
+            rc, stdout, stderr = _run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(stdout, "")
+        self.assertIn("open_pulls=2 mergeable_false=0 login=lusoris", stderr)
+        self.assertEqual(counts, {page_1: 2, page_2: 2})
 
     def test_fail_closed_other_poster_row(self):
         """Reject a pull row whose user.login does not match the configured login."""
@@ -331,6 +479,101 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertTrue(err_stderr.startswith("upstream_conflicts: "))
         self.assertTrue(stream.closed)
 
+    def test_stub_rejects_directory(self):
+        """Exit 2 when --from-json points to a directory rather than a regular file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, stdout, stderr = _run_main("--from-json", tmp)
+        self.assertEqual(rc, 2)
+        self.assertEqual(stdout, "")
+        self.assertTrue(stderr.startswith("upstream_conflicts: "))
+
+    def test_stub_size_cap_and_boundary(self):
+        """Classify a stub of exactly MAX_STUB_BYTES and reject a larger stub with exit 2."""
+        payload_bytes = json.dumps([_pull(25664, False)]).encode("utf-8")
+        cap = len(payload_bytes)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            unittest.mock.patch.object(conflicts, "MAX_STUB_BYTES", cap),
+        ):
+            exact = Path(tmp) / "exact.json"
+            exact.write_bytes(payload_bytes)
+            oversized = Path(tmp) / "oversized.json"
+            oversized.write_bytes(payload_bytes + b"\n")
+            exact_rc, exact_out, _ = _run_main("--from-json", str(exact))
+            over_rc, over_out, over_err = _run_main("--from-json", str(oversized))
+        self.assertEqual(exact_rc, 1)
+        self.assertIn("25664\tmergeable=false", exact_out)
+        self.assertEqual(over_rc, 2)
+        self.assertEqual(over_out, "")
+        self.assertTrue(over_err.startswith("upstream_conflicts: "))
+
+    def test_stub_rejects_fifo_without_blocking(self):
+        """Exit 2 promptly via the CLI when --from-json points to a writerless FIFO."""
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("os.mkfifo is unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            fifo = Path(tmp) / "pulls.fifo"
+            os.mkfifo(fifo)
+            try:
+                proc = _run_cli("--from-json", str(fifo), timeout=5)
+            except subprocess.TimeoutExpired as error:
+                self.fail(f"CLI blocked opening FIFO without writer: {error}")
+            else:
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.stdout, "")
+                self.assertTrue(proc.stderr.startswith("upstream_conflicts: "))
+
+    def test_incomplete_read_exits_two(self):
+        """Return 2 without a traceback when IncompleteRead is raised in get or login."""
+        with (
+            self.subTest(stage="listing"),
+            unittest.mock.patch.object(
+                fairy,
+                "get",
+                side_effect=[{"max_response_items": 50}, http.client.IncompleteRead(b"[")],
+            ) as get_mock,
+        ):
+            try:
+                rc, stdout, stderr = _run_main()
+            except http.client.HTTPException as error:
+                self.fail(f"HTTPException escaped main on listing read: {error}")
+            else:
+                self.assertEqual(rc, 2)
+                self.assertEqual(stdout, "")
+                self.assertTrue(stderr.startswith("upstream_conflicts: "))
+                self.assertEqual(
+                    get_mock.call_args_list[1],
+                    unittest.mock.call("/pulls?state=open&poster=lusoris&limit=50&page=1"),
+                )
+        with (
+            self.subTest(stage="login"),
+            unittest.mock.patch.object(
+                conflicts.forge_settings,
+                "login",
+                side_effect=http.client.IncompleteRead(b"{"),
+            ),
+        ):
+            try:
+                login_rc, login_out, login_err = _run_main()
+            except http.client.HTTPException as error:
+                self.fail(f"HTTPException escaped main on login: {error}")
+            else:
+                self.assertEqual(login_rc, 2)
+                self.assertEqual(login_out, "")
+                self.assertTrue(login_err.startswith("upstream_conflicts: "))
+
+    def test_workflow_timeout_covers_worst_case_scan(self):
+        """Ensure job timeout-minutes covers settings plus two MAX_PAGES scans and setup."""
+        if not (ROOT / ".github").is_dir():
+            self.skipTest("workflow directory absent in isolated archive fixture")
+        workflow_path = ROOT / ".github" / "workflows" / "upstream-conflicts.yml"
+        workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        timeout_seconds = workflow["jobs"]["conflicts"]["timeout-minutes"] * 60
+        worst_case_seconds = (
+            1 + 2 * conflicts.MAX_PAGES
+        ) * conflicts.fairy_unanswered.REQUEST_TIMEOUT_S + 180
+        self.assertGreaterEqual(timeout_seconds, worst_case_seconds)
+
     def test_workflow_shape(self):
         """Verify schedule, dispatch, permissions, timeout, login env, step, and no secrets."""
         if not (ROOT / ".github").is_dir():
@@ -342,11 +585,15 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertIn("workflow_dispatch", workflow["on"])
         self.assertEqual(workflow["permissions"], {"contents": "read"})
         job = workflow["jobs"]["conflicts"]
-        self.assertEqual(job["timeout-minutes"], 5)
+        self.assertEqual(job["timeout-minutes"], 10)
         self.assertIn("vars.FFMPEG_FORGEJO_LOGIN", job["env"]["FFMPEG_FORGEJO_LOGIN"])
-        self.assertTrue(
-            any("scripts/upstream_conflicts.py" in step.get("run", "") for step in job["steps"])
-        )
+        check_steps = [
+            step
+            for step in job["steps"]
+            if step.get("name") == "Check own open pull requests for merge conflicts"
+        ]
+        self.assertEqual(len(check_steps), 1)
+        self.assertEqual(check_steps[0].get("run"), "python3 scripts/upstream_conflicts.py")
         self.assertNotIn("secrets.", text)
         self.assertNotIn("GITHUB_TOKEN", text)
 

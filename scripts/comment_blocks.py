@@ -21,11 +21,17 @@ from __future__ import annotations
 import argparse
 import os
 import re
-import subprocess  # nosec B404 - fixed Git argv, no shell, bounded timeout.
 import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+# Ensure repository root is on sys.path for test/tool imports
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.docstring_diff import git  # noqa: E402
 
 PLAIN_CAP = 3
 DOXYGEN_CAP = 6
@@ -96,20 +102,6 @@ class _DiffState:
     def in_hunk(self) -> bool:
         """Report whether hunk body lines remain to be consumed."""
         return self.old_rem > 0 or self.new_rem > 0
-
-
-def git(*args: str) -> bytes:
-    """Return output of a bounded Git command or name its failure."""
-    try:
-        result = subprocess.run(  # nosec B603 B607 - fixed Git executable and explicit argv.
-            ["git", *args], capture_output=True, check=False, timeout=30
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError(f"git {' '.join(args)}: {error}") from error
-    if result.returncode:
-        cause = result.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"git {' '.join(args)} failed ({result.returncode}): {cause}")
-    return result.stdout
 
 
 def _validate_rev(rev: str, flag: str) -> None:

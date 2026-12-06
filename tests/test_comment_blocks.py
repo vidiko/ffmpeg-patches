@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.helpers import isolated_git_environment
+from tests.helpers import isolated_git_environment, run_git
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "comment_blocks.py"
 
@@ -28,32 +28,6 @@ GREEN_24970_LINES = (
     "     * (VUID-VkImageMemoryBarrier2-image-09118): keep the current owner. */",
 )
 CODE_24970_LINE = "    if (new_qf == VK_QUEUE_FAMILY_IGNORED &&"
-
-
-def _git(root: Path, *args: str) -> str:
-    """Run bounded Git commands with fixture-only author, hook, and signing settings."""
-    result = subprocess.run(  # nosec B603 B607 - fixed Git executable and fixture arguments.
-        [
-            "git",
-            "-C",
-            str(root),
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@invalid",
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            *args,
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-        timeout=30,
-        env=isolated_git_environment(),
-    )
-    return result.stdout.strip()
 
 
 def _format_patch(
@@ -145,15 +119,21 @@ class CommentBlocksTest(unittest.TestCase):
         self.root = Path(self.directory.name)
         self.patches = self.root / "patches"
         self.patches.mkdir()
-        _git(self.root, "init", "-q")
+        run_git(self.root, "init", "-q", preserve_config=True)
         base_patch = self.patches / "0001-base.patch"
         base_sidecar = self.patches / "0001-base.toml"
         base_patch.write_text(
             _format_patch("libavutil/mem.c", ["    int ok = 1;"]), encoding="utf-8"
         )
         base_sidecar.write_text('status = "unsubmitted"\n', encoding="utf-8")
-        _git(self.root, "add", "patches/0001-base.patch", "patches/0001-base.toml")
-        _git(self.root, "commit", "-qm", "base")
+        run_git(
+            self.root,
+            "add",
+            "patches/0001-base.patch",
+            "patches/0001-base.toml",
+            preserve_config=True,
+        )
+        run_git(self.root, "commit", "-qm", "base", preserve_config=True)
 
     def run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         """Run scripts/comment_blocks.py with cwd at the fixture repository."""
@@ -184,7 +164,7 @@ class CommentBlocksTest(unittest.TestCase):
         else:
             sidecar.write_text(f'status = "{status}"\n', encoding="utf-8")
             paths.append(f"patches/{stem}.toml")
-        _git(self.root, "add", *paths)
+        run_git(self.root, "add", *paths, preserve_config=True)
         return rel_patch
 
     def test_planted_red_24970_comment_fails(self) -> None:
@@ -291,9 +271,21 @@ class CommentBlocksTest(unittest.TestCase):
             "libavutil/vulkan.c", [*RED_24970_LINES, CODE_24970_LINE], start_line=100
         )
         self.stage_patch("0002-grand", initial)
-        _git(self.root, "commit", "-qm", "commit existing long comment")
-        _git(self.root, "mv", "patches/0002-grand.patch", "patches/0005-grand.patch")
-        _git(self.root, "mv", "patches/0002-grand.toml", "patches/0005-grand.toml")
+        run_git(self.root, "commit", "-qm", "commit existing long comment", preserve_config=True)
+        run_git(
+            self.root,
+            "mv",
+            "patches/0002-grand.patch",
+            "patches/0005-grand.patch",
+            preserve_config=True,
+        )
+        run_git(
+            self.root,
+            "mv",
+            "patches/0002-grand.toml",
+            "patches/0005-grand.toml",
+            preserve_config=True,
+        )
         shifted = _format_patch(
             "libavutil/vulkan.c", [*RED_24970_LINES, CODE_24970_LINE], start_line=340
         )
@@ -335,27 +327,27 @@ class CommentBlocksTest(unittest.TestCase):
         tree_dir = tempfile.TemporaryDirectory()
         self.addCleanup(tree_dir.cleanup)
         tree = Path(tree_dir.name)
-        _git(tree, "init", "-q")
+        run_git(tree, "init", "-q", preserve_config=True)
         vulkan_c = tree / "libavutil" / "vulkan.c"
         vulkan_c.parent.mkdir(parents=True)
         # REUSE-IgnoreStart
         base_body = ["/* SPDX-License-Identifier: LGPL-2.1-or-later */", "int f(int new_qf) {"]
         # REUSE-IgnoreEnd
         vulkan_c.write_text("\n".join([*base_body, "    return 0;", "}", ""]), encoding="utf-8")
-        _git(tree, "add", "libavutil/vulkan.c")
-        _git(tree, "commit", "-qm", "base")
-        base_rev = _git(tree, "rev-parse", "HEAD")
+        run_git(tree, "add", "libavutil/vulkan.c", preserve_config=True)
+        run_git(tree, "commit", "-qm", "base", preserve_config=True)
+        base_rev = run_git(tree, "rev-parse", "HEAD", preserve_config=True)
         red_body = [*base_body, *RED_24970_LINES, CODE_24970_LINE, "    return 0;", "}", ""]
         vulkan_c.write_text("\n".join(red_body), encoding="utf-8")
-        _git(tree, "add", "libavutil/vulkan.c")
-        _git(tree, "commit", "-qm", "red")
+        run_git(tree, "add", "libavutil/vulkan.c", preserve_config=True)
+        run_git(tree, "commit", "-qm", "red", preserve_config=True)
         red = self.run_cli("range", "--tree", str(tree), "--base", base_rev)
         self.assertEqual(red.returncode, 1)
         self.assertIn("libavutil/vulkan.c:3: plain comment block of 7 lines exceeds 3", red.stdout)
         green_body = [*base_body, *GREEN_24970_LINES, CODE_24970_LINE, "    return 0;", "}", ""]
         vulkan_c.write_text("\n".join(green_body), encoding="utf-8")
-        _git(tree, "add", "libavutil/vulkan.c")
-        _git(tree, "commit", "-qm", "green")
+        run_git(tree, "add", "libavutil/vulkan.c", preserve_config=True)
+        run_git(tree, "commit", "-qm", "green", preserve_config=True)
         green = self.run_cli("range", "--tree", str(tree), "--base", base_rev)
         self.assertEqual(green.returncode, 0, green.stdout)
         bad = self.run_cli("range", "--tree", str(tree), "--base", "deadbeefdeadbeef")

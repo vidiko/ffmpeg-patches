@@ -380,3 +380,41 @@ class TestRawConfigureSource(RawConfigureGuardBase):
         plugin = (ROOT / ".opencode/plugins/raw-configure-guard.js").read_text(encoding="utf-8")
         self.assertIn(".config/lefthook/python.sh", plugin)
         self.assertIn('"-I"', plugin)
+
+    def test_bash_parser_repairs_equal_length_and_caps_rounds(self) -> None:
+        """Keep repaired inputs equal-length with semicolons and cap reparses at 8 rounds."""
+        cached = bash_parser()
+        self.assertIsInstance(cached, body_module._BashParser)
+        self.assertIs(bash_parser(), cached)
+        raw = b"# header\na=1 b=2 c=3 d=4 e=5 f=6 g=7 h=8 i=9\nx\n"
+        calls: list[bytes] = []
+
+        def stubborn_parse(buf: bytes) -> object:
+            """Expose one assignment gap per round so 9 gaps exceed the 8-round cap."""
+            idx = min(len(calls), 8)
+            calls.append(buf)
+            start = 9 + 4 * idx
+            assign = SimpleNamespace(
+                type="variable_assignment", children=(), start_byte=start, end_byte=start + 3
+            )
+            tail = SimpleNamespace(type="word", children=(), start_byte=45, end_byte=46)
+            cmd = SimpleNamespace(
+                type="command", children=(assign, tail), start_byte=start, end_byte=46
+            )
+            root = SimpleNamespace(type="program", children=(cmd,), start_byte=0, end_byte=len(buf))
+            return SimpleNamespace(root_node=root)
+
+        wrapper = body_module._BashParser(SimpleNamespace(parse=stubborn_parse))
+        parsed = wrapper.parse(raw)
+        self.assertEqual(len(calls), 9)
+        for buf in calls:
+            self.assertEqual(len(buf), len(raw))
+        changed = [pos for pos in range(len(raw)) if calls[-1][pos] != raw[pos]]
+        self.assertEqual(changed, [12 + 4 * idx for idx in range(8)])
+        for pos in changed:
+            self.assertIn(raw[pos], (32, 9, 10))
+            self.assertEqual(calls[-1][pos], ord(";"))
+        self.assertEqual(
+            body_module._unrepaired_merge_hit(parsed.root_node, raw, wrapper),
+            "shell text the parser merges across lines near line 2; split the statement",
+        )

@@ -7,9 +7,14 @@ from __future__ import annotations
 import os
 import subprocess  # nosec B404 - only the fixed guard runs.
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NamedTuple
 
-from scripts.raw_configure_body import BASH_VARIABLES
+from scripts.raw_configure_body import (
+    BASH_VARIABLES,
+    _BashParser,
+    _unrepaired_merge_hit,
+)
 from tests.raw_configure_support import RawConfigureGuardBase
 
 UNKNOWN_SOURCE = "relative script path after a source the guard cannot read; use an absolute path"
@@ -58,6 +63,13 @@ CALL_C = '"$c" "$n$m" <<< <case>/other\n'
 X16 = "".join(f"c=x{idx:02d}\n" for idx in range(16))
 CALL_ARRAY = '"${arr[@]}" "$n$m" <<< <case>/other\n'
 READ_RUN = "bash tools/run.sh read"
+SELFTEST = '[ "${1:-}" = --selftest ] && exec bash "$HERE/selftest.sh"\n'
+REGEX_IF = (
+    DOLLAR0
+    + SELFTEST
+    + "# note\nlabel=$1 verdict=$2\n"
+    + 'if [[ "$stage" = review && "$label" =~ $label_re ]]; then\n  :\nfi\n'
+)
 
 
 class Case(NamedTuple):
@@ -1789,6 +1801,20 @@ SCRIPT_DIR.update(
             None,
             {"tools/child.sh": CDPWD + SRC, **OTHER_DIRNAME},
         ),
+        "multi-assign-before-regex-if": Case(REGEX_IF + SRC + RUN, 0),
+        "multi-assign-before-regex-if-literal": Case(
+            REGEX_IF.replace("$label_re", "^r[0-9]+$") + SRC + RUN, 0
+        ),
+        "multi-assign-before-regex-if-symlink": Case(
+            REGEX_IF, 0, None, {"link/run.sh": LINK}, command="bash link/run.sh"
+        ),
+        "multi-assign-then-printf-v-own-dir": Case(REGEX_IF + PRINTF + SRC, 2, WRITTEN, OTHER),
+        "multi-assign-then-read-own-dir": Case(
+            DOLLAR0 + "label=$1 verdict=$2\nread -r HERE < /dev/null\n" + SRC, 2, WRITTEN
+        ),
+        "multi-assign-comment-then-unset-own-dir": Case(
+            DOLLAR0 + "label=$1 verdict=$2\n# note\nunset HERE\n" + SRC, 2, WRITTEN
+        ),
     }
 )
 
@@ -1837,8 +1863,8 @@ class TestRawConfigureScriptDir(RawConfigureGuardBase):
         self.assertNotIn("BASH_CMDS_X", BASH_VARIABLES)
 
     def test_script_dir_shapes(self) -> None:
-        """Replay all 558 own-directory shapes: resolved, marked uncertain or refused."""
-        self.assertEqual(len(SCRIPT_DIR), 558)
+        """Replay all 564 own-directory shapes: resolved, marked uncertain or refused."""
+        self.assertEqual(len(SCRIPT_DIR), 564)
         for name, case in SCRIPT_DIR.items():
             with self.subTest(shape=name):
                 base = self._case_dir(name, case)
@@ -1897,3 +1923,34 @@ class TestRawConfigureScriptDir(RawConfigureGuardBase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(reason, result.stderr)
                 self.assertFalse(self.marker.exists())
+
+    def test_unrepairable_merged_command_fails_closed(self) -> None:
+        """Refuse unrepairable command newline gaps in a real script and stub nodes."""
+        expected = "shell text the parser merges across lines near line 2; split the statement"
+        base = self._case_dir("unrepairable-merge", Case("X=1 >/dev/null\necho benign\n", 2))
+        result = self._run(base, "bash tools/run.sh")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(expected, result.stderr)
+        self.assertFalse(self.marker.exists())
+        raw = b"# header\necho one\necho two\n"
+        first = SimpleNamespace(type="word", children=(), start_byte=9, end_byte=17)
+        second = SimpleNamespace(type="word", children=(), start_byte=18, end_byte=26)
+        cmd = SimpleNamespace(type="command", children=(first, second), start_byte=9, end_byte=26)
+        root = SimpleNamespace(type="program", children=(cmd,), start_byte=0, end_byte=len(raw))
+        seen: list[bytes] = []
+        inner = SimpleNamespace(
+            parse=lambda buf: (seen.append(buf), SimpleNamespace(root_node=root))[1]
+        )
+        wrapper = _BashParser(inner)
+        parsed = wrapper.parse(raw)
+        self.assertEqual(seen, [raw])
+        self.assertEqual(_unrepaired_merge_hit(parsed.root_node, raw, wrapper), expected)
+
+    def test_repaired_multi_assign_preserves_original_line_numbers(self) -> None:
+        """Report original 1-based line numbers after replacing a multi-assign newline."""
+        tail = "case x in [a]\\(*) bash inner.sh ;; esac\n"
+        base = self._case_dir("line-error", Case(REGEX_IF + tail, 2))
+        result = self._run(base, "bash tools/run.sh")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("unparsable shell text naming a command near line 9", result.stderr)
+        self.assertFalse(self.marker.exists())

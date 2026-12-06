@@ -16,9 +16,9 @@ from pathlib import Path
 
 import yaml
 
-from scripts import fairy_unanswered as fairy
 from scripts import upstream_conflicts as conflicts
 
+fairy = conflicts.fairy_unanswered
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -349,6 +349,41 @@ class UpstreamConflictsTest(unittest.TestCase):
         )
         self.assertNotIn("secrets.", text)
         self.assertNotIn("GITHUB_TOKEN", text)
+
+    def test_scripts_on_sys_path_import_order(self):
+        """Pass forge checks when scripts precedes the repository root on sys.path."""
+        env = {
+            key: value for key, value in os.environ.items() if not key.startswith("FFMPEG_FORGEJO_")
+        }
+        env["FFMPEG_FORGEJO_LOGIN"] = "lusoris"
+        target = "tests.test_upstream_conflicts.UpstreamConflictsTest"
+        script = "\n".join(
+            (
+                "import sys, unittest",
+                f"sys.path[:0] = [{str(ROOT / 'scripts')!r}, {str(ROOT)!r}]",
+                "import fairy_unanswered",
+                "from scripts import upstream_conflicts",
+                "if upstream_conflicts.fairy_unanswered is not fairy_unanswered:",
+                "    raise SystemExit('expected top-level fairy_unanswered binding')",
+                "suite = unittest.defaultTestLoader.loadTestsFromNames([",
+                f"    '{target}.test_forge_red_and_green',",
+                f"    '{target}.test_request_deadline',",
+                f"    '{target}.test_conflicts_sorted_and_http_errors_closed',",
+                "])",
+                "result = unittest.TextTestRunner(verbosity=2).run(suite)",
+                "raise SystemExit(0 if result.wasSuccessful() and result.testsRun == 3 else 1)",
+            )
+        )
+        proc = subprocess.run(  # nosec B603 - fixed local Python import-order test.
+            [sys.executable, "-B", "-c", script],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == "__main__":

@@ -674,11 +674,16 @@ class _BashParser:
         repair_bytes: int = MAX_REPAIR_BYTES,
         gap_nodes: int = MAX_BODY_NODES,
     ) -> None:
-        """Wrap one tree-sitter Bash parser with shared byte and node repair budgets."""
+        """Wrap a tree-sitter Bash parser with byte and node budgets per scan_body inspection."""
         self._parser = parser
         self._max_repair_bytes = repair_bytes
         self._used_repair_bytes = 0
         self._max_gap_nodes = gap_nodes
+        self._used_gap_nodes = 0
+
+    def reset_budget(self) -> None:
+        """Zero the used repair-byte and gap-node counters for a new scan_body inspection."""
+        self._used_repair_bytes = 0
         self._used_gap_nodes = 0
 
     def _tree_command_gaps(
@@ -3448,6 +3453,7 @@ def scan_body(
     parser = bash_parser()
     if isinstance(parser, str):
         return parser, [], [], []
+    parser.reset_budget()
     raw = body.encode("utf-8", "surrogateescape")
     scan = _Scan(context, budget, dir_changed=context.directory_changed)
     parsed = parser.parse(raw)

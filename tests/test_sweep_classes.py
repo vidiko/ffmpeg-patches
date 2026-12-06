@@ -37,6 +37,10 @@ VALIDATE_SECTIONS = (
 PLANTED_BASE = "681025faf1add6567b1f97d2f1037d0e764afd0f"
 REFUSED_HEAD = "b48c431d335e7dfab72b1b5fc2ca5d84f441b681"
 FIXED_HEAD = "0f802749f015b7b1786e1778cb2bbf8ff1352e82"
+PREREQ_FOLLOW_UP = (
+    "follow-up: inspected vf_gate_vulkan.c; the SPIR-V extern does not establish "
+    "required Vulkan features; rerun with vk.xml available"
+)
 
 
 def section(report: str, name: str) -> str:
@@ -134,10 +138,41 @@ class SweepClassesTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         report = output.read_text(encoding="utf-8")
+        self._assert_vulkan_prerequisite_full_report(output, head)
         self._assert_vulkan_prerequisite_section(report, head)
         self.assertIn("class: port-parity", report)
 
+    def _assert_vulkan_prerequisite_full_report(self, output: Path, head: str) -> None:
+        """Check full-report validation across unreviewed, reviewed, and no-hits variants."""
+        report = output.read_text(encoding="utf-8")
+        prereq_todo = "| unanalyzed | TODO |"
+        prereq_done = f"| unanalyzed | {PREREQ_FOLLOW_UP} |"
+        reviewed = report.replace(prereq_todo, prereq_done, 1).replace(
+            "| TODO |", "| no-variant: fixture |"
+        )
+        prereq_left = reviewed.replace(prereq_done, prereq_todo, 1)
+        with_no_hits = reviewed.replace(
+            "\n\nclass: port-parity\n", "\nno hits\n\nclass: port-parity\n", 1
+        )
+        with self.subTest(leg="unreviewed"):
+            try:
+                valid = variant_sweep.validate_full_report(output, head)
+            except RuntimeError as error:
+                self.fail(f"expected False before review-classes validation, got {error}")
+            self.assertFalse(valid)
+        variants = (
+            ("reviewed", "all-sweep-reviewed.md", reviewed, True),
+            ("prerequisite_left_unreviewed", "all-sweep-prereq-todo.md", prereq_left, False),
+            ("unavailable_sweep_as_no_hits", "all-sweep-no-hits.md", with_no_hits, False),
+        )
+        for leg, filename, content, expected in variants:
+            with self.subTest(leg=leg):
+                variant_path = self.repo / filename
+                variant_path.write_text(content, encoding="utf-8")
+                self.assertEqual(variant_sweep.validate_full_report(variant_path, head), expected)
+
     def _assert_vulkan_prerequisite_section(self, report: str, head: str) -> None:
+        """Check section-level prerequisite formatting and section validation."""
         vulkan_section = section(report, "vulkan-features")
         lines = vulkan_section.removeprefix("class: vulkan-features\n").splitlines()
         self.assertIn("prerequisite:", vulkan_section)
@@ -149,10 +184,7 @@ class SweepClassesTest(unittest.TestCase):
         self.assertIn("| prerequisite: ", row)
         self.assertFalse(variant_sweep.validate_section(lines, "vulkan-features", head))
         reviewed = lines.copy()
-        reviewed[reviewed.index(row)] = row.removesuffix("TODO |") + (
-            "follow-up: inspected vf_gate_vulkan.c; the SPIR-V extern does not establish "
-            "required Vulkan features; rerun with vk.xml available |"
-        )
+        reviewed[reviewed.index(row)] = row.removesuffix("TODO |") + f"{PREREQ_FOLLOW_UP} |"
         self.assertTrue(variant_sweep.validate_section(reviewed, "vulkan-features", head))
         self.assertFalse(
             variant_sweep.validate_section([*reviewed, "no hits"], "vulkan-features", head)

@@ -3258,6 +3258,11 @@ class CompiledSnippetTest(unittest.TestCase):
             ("compound_mask", ("px &= 0xffu;",), site),
             ("parenthesized_target", ("((px)) = flags;", output), None),
             ("parenthesized_assignment", ("((px = flags));", output), None),
+            ("paren_self_rhs", ("(px) = px & 0xffu;", output), site),
+            ("double_paren_self_rhs", ("((px)) = px & 0xffu;", output), site),
+            ("paren_both_sides", ("(px) = (px) & 0xffu;", output), site),
+            ("paren_whole_self_assignment", ("((px) = px & 0xffu);", output), site),
+            ("paren_self_unmasked", ("(px) = px + 1u;", output), site),
         ]
         for label, tail, expected in cases:
             with self.subTest(label=label):

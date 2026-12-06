@@ -100,3 +100,15 @@ make verify-all
 <!-- markdownlint-enable MD013 -->
 <!-- markdownlint-disable MD025 -->
 <!-- praetor:harness:end -->
+
+---
+
+# Repository agent contract
+
+## Code and review text (patches bound for FFmpeg)
+
+- Code comment: 1-2 lines; what or why only; no spec walkthrough; VUID id alone when needed.
+- Commit body: carries reasoning; at most 5 short lines.
+- Review reply: 1-3 sentences; answer point raised; no restated analysis; no defensive tone.
+- Gate: `make comment-blocks` (part of `make verify-all`, so pre-push) fails added comment block over 3 lines (doxygen over 6) in patch whose sidecar status is unsubmitted or submitted; licence headers + unchanged blocks of existing patches pass until edited. Upstream branch: `python3 scripts/comment_blocks.py range --tree <FFmpeg tree> --base <rev>`.
+- Caps = p90 added-block length in FFmpeg Vulkan commits by active maintainers, 2025-12-01 to 2026-12-05 (316 commits, 627 plain blocks: median 1, p90 3; 13 doxygen blocks: median 4, p90 6).

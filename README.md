@@ -251,6 +251,7 @@ The checks cover:
   when it leaves files in its temporary directory (`scripts/tmp_leak_guard.py`).
 - REUSE compliance runs in the [REUSE workflow](.github/workflows/reuse.yml); the local `reuse-lint` hook in `lefthook.yml` runs `reuse lint` when REUSE 6.x is installed.
 - `python3 scripts/lint_mutable_defaults.py` (also `make lint-mutable-defaults`): Pylint checks Python sources for `dangerous-default-value` (W0102), including defaults bound to identifiers that ruff B006 misses. The script's `PYLINT_VERSION` pins Pylint; it uses that exact version on PATH or fetches it with `uvx`.
+- `make comment-blocks` (run by `make verify-all`, via `scripts/comment_blocks.py`) and `python3 scripts/comment_blocks.py range --tree <FFmpeg tree> --base <rev>` for an upstream branch: fails added plain comment blocks over 3 lines and doxygen (`/**`) blocks over 6 lines in upstream-bound patches. A block is a maximal run of consecutive added comment-only lines starting with `//` or `/*` or continuing an open `/* ... */` comment from the same run; licence headers (starting at line 1 or containing `This file is part of FFmpeg` or `SPDX-License-Identifier`) are exempt, and unchanged long comments of existing patches pass until edited.
 - `make filter-deps FILTER_DEPS_TREE=<FFmpeg tree>`: scans filter source calls against configure declarations and conditional library link edges.
 - inside the series check: every patch with an upstream link has a record
   in `upstream-contributions.json` with a matching state, and the table in

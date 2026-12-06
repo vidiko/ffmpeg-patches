@@ -14,6 +14,7 @@ from scripts.raw_configure_body import (
     BASH_VARIABLES,
     _BashParser,
     _unrepaired_merge_hit,
+    bash_parser,
 )
 from tests.raw_configure_support import RawConfigureGuardBase
 
@@ -1819,6 +1820,20 @@ SCRIPT_DIR.update(
 )
 
 
+def _raw_command_spans_newline(raw_parser: object, probe: bytes) -> bool:
+    """Return True when the raw tree-sitter parser merges one command across a newline."""
+    nl = probe.index(b"\n")
+    stack = [raw_parser.parse(probe).root_node]  # type: ignore[attr-defined]
+    for _ in range(64):
+        if not stack:
+            return False
+        node = stack.pop()
+        if node.type == "command" and node.start_byte < nl < node.end_byte:
+            return True
+        stack.extend(reversed(node.children))
+    return False
+
+
 class TestRawConfigureScriptDir(RawConfigureGuardBase):
     """Resolve the own-directory idiom only where the guard knows the script directory."""
 
@@ -1925,12 +1940,18 @@ class TestRawConfigureScriptDir(RawConfigureGuardBase):
                 self.assertFalse(self.marker.exists())
 
     def test_unrepairable_merged_command_fails_closed(self) -> None:
-        """Refuse unrepairable command newline gaps in a real script and stub nodes."""
+        """Refuse raw parser merges; allow once upstream fixes them so repair may be removable."""
         expected = "shell text the parser merges across lines near line 2; split the statement"
-        base = self._case_dir("unrepairable-merge", Case("X=1 >/dev/null\necho benign\n", 2))
+        cached = bash_parser()
+        self.assertIsInstance(cached, _BashParser)
+        merges = _raw_command_spans_newline(cached._parser, b"X=1 >/dev/null\necho benign\n")
+        base = self._case_dir(
+            "unrepairable-merge", Case("X=1 >/dev/null\necho benign\n", 2 if merges else 0)
+        )
         result = self._run(base, "bash tools/run.sh")
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn(expected, result.stderr)
+        self.assertEqual(result.returncode, 2 if merges else 0, result.stderr)
+        if merges:
+            self.assertIn(expected, result.stderr)
         self.assertFalse(self.marker.exists())
         raw = b"# header\necho one\necho two\n"
         first = SimpleNamespace(type="word", children=(), start_byte=9, end_byte=17)
@@ -1944,7 +1965,12 @@ class TestRawConfigureScriptDir(RawConfigureGuardBase):
         wrapper = _BashParser(inner)
         parsed = wrapper.parse(raw)
         self.assertEqual(seen, [raw])
-        self.assertEqual(_unrepaired_merge_hit(parsed.root_node, raw, wrapper), expected)
+        hit = (
+            _unrepaired_merge_hit(parsed.root_node, raw, wrapper)
+            if hasattr(wrapper, "pop_unrepaired")
+            else _unrepaired_merge_hit(parsed, raw)
+        )
+        self.assertEqual(hit, expected)
 
     def test_repaired_multi_assign_preserves_original_line_numbers(self) -> None:
         """Report original 1-based line numbers after replacing a multi-assign newline."""

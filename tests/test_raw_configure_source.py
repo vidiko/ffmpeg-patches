@@ -9,6 +9,7 @@ import json
 import os
 import subprocess  # nosec B404 - only Python imports and the fixed guard run.
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -415,6 +416,168 @@ class TestRawConfigureSource(RawConfigureGuardBase):
             self.assertIn(raw[pos], (32, 9, 10))
             self.assertEqual(calls[-1][pos], ord(";"))
         self.assertEqual(
-            body_module._unrepaired_merge_hit(parsed.root_node, raw, wrapper),
+            self._parsed_refusal(parsed, raw, wrapper),
             "shell text the parser merges across lines near line 2; split the statement",
         )
+
+    def _parsed_refusal(self, parsed: object, raw: bytes, wrapper: object) -> str | None:
+        """Read a parse result's refusal across parse-time and legacy wrapper APIs."""
+        if hasattr(wrapper, "pop_unrepaired"):
+            return body_module._unrepaired_merge_hit(parsed.root_node, raw, wrapper)  # type: ignore[attr-defined]
+        return body_module._unrepaired_merge_hit(parsed, raw)
+
+    def _budget_wrapper(
+        self,
+        inner: object,
+        *,
+        repair_bytes: int | None = None,
+        gap_nodes: int | None = None,
+    ) -> body_module._BashParser:
+        """Build a fresh _BashParser with optional budgets or fall back on pre-fix init."""
+        kwargs: dict[str, int] = {}
+        if repair_bytes is not None:
+            kwargs["repair_bytes"] = repair_bytes
+        if gap_nodes is not None:
+            kwargs["gap_nodes"] = gap_nodes
+        try:
+            return body_module._BashParser(inner, **kwargs)
+        except TypeError:
+            return body_module._BashParser(inner)
+
+    def _stub_gap_parser(self, calls: list[bytes]) -> SimpleNamespace:
+        """Return a stub parser exposing one assignment gap per round across 9 gaps."""
+
+        def parse_one(buf: bytes) -> object:
+            """Expose one variable_assignment newline gap per parse call."""
+            idx = min(len(calls), 8)
+            calls.append(buf)
+            start = 9 + 4 * idx
+            assign = SimpleNamespace(
+                type="variable_assignment", children=(), start_byte=start, end_byte=start + 3
+            )
+            tail = SimpleNamespace(type="word", children=(), start_byte=45, end_byte=46)
+            cmd = SimpleNamespace(
+                type="command", children=(assign, tail), start_byte=start, end_byte=46
+            )
+            root = SimpleNamespace(type="program", children=(cmd,), start_byte=0, end_byte=len(buf))
+            return SimpleNamespace(root_node=root)
+
+        return SimpleNamespace(parse=parse_one)
+
+    def _word_gap_tree(self, raw: bytes, left_end: int, right_start: int) -> SimpleNamespace:
+        """Build a one-command stub root with two word children around a gap."""
+        left = SimpleNamespace(type="word", children=(), start_byte=0, end_byte=left_end)
+        right = SimpleNamespace(
+            type="word", children=(), start_byte=right_start, end_byte=len(raw) - 1
+        )
+        cmd = SimpleNamespace(
+            type="command", children=(left, right), start_byte=0, end_byte=len(raw) - 1
+        )
+        return SimpleNamespace(type="program", children=(cmd,), start_byte=0, end_byte=len(raw))
+
+    def test_parse_time_merge_refusal_not_evicted(self) -> None:
+        """Record merge refusals at parse time without dropping main or pre-pass hits."""
+        cached = bash_parser()
+        self.assertIsInstance(cached, body_module._BashParser)
+        line1 = "shell text the parser merges across lines near line 1; split the statement"
+        line2 = "shell text the parser merges across lines near line 2; split the statement"
+        context = InspectionContext(self.root, False, [0], classify_script_words)
+        with self.subTest(leg="scan-64-eval"):
+            script = "# head\nX=1 >/dev/null\necho benign\n" + (
+                "eval 'X=1 >/dev/null\necho benign'\n" * 64
+            )
+            fresh = body_module._BashParser(cached._parser)
+            with patch.object(body_module, "_PARSERS", [fresh]):
+                refusal, _, _, _ = body_module.scan_body(script, context, body_module.BodyBudget())
+            self.assertEqual(refusal, line2)
+        with self.subTest(leg="wrapper-65"):
+            wrapper = body_module._BashParser(cached._parser)
+            texts = [f"X=1 >/dev/null\necho benign {idx}\n".encode() for idx in range(65)]
+            results = [wrapper.parse(text) for text in texts]
+            self.assertEqual(self._parsed_refusal(results[0], texts[0], wrapper), line1)
+        with self.subTest(leg="inline-trap-dash"):
+            trap_body = "trap -- '-x; X=1 >/dev/null\necho benign' EXIT\n"
+            fresh = body_module._BashParser(cached._parser)
+            with patch.object(body_module, "_PARSERS", [fresh]):
+                refusal, _, _, _ = body_module.scan_body(
+                    trap_body, context, body_module.BodyBudget()
+                )
+            self.assertEqual(refusal, line1)
+        with self.subTest(leg="arithmetic-writes"):
+            tree = self._word_gap_tree(b": $(($x=1\n0))\n", 9, 10)
+            tree.has_error = False
+            tree.child_by_field_name = lambda _f: None
+            tree.named_children = ()
+            stub = body_module._BashParser(
+                SimpleNamespace(parse=lambda _b: SimpleNamespace(root_node=tree))
+            )
+            with patch.object(body_module, "_PARSERS", [stub]):
+                self.assertTrue(body_module._arithmetic_writes("$x=1\n0"))
+
+    def test_backslash_parity_uses_whole_buffer(self) -> None:
+        """Decide newline escaping by backslash run parity across the full input buffer."""
+        expected = "shell text the parser merges across lines near line 1; split the statement"
+        for run in range(4):
+            raw = b"echo one" + (b"\\" * run) + b"\necho two\n"
+            want = expected if run % 2 == 0 else None
+            for leg, left_end in (("gap-slice", 8), ("left-child", 8 + run)):
+                with self.subTest(leg=leg, run=run):
+                    root = self._word_gap_tree(raw, left_end, 9 + run)
+                    wrapper = body_module._BashParser(
+                        SimpleNamespace(parse=lambda _b, r=root: SimpleNamespace(root_node=r))
+                    )
+                    parsed = wrapper.parse(raw)
+                    self.assertEqual(self._parsed_refusal(parsed, raw, wrapper), want)
+        cached = bash_parser()
+        self.assertIsInstance(cached, body_module._BashParser)
+        for run in range(4):
+            with self.subTest(leg="real-parser", run=run):
+                seen: list[bytes] = []
+                spy = SimpleNamespace(
+                    parse=lambda buf, out=seen: (out.append(buf), cached._parser.parse(buf))[1]
+                )
+                wrapper = body_module._BashParser(spy)
+                raw = b"a=1 b=x" + (b"\\" * run) + b"\necho benign\n"
+                parsed = wrapper.parse(raw)
+                self.assertIsNone(self._parsed_refusal(parsed, raw, wrapper))
+                self.assertEqual(len(seen), 2 if run % 2 == 0 else 1)
+
+    def test_repair_work_budget_refuses_excess_reparses_and_nodes(self) -> None:
+        """Cap shared repair bytes and gap-walk nodes per wrapper with the budget refusal."""
+        want = "shell text exceeds the parser repair budget; split the script"
+        raw = b"# header\na=1 b=2 c=3 d=4 e=5 f=6 g=7 h=8 i=9\nx\n"
+        default_calls: list[bytes] = []
+        default_wrapper = body_module._BashParser(self._stub_gap_parser(default_calls))
+        default_wrapper.parse(raw)
+        with self.subTest(leg="repair-bytes"):
+            calls: list[bytes] = []
+            wrapper = self._budget_wrapper(self._stub_gap_parser(calls), repair_bytes=len(raw) * 2)
+            parsed = wrapper.parse(raw)
+            self.assertLess(len(calls), len(default_calls))
+            self.assertEqual(self._parsed_refusal(parsed, raw, wrapper), want)
+        with self.subTest(leg="shared-across-parses"):
+            cached = bash_parser()
+            self.assertIsInstance(cached, body_module._BashParser)
+            one_gap = b"a=1 b=2\necho benign\n"
+            shared = self._budget_wrapper(cached._parser, repair_bytes=len(one_gap))
+            first = shared.parse(one_gap)
+            second = shared.parse(one_gap)
+            self.assertIsNone(self._parsed_refusal(first, one_gap, shared))
+            self.assertEqual(self._parsed_refusal(second, one_gap, shared), want)
+        with self.subTest(leg="gap-nodes"):
+            words = tuple(
+                SimpleNamespace(type="word", children=(), start_byte=i * 2, end_byte=i * 2 + 1)
+                for i in range(4)
+            )
+            big = SimpleNamespace(type="program", children=words, start_byte=0, end_byte=8)
+            wrapper = self._budget_wrapper(
+                SimpleNamespace(parse=lambda _b: SimpleNamespace(root_node=big)), gap_nodes=3
+            )
+            ctx = (
+                patch.object(body_module, "MAX_BODY_NODES", 3)
+                if hasattr(wrapper, "pop_unrepaired")
+                else nullcontext()
+            )
+            with ctx:
+                parsed = wrapper.parse(b"a b c d\n")
+            self.assertEqual(self._parsed_refusal(parsed, b"a b c d\n", wrapper), want)

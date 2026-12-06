@@ -127,6 +127,7 @@ classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
 | `upstream-contributions.json` | Upstream pull-request records and states; source of the contributions table |
 | `scripts/series.py` | `check`, `apply`, `export`, the `coverage` and `warnings` gates, the `contributions` table and release `notes` |
 | `scripts/upstream_drift.py` | Compares `upstream-contributions.json` with the FFmpeg forge |
+| `scripts/upstream_conflicts.py` | Lists own open forge pulls whose mergeable flag is false |
 | `scripts/upstream_links.py` | Fills linked upstream issues and related pulls, and checks open pulls for overlaps |
 | `scripts/upstream_links_parse.py` | Parses upstream records, issue references and overlap evidence |
 | `scripts/upstream_links_forge.py` | Fetches forge pages within request and scan limits |
@@ -412,6 +413,8 @@ https://github.com/vidiko/ffmpeg-patches/actions/workflows/consumers.yml),
 https://github.com/vidiko/ffmpeg-patches/actions/workflows/master.yml),
 [Upstream Drift](
 https://github.com/vidiko/ffmpeg-patches/actions/workflows/upstream.yml),
+[Upstream Conflicts](
+https://github.com/vidiko/ffmpeg-patches/actions/workflows/upstream-conflicts.yml),
 [Release](
 https://github.com/vidiko/ffmpeg-patches/actions/workflows/release.yml),
 and [Scanners](
@@ -544,6 +547,20 @@ Changes appear in its job summary and the `upstream-drift` artifact as
 `upstream-drift.patch`; the job fails whenever changes need review or drift
 remains. Apply the downloaded patch with `git apply upstream-drift.patch`,
 review it and submit the update through the usual pull request process.
+
+Run `python3 scripts/upstream_conflicts.py` to list the own open pull requests
+(filtered by poster for the configured login) that the FFmpeg forge marks as
+not mergeable. It prints one line per pull and exits 1 when any is found. The
+live scan reads at most 5 pages; a listing longer than one page is read twice,
+and the two reads are compared on pull number, `mergeable`, `head.ref`, URL and
+poster; any difference or a repeated pull exits 2, as do settings, network and
+incomplete-listing errors. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN`,
+reads one regular file of at most 16 MiB and makes no network or keyring
+access. A pull read right after a push can transiently report `mergeable` as
+false while the forge still checks it, so rerun before rebasing. The upstream
+conflicts workflow (`upstream-conflicts.yml`) runs this check every six hours
+and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable, and a
+red run names the pulls to rebase.
 
 Each contribution record in `upstream-contributions.json` may also carry two
 optional lists that do not change the README table:

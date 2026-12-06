@@ -567,8 +567,9 @@ class CpuForInitOverwriteTest(unittest.TestCase):
                 self.assertEqual(sweep_port_parity.cpu_sites(source), [(3, "mask")])
 
     def test_write_in_an_unevaluated_operand_keeps_the_binding(self) -> None:
-        """sizeof, alignof and typeof never evaluate their operand; _Generic runs one
-        association at most, so none of these writes has to run."""
+        """These sizeof, alignof and typeof operands have no variably modified type, so they
+        are never evaluated, and _Generic never evaluates its controlling expression, so none
+        of these writes runs."""
         inits = (
             "v = src[0], (void)sizeof(v = flags)",
             "v = src[0], (void)sizeof (v = flags)",
@@ -594,6 +595,74 @@ class CpuForInitOverwriteTest(unittest.TestCase):
             with self.subTest(init=init):
                 source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
                 self.assertEqual(sweep_port_parity.cpu_sites(source), [])
+
+    def assert_init_sites(self, inits: tuple[str, ...], expected: list[tuple[int, str]]) -> None:
+        """Check the CPU sites of a masked for loop under each for-init clause in inits."""
+        for init in inits:
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), expected)
+
+    def test_write_in_the_chosen_generic_association_drops_the_binding(self) -> None:
+        """_Generic evaluates the association it selects (C11 6.5.1.1p3), so a write in every
+        association, or in a default association standing alone, always runs."""
+        inits = (
+            "v = src[0], (void)_Generic(0, default: (v = flags))",
+            "v = src[0], (void)_Generic(0, default: v = flags)",
+            "v = src[0], (void)_Generic(0, int: (v = flags), default: (v = other))",
+        )
+        self.assert_init_sites(inits, [])
+
+    def test_write_in_an_association_that_may_not_be_chosen_keeps_the_binding(self) -> None:
+        """Boundary: an association without the write may be the one selected, and the
+        controlling expression never runs."""
+        inits = (
+            "v = src[0], (void)_Generic(0, int: (v = flags), default: 0)",
+            "v = src[0], (void)_Generic(0, int: 0, default: (v = flags))",
+            "v = src[0], (void)_Generic((v = flags), int: 0, default: 1)",
+        )
+        self.assert_init_sites(inits, [(3, "mask")])
+
+    def test_unparenthesized_identity_in_a_ternary_arm_keeps_the_binding(self) -> None:
+        """c ? v = v : (v = other) keeps the sample when c holds: the value of the identity
+        assignment ends at the ':' that closes its arm."""
+        inits = (
+            "v = src[0], c ? v = v : (v = other)",
+            "v = src[0], c ? v = (v) : (v = other)",
+            "v = src[0], c ? (d ? v = v : (v = 1)) : (v = 2)",
+        )
+        self.assert_init_sites(inits, [(3, "mask")])
+
+    def test_conditional_value_in_a_ternary_arm_still_drops_the_binding(self) -> None:
+        """Boundary: the ':' of a conditional inside the value belongs to that value, so
+        v = v ? flags : other replaces the sample."""
+        self.assert_init_sites(("v = src[0], c ? v = v ? flags : other : (v = other)",), [])
+
+    def test_write_in_a_variable_length_array_bound_drops_the_binding(self) -> None:
+        """sizeof evaluates an operand of variable length array type (C11 6.5.3.4p2); a bound
+        that holds an assignment is no integer constant expression (C11 6.6p3)."""
+        inits = (
+            "v = src[0], (void)sizeof(int[(v = flags)])",
+            "v = src[0], (void)sizeof(unsigned char[(v = flags)])",
+            "v = src[0], (void)sizeof (int[2][(v = flags)])",
+            "v = src[0], (void)sizeof(struct s[(v = flags)])",
+        )
+        self.assert_init_sites(inits, [])
+
+    def test_bound_that_may_not_run_keeps_the_binding(self) -> None:
+        """Boundary: before the brackets an object or typedef name may make them a subscript; a
+        pointer declarator leaves the size unchanged, so evaluation is unspecified (C11
+        6.7.6.2p5); _Alignof never evaluates its operand (C11 6.5.3.4p3); && may skip. A typeof
+        operand of variably modified type runs, but the scan still counts it as unevaluated."""
+        inits = (
+            "v = src[0], (void)sizeof(arr[(v = flags)])",
+            "v = src[0], (void)sizeof(uint8_t[(v = flags)])",
+            "v = src[0], (void)sizeof(int(*)[(v = flags)])",
+            "v = src[0], (void)_Alignof(int[(v = flags)])",
+            "v = src[0], (void)sizeof(__typeof__(int[(v = flags)]))",
+            "v = src[0], (void)sizeof(int[c && (v = flags)])",
+        )
+        self.assert_init_sites(inits, [(3, "mask")])
 
 
 COMP_HEAD = (

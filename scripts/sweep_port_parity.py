@@ -50,7 +50,9 @@ _SUBSCRIPT_DEPTH = 32
 _WHITESPACE = " \t\n\r"
 _VALUE_ASSIGNMENT = re.compile(r"\s*(?:<<=|>>=|[+*/%&|^\-]=|=(?!=))", re.ASCII)
 _TARGET_PARENS = 8
-# Keywords whose parenthesized operand never runs (of _Generic: its controlling expression).
+# Keywords whose parenthesized operand counts as never running. sizeof runs an operand of variable
+# length array type and typeof one of variably modified type; the scan follows that for sizeof
+# alone. _Generic brackets are judged per association instead.
 _UNEVALUATED = frozenset(
     {
         "sizeof",
@@ -63,9 +65,36 @@ _UNEVALUATED = frozenset(
         "__typeof__",
         "typeof_unqual",
         "__typeof_unqual__",
-        "_Generic",
     }
 )
+# Type specifier and qualifier keywords that open a type name; after struct, union or enum the
+# next identifier is a tag.
+_TYPE_WORDS = frozenset(
+    {
+        "void",
+        "char",
+        "short",
+        "int",
+        "long",
+        "float",
+        "double",
+        "signed",
+        "unsigned",
+        "_Bool",
+        "bool",
+        "_Complex",
+        "const",
+        "volatile",
+        "restrict",
+        "_Atomic",
+        "struct",
+        "union",
+        "enum",
+    }
+)
+_TAG_WORDS = frozenset({"struct", "union", "enum"})
+_TYPE_NAME_WORDS = 8
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 
 
 def pair_name(path: str) -> str | None:
@@ -552,13 +581,27 @@ def _plain_writes(statement: str, name: str, floor: int, end: int) -> Iterator[i
 
 def _value_is_name(statement: str, rhs: int, end: int, name: str) -> bool:
     """Return whether the value starting at rhs is name alone, optionally in parentheses."""
-    stop = next(_top_level_separators(statement, rhs, end, ",)"), end)
-    text = statement[rhs:stop].strip()
+    text = statement[rhs : _value_end(statement, rhs, end)].strip()
     for _ in range(_TARGET_PARENS):
         if not text.startswith("(") or matching_close_paren(text, 0) != len(text) - 1:
             break
         text = text[1:-1].strip()
     return text == name
+
+
+def _value_end(statement: str, rhs: int, end: int) -> int:
+    """Return where the assignment value starting at rhs ends: at an ungrouped ',' or ')', or
+    at a ':' whose '?' comes before rhs, as in c ? v = v : w; a '?' inside the value pairs
+    with the next ':'."""
+    pending = 0
+    for index in _top_level_separators(statement, rhs, end, "?:,)"):
+        if statement[index] == "?":
+            pending += 1
+        elif statement[index] == ":" and pending:
+            pending -= 1
+        else:
+            return index
+    return end
 
 
 class _Arm:
@@ -576,23 +619,30 @@ class _Arm:
 
 
 class _Depth:
-    """The operands open at one bracket depth, and whether that bracket never runs."""
+    """The operands open at one bracket depth and whether that bracket never runs; for a
+    _Generic bracket, how many of its parts have ended (the controlling expression, then each
+    association) and whether every association ended so far writes."""
 
-    __slots__ = ("arms", "unevaluated")
+    __slots__ = ("arms", "associations", "chosen_writes", "generic", "unevaluated")
 
-    def __init__(self, unevaluated: bool) -> None:
+    def __init__(self, unevaluated: bool, generic: bool = False) -> None:
         self.unevaluated = unevaluated
+        self.generic = generic
+        self.associations = 0  # the first comma ends the controlling expression
+        self.chosen_writes = True
         self.arms = [_Arm()]
 
 
 def _always_written(statement: str, floor: int, end: int, writes: frozenset[int]) -> bool:
     """Return whether a write starting at an index in writes runs on every path from floor to
     end: comma operands and call arguments always run; a right operand of && or || may not; a
-    ternary writes when its condition does or both of its arms do; the operand of sizeof,
-    alignof or typeof never runs, nor does the controlling expression of _Generic, so a write
-    inside their parentheses counts for nothing. Two writes skipped that way do run: one in a
-    sizeof or typeof operand of variable length array type, as in sizeof(int[v = x]), and one
-    in the _Generic association chosen."""
+    ternary writes when its condition does or both of its arms do; a write in the operand of
+    sizeof, alignof or typeof, or in the controlling expression of _Generic, which never runs,
+    counts for nothing. sizeof does run an operand of variable length array type, as in
+    sizeof(int[(v = x)]), so a write in its bound counts; _Generic runs the association it
+    selects, so a write in each of its associations counts. A typeof operand of variably
+    modified type also runs but still counts for nothing, as does a sizeof operand whose array
+    type starts with a typedef name or has a pointer declarator."""
     depths = [_Depth(False)]
     for index in range(floor + 1, end):
         if index in writes:
@@ -607,7 +657,7 @@ def _scan_operator(statement: str, index: int, depths: list[_Depth]) -> None:
     ch = statement[index]
     arms = depths[-1].arms
     if ch == "(":
-        depths.append(_Depth(_unevaluated_operand(statement, index)))
+        depths.append(_paren_depth(statement, index))
     elif ch in "[{":
         depths.append(_Depth(False))
     elif ch in ")]}":
@@ -618,10 +668,28 @@ def _scan_operator(statement: str, index: int, depths: list[_Depth]) -> None:
     elif ch == ":":
         _enter_else_arm(arms)
     elif ch == ",":
-        _close_else_arms(arms)
-        arms[-1].skip = False
+        _scan_comma(depths[-1])
     elif statement.startswith(("&&", "||"), index):
         arms[-1].skip = True
+
+
+def _scan_comma(depth: _Depth) -> None:
+    """Apply a comma at depth: it starts the next comma operand, or in a _Generic bracket ends
+    the controlling expression or one association."""
+    _close_else_arms(depth.arms)
+    if depth.generic:
+        _end_association(depth)
+    else:
+        depth.arms[-1].skip = False
+
+
+def _end_association(depth: _Depth) -> None:
+    """End the controlling expression or one association of a _Generic bracket; a write in
+    the controlling expression never runs (C11 6.5.1.1p3)."""
+    if depth.associations:
+        depth.chosen_writes = depth.chosen_writes and _depth_writes(depth)
+    depth.associations += 1
+    depth.arms = [_Arm()]
 
 
 def _note_write(arm: _Arm) -> None:
@@ -652,12 +720,23 @@ def _enter_else_arm(arms: list[_Arm]) -> None:
 
 def _close_depth(depths: list[_Depth]) -> None:
     """End the innermost bracket depth; its writes count in the operand holding it unless the
-    bracket never runs."""
+    bracket never runs, and a _Generic bracket writes when the association it selects does."""
     if len(depths) == 1:
         return
     depth = depths.pop()
-    if _depth_writes(depth) and not depth.unevaluated:
+    if depth.generic:
+        writes = _generic_writes(depth)
+    else:
+        writes = _depth_writes(depth) and not depth.unevaluated
+    if writes:
         _note_write(depths[-1].arms[-1])
+
+
+def _generic_writes(depth: _Depth) -> bool:
+    """Return whether a closed _Generic bracket always writes: it has an association and each
+    association writes, so whichever one it selects (C11 6.5.1.1p3) writes."""
+    _end_association(depth)
+    return depth.associations > 1 and depth.chosen_writes
 
 
 def _depth_writes(depth: _Depth) -> bool:
@@ -667,12 +746,45 @@ def _depth_writes(depth: _Depth) -> bool:
     return depth.arms[0].writes
 
 
-def _unevaluated_operand(statement: str, open_at: int) -> bool:
-    """Return whether the '(' at open_at opens the operand of sizeof, alignof, typeof or
-    _Generic, in their C11, C23 or GNU spelling."""
+def _paren_depth(statement: str, open_at: int) -> _Depth:
+    """Return the depth the '(' at open_at opens. A _Generic bracket is judged per association.
+    The operand of sizeof, alignof or typeof, in their C11, C23 or GNU spelling, counts as
+    never running, except a sizeof operand of variable length array type, which runs (C11
+    6.5.3.4p2). _Alignof never runs its operand (C11 6.5.3.4p3); a typeof operand of variably
+    modified type runs but still counts as never running."""
+    keyword = _keyword_before(statement, open_at)
+    if keyword == "_Generic":
+        return _Depth(False, generic=True)
+    if keyword == "sizeof" and _array_type_operand(statement, open_at):
+        return _Depth(False)
+    return _Depth(keyword in _UNEVALUATED)
+
+
+def _keyword_before(statement: str, open_at: int) -> str:
+    """Return the identifier right before the '(' at open_at, or '' when none is there."""
     end = _non_space_index(statement, open_at - 1, 0)
     span = None if end is None else _identifier_span_backward(statement, end, 0)
-    return span is not None and statement[span[0] : span[1] + 1] in _UNEVALUATED
+    return "" if span is None else statement[span[0] : span[1] + 1]
+
+
+def _array_type_operand(statement: str, open_at: int) -> bool:
+    """Return whether the operand opened at open_at is a type name of keywords followed by an
+    array declarator, as in sizeof(unsigned char[n]). No expression starts with these
+    keywords, and a bound that holds an assignment is no integer constant expression (C11
+    6.6p3), so the array has variable length. A typedef name, which this scan cannot tell from
+    an object, and a pointer declarator, whose bound may stay unevaluated (C11 6.7.6.2p5),
+    give False."""
+    index, words, tag = open_at + 1, 0, False
+    for _ in range(_TYPE_NAME_WORDS):
+        index = _skip_space(statement, index, len(statement))
+        match = _IDENTIFIER.match(statement, index)
+        if match is None:
+            break
+        if not tag and match[0] not in _TYPE_WORDS:
+            return False
+        tag = not tag and match[0] in _TAG_WORDS
+        words, index = words + 1, match.end()
+    return words > 0 and not tag and statement.startswith("[", index)
 
 
 def _follows_member_operator(statement: str, name_start: int, floor: int) -> bool:

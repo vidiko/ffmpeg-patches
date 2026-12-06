@@ -613,3 +613,69 @@ class TestRawConfigureSource(RawConfigureGuardBase):
             )
             parsed = wrapper.parse(b"a b c d\n")
             self.assertEqual(body_module._unrepaired_merge_hit(parsed, b"a b c d\n"), want)
+
+    def test_scan_body_resets_repair_budget_per_inspection(self) -> None:
+        """Reset repair bytes and gap-walk nodes on the cached wrapper per scan_body call."""
+        cached = bash_parser()
+        self.assertIsInstance(cached, body_module._BashParser)
+        context = InspectionContext(self.root, False, [0], classify_script_words)
+        with self.subTest(leg="probe-body"):
+            head = "a=1 b=2\necho benign\n#"
+            probe = head + "x" * (220000 - len(head) - 1) + "\n"
+            fresh = body_module._BashParser(cached._parser)
+            with patch.object(body_module, "_PARSERS", [fresh]):
+                results = [
+                    body_module.scan_body(probe, context, body_module.BodyBudget())[0]
+                    for _ in range(6)
+                ]
+            for idx in range(6):
+                self.assertEqual(results[idx], results[0])
+                self.assertNotEqual(results[idx], body_module.REPAIR_BUDGET_REFUSAL)
+        with self.subTest(leg="repair-bytes"):
+            one_gap = "a=1 b=2\necho benign\n"
+            fresh = body_module._BashParser(cached._parser, repair_bytes=len(one_gap.encode()))
+            with patch.object(body_module, "_PARSERS", [fresh]):
+                first = body_module.scan_body(one_gap, context, body_module.BodyBudget())[0]
+                second = body_module.scan_body(one_gap, context, body_module.BodyBudget())[0]
+            self.assertIsNone(first)
+            self.assertIsNone(second)
+        with self.subTest(leg="gap-nodes"):
+            benign = "echo benign\n"
+            measure = body_module._BashParser(cached._parser)
+            with patch.object(body_module, "_PARSERS", [measure]):
+                measured = body_module.scan_body(benign, context, body_module.BodyBudget())[0]
+            self.assertIsNone(measured)
+            nodes = measure._used_gap_nodes
+            self.assertGreater(nodes, 0)
+            fresh = body_module._BashParser(cached._parser, gap_nodes=nodes)
+            with patch.object(body_module, "_PARSERS", [fresh]):
+                first = body_module.scan_body(benign, context, body_module.BodyBudget())[0]
+                second = body_module.scan_body(benign, context, body_module.BodyBudget())[0]
+            self.assertIsNone(first)
+            self.assertIsNone(second)
+
+    def test_one_inspection_over_repair_budget_refuses(self) -> None:
+        """Keep nested inline parses on one scan_body budget and refuse one byte below it."""
+        cached = bash_parser()
+        self.assertIsInstance(cached, body_module._BashParser)
+        context = InspectionContext(self.root, False, [0], classify_script_words)
+        script = "a=1 b=2\necho benign\n" + ("eval 'a=1 b=2\necho benign'\n" * 2)
+        measure = body_module._BashParser(cached._parser)
+        with (
+            patch.object(body_module, "_PARSERS", [measure]),
+            patch.object(body_module._BashParser, "reset_budget", lambda _s: None, create=True),
+        ):
+            measured = body_module.scan_body(script, context, body_module.BodyBudget())[0]
+        self.assertIsNone(measured)
+        total = measure._used_repair_bytes
+        self.assertGreater(total, len(script.encode()))
+        with self.subTest(leg="at-budget"):
+            fresh = body_module._BashParser(cached._parser, repair_bytes=total)
+            with patch.object(body_module, "_PARSERS", [fresh]):
+                at_limit = body_module.scan_body(script, context, body_module.BodyBudget())[0]
+            self.assertIsNone(at_limit)
+        with self.subTest(leg="one-below"):
+            fresh = body_module._BashParser(cached._parser, repair_bytes=total - 1)
+            with patch.object(body_module, "_PARSERS", [fresh]):
+                below = body_module.scan_body(script, context, body_module.BodyBudget())[0]
+            self.assertEqual(below, body_module.REPAIR_BUDGET_REFUSAL)

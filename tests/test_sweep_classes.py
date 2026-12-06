@@ -159,7 +159,8 @@ class SweepClassesTest(unittest.TestCase):
                 valid = variant_sweep.validate_full_report(output, head)
             except RuntimeError as error:
                 self.fail(f"expected False before review-classes validation, got {error}")
-            self.assertFalse(valid)
+            else:
+                self.assertFalse(valid)
         variants = (
             ("reviewed", "all-sweep-reviewed.md", reviewed, True),
             ("prerequisite_left_unreviewed", "all-sweep-prereq-todo.md", prereq_left, False),

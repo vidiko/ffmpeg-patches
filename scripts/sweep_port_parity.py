@@ -50,6 +50,22 @@ _SUBSCRIPT_DEPTH = 32
 _WHITESPACE = " \t\n\r"
 _VALUE_ASSIGNMENT = re.compile(r"\s*(?:<<=|>>=|[+*/%&|^\-]=|=(?!=))", re.ASCII)
 _TARGET_PARENS = 8
+# Keywords whose parenthesized operand never runs (of _Generic: its controlling expression).
+_UNEVALUATED = frozenset(
+    {
+        "sizeof",
+        "_Alignof",
+        "alignof",
+        "__alignof",
+        "__alignof__",
+        "typeof",
+        "__typeof",
+        "__typeof__",
+        "typeof_unqual",
+        "__typeof_unqual__",
+        "_Generic",
+    }
+)
 
 
 def pair_name(path: str) -> str | None:
@@ -509,15 +525,20 @@ def _binding_survives(statement: str, name: str, tail_at: int, init_end: int) ->
 
 
 def _overwritten_later(statement: str, name: str, floor: int, end: int) -> bool:
-    """Return whether a plain '=' with name as its whole target follows floor before end, has a
-    value other than name itself, and sits outside every ternary branch and right operand of &&
-    or || that _may_be_skipped finds open. A write inside an unevaluated operand such as sizeof
-    still counts: no check here looks for one."""
+    """Return whether every path from floor to end runs a plain '=' with name as its whole
+    target and a value other than name itself; _always_written judges the paths."""
+    writes = frozenset(_plain_writes(statement, name, floor, end))
+    return bool(writes) and _always_written(statement, floor, end, writes)
+
+
+def _plain_writes(statement: str, name: str, floor: int, end: int) -> Iterator[int]:
+    """Yield where name starts as the whole target of a plain '=' after floor before end whose
+    value is not name itself; a compound assignment keeps the value derived from the sample."""
     index = floor + 1
     for _ in range(_OPERAND_OPS):
         hit = statement.find(name, index, end)
         if hit < 0:
-            return False
+            return
         index = hit + len(name)
         whole = _whole_word_at(statement, hit, name)
         if not whole or _follows_member_operator(statement, hit, floor):
@@ -525,10 +546,8 @@ def _overwritten_later(statement: str, name: str, floor: int, end: int) -> bool:
         rhs = _header_assignment_rhs(statement, hit, len(name), floor, end)
         if rhs is None or statement[rhs - 2] in "+-*/%&|^<>":
             continue
-        kept = _value_is_name(statement, rhs, end, name) or _may_be_skipped(statement, floor, hit)
-        if not kept:
-            return True
-    return False
+        if not _value_is_name(statement, rhs, end, name):
+            yield hit
 
 
 def _value_is_name(statement: str, rhs: int, end: int, name: str) -> bool:
@@ -542,27 +561,118 @@ def _value_is_name(statement: str, rhs: int, end: int, name: str) -> bool:
     return text == name
 
 
-def _may_be_skipped(statement: str, floor: int, target: int) -> bool:
-    """Return whether target sits in a ternary branch or a right operand of && or || that opens
-    after floor and is still open at target, so the assignment there may not run."""
-    levels = [[False, 0]]  # per bracket depth: conditional operand open, unmatched '?' count
-    for index in range(floor + 1, target):
-        ch = statement[index]
-        level = levels[-1]
-        if ch in "([{":
-            levels.append([False, 0])
-        elif ch in ")]}":
-            if len(levels) > 1:
-                levels.pop()
-        elif ch == "?":
-            level[0], level[1] = True, level[1] + 1
-        elif ch == ":":
-            level[0], level[1] = True, max(level[1] - 1, 0)
-        elif ch == "," and level[1] == 0:
-            level[0] = False
-        elif statement.startswith(("&&", "||"), index):
-            level[0] = True
-    return any(conditional for conditional, _ in levels)
+class _Arm:
+    """One operand open at a bracket depth: its comma sequence, or one arm of a ternary. A plain
+    class, not a dataclass: variant_sweep.sibling_module runs this file without an entry in
+    sys.modules, and dataclass looks the module up there."""
+
+    __slots__ = ("kind", "skip", "then_writes", "writes")
+
+    def __init__(self, kind: str = "seq") -> None:
+        self.kind = kind  # "seq", "then" (between '?' and ':') or "else" (after ':')
+        self.writes = False  # a write here runs whenever this operand runs
+        self.skip = False  # a && or || opened here, so a later write here may not run
+        self.then_writes = False  # for an "else" arm: whether its then arm always writes
+
+
+class _Depth:
+    """The operands open at one bracket depth, and whether that bracket never runs."""
+
+    __slots__ = ("arms", "unevaluated")
+
+    def __init__(self, unevaluated: bool) -> None:
+        self.unevaluated = unevaluated
+        self.arms = [_Arm()]
+
+
+def _always_written(statement: str, floor: int, end: int, writes: frozenset[int]) -> bool:
+    """Return whether a write starting at an index in writes runs on every path from floor to
+    end: comma operands and call arguments always run; a right operand of && or || may not; a
+    ternary writes when its condition does or both of its arms do; the operand of sizeof,
+    alignof or typeof never runs, nor does the controlling expression of _Generic, so a write
+    inside their parentheses counts for nothing. Two writes skipped that way do run: one in a
+    sizeof or typeof operand of variable length array type, as in sizeof(int[v = x]), and one
+    in the _Generic association chosen."""
+    depths = [_Depth(False)]
+    for index in range(floor + 1, end):
+        if index in writes:
+            _note_write(depths[-1].arms[-1])
+        else:
+            _scan_operator(statement, index, depths)
+    return _depth_writes(depths[0])
+
+
+def _scan_operator(statement: str, index: int, depths: list[_Depth]) -> None:
+    """Apply the bracket, ternary, comma or short-circuit operator at index to depths."""
+    ch = statement[index]
+    arms = depths[-1].arms
+    if ch == "(":
+        depths.append(_Depth(_unevaluated_operand(statement, index)))
+    elif ch in "[{":
+        depths.append(_Depth(False))
+    elif ch in ")]}":
+        _close_depth(depths)
+    elif ch == "?":
+        arms[-1].skip = False  # the condition ends here, with any && or || operand in it
+        arms.append(_Arm("then"))
+    elif ch == ":":
+        _enter_else_arm(arms)
+    elif ch == ",":
+        _close_else_arms(arms)
+        arms[-1].skip = False
+    elif statement.startswith(("&&", "||"), index):
+        arms[-1].skip = True
+
+
+def _note_write(arm: _Arm) -> None:
+    """Record a write that runs whenever arm runs, unless a && or || before it may skip it."""
+    if not arm.skip:
+        arm.writes = True
+
+
+def _close_else_arms(arms: list[_Arm]) -> None:
+    """End each finished ternary on top of arms; one writes when both of its arms write."""
+    for _ in range(len(arms) - 1):
+        if arms[-1].kind != "else":
+            return
+        arm = arms.pop()
+        if arm.then_writes and arm.writes:
+            _note_write(arms[-1])
+
+
+def _enter_else_arm(arms: list[_Arm]) -> None:
+    """Turn the innermost open then arm into its else arm; a ':' without one (a _Generic
+    association) changes nothing."""
+    _close_else_arms(arms)
+    arm = arms[-1]
+    if arm.kind == "then":
+        arm.kind, arm.then_writes = "else", arm.writes
+        arm.writes = arm.skip = False
+
+
+def _close_depth(depths: list[_Depth]) -> None:
+    """End the innermost bracket depth; its writes count in the operand holding it unless the
+    bracket never runs."""
+    if len(depths) == 1:
+        return
+    depth = depths.pop()
+    if _depth_writes(depth) and not depth.unevaluated:
+        _note_write(depths[-1].arms[-1])
+
+
+def _depth_writes(depth: _Depth) -> bool:
+    """Return whether the comma sequence of depth always writes once its finished ternaries
+    end; a ternary still missing its ':' adds nothing."""
+    _close_else_arms(depth.arms)
+    return depth.arms[0].writes
+
+
+def _unevaluated_operand(statement: str, open_at: int) -> bool:
+    """Return whether the '(' at open_at opens the operand of sizeof, alignof, typeof or
+    _Generic, in their C11, C23 or GNU spelling."""
+    end = _non_space_index(statement, open_at - 1, 0)
+    span = None if end is None else _identifier_span_backward(statement, end, 0)
+    return span is not None and statement[span[0] : span[1] + 1] in _UNEVALUATED
 
 
 def _follows_member_operator(statement: str, name_start: int, floor: int) -> bool:

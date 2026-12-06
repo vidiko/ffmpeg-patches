@@ -534,6 +534,67 @@ class CpuForInitOverwriteTest(unittest.TestCase):
                 source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
                 self.assertEqual(sweep_port_parity.cpu_sites(source), [])
 
+    def test_write_in_every_ternary_arm_drops_the_binding(self) -> None:
+        """Every path through these ternaries replaces the sample before the condition masks:
+        both arms write, or the ternary condition does."""
+        inits = (
+            "v = src[0], c ? (v = flags) : (v = other)",
+            "v = src[0], (v = flags) ? 1 : 0",
+            "v = src[0], c ? v = flags : (v = other)",
+            "v = src[0], c ? (d ? (v = 1) : (v = 2)) : (v = 3)",
+            "v = src[0], c ? d ? (v = 1) : (v = 2) : (v = 3)",
+            "v = src[0], c && d ? (v = flags) : (v = other)",
+            "v = src[0], g(c ? (v = flags) : (v = other))",
+        )
+        for init in inits:
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), [])
+
+    def test_ternary_arm_without_a_write_keeps_the_binding(self) -> None:
+        """Boundary: one path keeps the sample, so the condition may still mask it."""
+        inits = (
+            "v = src[0], c ? (v = flags) : v",
+            "v = src[0], c ? (v = flags) : (v = v)",
+            "v = src[0], c ? (v = flags) : (w = other)",
+            "v = src[0], c ? (v = flags) : d && (v = other)",
+            "v = src[0], c ? d ? (v = 1) : 0 : (v = 3)",
+            "v = src[0], e && (c ? (v = flags) : (v = other))",
+        )
+        for init in inits:
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), [(3, "mask")])
+
+    def test_write_in_an_unevaluated_operand_keeps_the_binding(self) -> None:
+        """sizeof, alignof and typeof never evaluate their operand; _Generic runs one
+        association at most, so none of these writes has to run."""
+        inits = (
+            "v = src[0], (void)sizeof(v = flags)",
+            "v = src[0], (void)sizeof (v = flags)",
+            "v = src[0], (void)sizeof((v) = flags)",
+            "v = src[0], (void)__alignof__(v = flags)",
+            "v = src[0], (void)sizeof(__typeof__(v = flags))",
+            "v = src[0], (void)_Generic(v = flags, default: 0)",
+        )
+        for init in inits:
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), [(3, "mask")])
+
+    def test_write_beside_an_unevaluated_operand_still_drops_the_binding(self) -> None:
+        """Boundary: the write runs outside the operand, or the callee only ends in sizeof."""
+        inits = (
+            "v = src[0], (void)sizeof(int), v = flags",
+            "v = src[0], (void)sizeof x, v = flags",
+            "v = src[0], g(sizeof(int), v = flags)",
+            "v = src[0], my_sizeof(v = flags)",
+        )
+        for init in inits:
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), [])
+
 
 COMP_HEAD = (
     "#version 450\n"

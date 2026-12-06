@@ -5,7 +5,8 @@
 
 The live scan reads at most 5 pages of open pull requests filtered by
 poster=<login> with a 30 s deadline per HTTP GET; a listing longer than one
-page is read twice and exits 2 when it changed or repeats a pull. With
+page is read twice, the two reads are compared on pull number, mergeable,
+head.ref, URL and poster, and any difference or a repeated pull exits 2. With
 --from-json FILE, FFMPEG_FORGEJO_LOGIN must be set; the script reads one
 regular file of at most 16 MiB and makes no network or keyring access. Prints
 one tab-separated stdout line per non-mergeable pull:
@@ -105,21 +106,34 @@ def _read_stub_file(path):
         raise RuntimeError(f"cannot read {path}: {error}") from error
 
 
+def _pull_fingerprint(row):
+    """Return the classification and output fields of one validated pull row."""
+    return (
+        row["number"],
+        row["mergeable"],
+        row["head"]["ref"],
+        row["html_url"],
+        row["user"].get("login"),
+    )
+
+
 def _read_pull_snapshot(path, page_size):
-    """Read one bounded pull listing and return rows with unique pull numbers."""
+    """Read one bounded pull listing and return rows with their fingerprints."""
     pulls = fairy_unanswered.paginated(path, max_pages=MAX_PAGES, older="pulls")
     if len(pulls) >= MAX_PAGES * page_size:
         raise RuntimeError(
             f"incomplete pull listing: reached {MAX_PAGES} full pages ({len(pulls)} pulls)"
         )
     numbers = set()
+    fingerprints = []
     for row in pulls:
         _validate_pull_shape(row)
         number = row["number"]
         if number in numbers:
             raise RuntimeError(f"duplicate pull number in listing: {number}")
         numbers.add(number)
-    return pulls, numbers
+        fingerprints.append(_pull_fingerprint(row))
+    return pulls, frozenset(fingerprints)
 
 
 def _read_forge_pulls(login):
@@ -128,11 +142,11 @@ def _read_forge_pulls(login):
     page_size = fairy_unanswered.discover_page_size()
     quoted = urllib.parse.quote(login, safe="")
     path = f"/pulls?state=open&poster={quoted}"
-    pulls, first_numbers = _read_pull_snapshot(path, page_size)
+    pulls, first_fingerprints = _read_pull_snapshot(path, page_size)
     if len(pulls) < page_size:
         return pulls
-    second_pulls, second_numbers = _read_pull_snapshot(path, page_size)
-    if second_numbers != first_numbers:
+    second_pulls, second_fingerprints = _read_pull_snapshot(path, page_size)
+    if second_fingerprints != first_fingerprints:
         raise RuntimeError("pull listing changed during the read; rerun upstream_conflicts")
     return second_pulls
 

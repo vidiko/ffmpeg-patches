@@ -320,6 +320,84 @@ class UpstreamConflictsTest(unittest.TestCase):
         )
         self.assertIn("open_pulls=3 mergeable_false=1 login=lusoris", stderr)
 
+    def test_multi_page_changed_pull_field_exits_two(self):
+        """Exit 2 when mergeable, head.ref or html_url changes between multi-page reads."""
+        page_1 = "/pulls?state=open&poster=lusoris&limit=2&page=1"
+        page_2 = "/pulls?state=open&poster=lusoris&limit=2&page=2"
+        moved_ref = _pull(25707, True)
+        moved_ref["head"]["ref"] = "branch-25707-v2"
+        moved_url = dict(
+            _pull(25707, True),
+            html_url="https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25707-moved",
+        )
+        second_reads = (
+            ("mergeable", [_pull(25713, True), _pull(25707, True)], [_pull(25664, True)]),
+            ("head.ref", [_pull(25713, True), moved_ref], [_pull(25664, False)]),
+            ("html_url", [_pull(25713, True), moved_url], [_pull(25664, False)]),
+        )
+        for field, second_page_1, second_page_2 in second_reads:
+            with self.subTest(field=field):
+                fairy.PAGE_CACHE.clear()
+                sequences = {
+                    page_1: [[_pull(25713, True), _pull(25707, True)], second_page_1],
+                    page_2: [[_pull(25664, False)], second_page_2],
+                }
+                counts = {}
+                with unittest.mock.patch.object(
+                    fairy,
+                    "get",
+                    side_effect=lambda path, seq=sequences, cnt=counts: _paged_get(seq, cnt, path),
+                ):
+                    rc, stdout, stderr = _run_main()
+                self.assertEqual(rc, 2)
+                self.assertEqual(stdout, "")
+                self.assertTrue(stderr.startswith("upstream_conflicts: "))
+                self.assertIn("changed", stderr)
+                self.assertIn("rerun", stderr)
+                self.assertEqual(counts, {page_1: 2, page_2: 2})
+
+    def test_multi_page_unread_pull_fields_ignored(self):
+        """Classify conflicts when only unread pull fields differ between multi-page reads."""
+        page_1 = "/pulls?state=open&poster=lusoris&limit=2&page=1"
+        page_2 = "/pulls?state=open&poster=lusoris&limit=2&page=2"
+        updated = _pull(25664, False)
+        updated["head"]["sha"] = f"{99999:040x}"
+        updated["base"] = {"ref": "release/8.0"}
+        updated["title"] = "avcodec: reword commit message"
+        sequences = {
+            page_1: [
+                [_pull(25713, True), _pull(25707, True)],
+                [_pull(25713, True), _pull(25707, True)],
+            ],
+            page_2: [[_pull(25664, False)], [updated]],
+        }
+        counts = {}
+        with unittest.mock.patch.object(
+            fairy, "get", side_effect=lambda path: _paged_get(sequences, counts, path)
+        ):
+            rc, stdout, stderr = _run_main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(
+            stdout,
+            "25664\tmergeable=false\tbranch-25664\t"
+            "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25664\n",
+        )
+        self.assertIn("open_pulls=3 mergeable_false=1 login=lusoris", stderr)
+        self.assertEqual(counts, {page_1: 2, page_2: 2})
+
+    def test_pull_fingerprint_tuple(self):
+        """Return the five classification and output fields from _pull_fingerprint."""
+        self.assertEqual(
+            conflicts._pull_fingerprint(_pull(25664, False)),
+            (
+                25664,
+                False,
+                "branch-25664",
+                "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25664",
+                "lusoris",
+            ),
+        )
+
     def test_single_full_page_boundary_rereads(self):
         """Request listing pages twice when the first read fills page 1 followed by empty page 2."""
         page_1 = "/pulls?state=open&poster=lusoris&limit=2&page=1"

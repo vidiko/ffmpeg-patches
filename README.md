@@ -551,8 +551,9 @@ review it and submit the update through the usual pull request process.
 Run `python3 scripts/upstream_conflicts.py` to list the own open pull requests
 (filtered by poster for the configured login) that the FFmpeg forge marks as
 not mergeable. It prints one line per pull and exits 1 when any is found. The
-live scan reads at most 5 pages; a listing longer than one page is read twice
-and exits 2 when it changed or repeats a pull, as do settings, network and
+live scan reads at most 5 pages; a listing longer than one page is read twice,
+and the two reads are compared on pull number, `mergeable`, `head.ref`, URL and
+poster; any difference or a repeated pull exits 2, as do settings, network and
 incomplete-listing errors. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN`,
 reads one regular file of at most 16 MiB and makes no network or keyring
 access. A pull read right after a push can transiently report `mergeable` as

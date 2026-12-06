@@ -1965,12 +1965,7 @@ class TestRawConfigureScriptDir(RawConfigureGuardBase):
         wrapper = _BashParser(inner)
         parsed = wrapper.parse(raw)
         self.assertEqual(seen, [raw])
-        hit = (
-            _unrepaired_merge_hit(parsed.root_node, raw, wrapper)
-            if hasattr(wrapper, "pop_unrepaired")
-            else _unrepaired_merge_hit(parsed, raw)
-        )
-        self.assertEqual(hit, expected)
+        self.assertEqual(_unrepaired_merge_hit(parsed, raw), expected)
 
     def test_repaired_multi_assign_preserves_original_line_numbers(self) -> None:
         """Report original 1-based line numbers after replacing a multi-assign newline."""

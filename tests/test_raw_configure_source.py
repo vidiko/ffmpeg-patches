@@ -9,9 +9,9 @@ import json
 import os
 import subprocess  # nosec B404 - only Python imports and the fixed guard run.
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock, patch
 
 from scripts import raw_configure_body as body_module
@@ -416,33 +416,9 @@ class TestRawConfigureSource(RawConfigureGuardBase):
             self.assertIn(raw[pos], (32, 9, 10))
             self.assertEqual(calls[-1][pos], ord(";"))
         self.assertEqual(
-            self._parsed_refusal(parsed, raw, wrapper),
+            body_module._unrepaired_merge_hit(parsed, raw),
             "shell text the parser merges across lines near line 2; split the statement",
         )
-
-    def _parsed_refusal(self, parsed: object, raw: bytes, wrapper: object) -> str | None:
-        """Read a parse result's refusal across parse-time and legacy wrapper APIs."""
-        if hasattr(wrapper, "pop_unrepaired"):
-            return body_module._unrepaired_merge_hit(parsed.root_node, raw, wrapper)  # type: ignore[attr-defined]
-        return body_module._unrepaired_merge_hit(parsed, raw)
-
-    def _budget_wrapper(
-        self,
-        inner: object,
-        *,
-        repair_bytes: int | None = None,
-        gap_nodes: int | None = None,
-    ) -> body_module._BashParser:
-        """Build a fresh _BashParser with optional budgets or fall back on pre-fix init."""
-        kwargs: dict[str, int] = {}
-        if repair_bytes is not None:
-            kwargs["repair_bytes"] = repair_bytes
-        if gap_nodes is not None:
-            kwargs["gap_nodes"] = gap_nodes
-        try:
-            return body_module._BashParser(inner, **kwargs)
-        except TypeError:
-            return body_module._BashParser(inner)
 
     def _stub_gap_parser(self, calls: list[bytes]) -> SimpleNamespace:
         """Return a stub parser exposing one assignment gap per round across 9 gaps."""
@@ -475,6 +451,28 @@ class TestRawConfigureSource(RawConfigureGuardBase):
         )
         return SimpleNamespace(type="program", children=(cmd,), start_byte=0, end_byte=len(raw))
 
+    def _three_child_tree(self, raw: bytes, middle_type: str, nl: int) -> SimpleNamespace:
+        """Build a one-command stub root with word, middle_type and word around newline nl."""
+        first = SimpleNamespace(type="word", children=(), start_byte=0, end_byte=4)
+        middle = SimpleNamespace(type=middle_type, children=(), start_byte=5, end_byte=nl)
+        third = SimpleNamespace(type="word", children=(), start_byte=nl + 1, end_byte=len(raw) - 1)
+        cmd = SimpleNamespace(
+            type="command", children=(first, middle, third), start_byte=0, end_byte=len(raw) - 1
+        )
+        return SimpleNamespace(type="program", children=(cmd,), start_byte=0, end_byte=len(raw))
+
+    def _command_spans_newline(self, root: Any, raw: bytes) -> bool:
+        """Return True when any command node under root spans a newline byte of raw."""
+        stack = [root]
+        for _ in range(body_module.MAX_BODY_NODES):
+            if not stack:
+                return False
+            node = stack.pop()
+            if node.type == "command" and b"\n" in raw[node.start_byte : node.end_byte]:
+                return True
+            stack.extend(reversed(node.children))
+        return True
+
     def test_parse_time_merge_refusal_not_evicted(self) -> None:
         """Record merge refusals at parse time without dropping main or pre-pass hits."""
         cached = bash_parser()
@@ -494,7 +492,7 @@ class TestRawConfigureSource(RawConfigureGuardBase):
             wrapper = body_module._BashParser(cached._parser)
             texts = [f"X=1 >/dev/null\necho benign {idx}\n".encode() for idx in range(65)]
             results = [wrapper.parse(text) for text in texts]
-            self.assertEqual(self._parsed_refusal(results[0], texts[0], wrapper), line1)
+            self.assertEqual(body_module._unrepaired_merge_hit(results[0], texts[0]), line1)
         with self.subTest(leg="inline-trap-dash"):
             trap_body = "trap -- '-x; X=1 >/dev/null\necho benign' EXIT\n"
             fresh = body_module._BashParser(cached._parser)
@@ -527,7 +525,7 @@ class TestRawConfigureSource(RawConfigureGuardBase):
                         SimpleNamespace(parse=lambda _b, r=root: SimpleNamespace(root_node=r))
                     )
                     parsed = wrapper.parse(raw)
-                    self.assertEqual(self._parsed_refusal(parsed, raw, wrapper), want)
+                    self.assertEqual(body_module._unrepaired_merge_hit(parsed, raw), want)
         cached = bash_parser()
         self.assertIsInstance(cached, body_module._BashParser)
         for run in range(4):
@@ -539,8 +537,46 @@ class TestRawConfigureSource(RawConfigureGuardBase):
                 wrapper = body_module._BashParser(spy)
                 raw = b"a=1 b=x" + (b"\\" * run) + b"\necho benign\n"
                 parsed = wrapper.parse(raw)
-                self.assertIsNone(self._parsed_refusal(parsed, raw, wrapper))
+                self.assertIsNone(body_module._unrepaired_merge_hit(parsed, raw))
                 self.assertEqual(len(seen), 2 if run % 2 == 0 else 1)
+
+    def test_comment_backslash_does_not_escape_newline(self) -> None:
+        """Ignore trailing comment backslashes when checking command newline merges."""
+        expected = "shell text the parser merges across lines near line 1; split the statement"
+        cached = bash_parser()
+        self.assertIsInstance(cached, body_module._BashParser)
+        with self.subTest(shape="r5-a-multi-assign"):
+            raw_a = b"a=1 b=2 # note \\\necho benign\n"
+            parsed_a = body_module._BashParser(cached._parser).parse(raw_a)
+            self.assertIsNone(body_module._unrepaired_merge_hit(parsed_a, raw_a))
+            self.assertFalse(self._command_spans_newline(parsed_a.root_node, raw_a))
+        with self.subTest(shape="r5-b-redirect"):
+            raw_b = b"X=1 >/dev/null # note \\\necho benign\n"
+            parsed_b = body_module._BashParser(cached._parser).parse(raw_b)
+            self.assertEqual(body_module._unrepaired_merge_hit(parsed_b, raw_b), expected)
+        unmerged = (
+            ("plain-comment", b"X=1 # note\necho benign\n"),
+            ("one-backslash", b"X=1 # note \\\necho benign\n"),
+            ("two-backslashes", b"X=1 # note \\\\\necho benign\n"),
+            ("dir-var-cd", b'D=sub # note \\\ncd "$D"\nbash inner.sh\n'),
+            ("configure-next-line", b"X=1 # note \\\n./configure --prefix=/x\n"),
+        )
+        for name, raw in unmerged:
+            with self.subTest(shape=f"r5-unmerged-{name}"):
+                seen: list[bytes] = []
+                spy = SimpleNamespace(
+                    parse=lambda buf, out=seen: (out.append(buf), cached._parser.parse(buf))[1]
+                )
+                parsed = body_module._BashParser(spy).parse(raw)
+                self.assertIsNone(body_module._unrepaired_merge_hit(parsed, raw))
+                self.assertEqual(len(seen), 1)
+        stub_raw = b"echo # note \\\ntwo\n"
+        for middle_type, want in (("comment", expected), ("word", None)):
+            with self.subTest(leg=f"r6-{middle_type}"):
+                root = self._three_child_tree(stub_raw, middle_type, stub_raw.index(b"\n"))
+                stub = SimpleNamespace(parse=lambda _b, r=root: SimpleNamespace(root_node=r))
+                parsed = body_module._BashParser(stub).parse(stub_raw)
+                self.assertEqual(body_module._unrepaired_merge_hit(parsed, stub_raw), want)
 
     def test_repair_work_budget_refuses_excess_reparses_and_nodes(self) -> None:
         """Cap shared repair bytes and gap-walk nodes per wrapper with the budget refusal."""
@@ -551,33 +587,29 @@ class TestRawConfigureSource(RawConfigureGuardBase):
         default_wrapper.parse(raw)
         with self.subTest(leg="repair-bytes"):
             calls: list[bytes] = []
-            wrapper = self._budget_wrapper(self._stub_gap_parser(calls), repair_bytes=len(raw) * 2)
+            wrapper = body_module._BashParser(
+                self._stub_gap_parser(calls), repair_bytes=len(raw) * 2
+            )
             parsed = wrapper.parse(raw)
             self.assertLess(len(calls), len(default_calls))
-            self.assertEqual(self._parsed_refusal(parsed, raw, wrapper), want)
+            self.assertEqual(body_module._unrepaired_merge_hit(parsed, raw), want)
         with self.subTest(leg="shared-across-parses"):
             cached = bash_parser()
             self.assertIsInstance(cached, body_module._BashParser)
             one_gap = b"a=1 b=2\necho benign\n"
-            shared = self._budget_wrapper(cached._parser, repair_bytes=len(one_gap))
+            shared = body_module._BashParser(cached._parser, repair_bytes=len(one_gap))
             first = shared.parse(one_gap)
             second = shared.parse(one_gap)
-            self.assertIsNone(self._parsed_refusal(first, one_gap, shared))
-            self.assertEqual(self._parsed_refusal(second, one_gap, shared), want)
+            self.assertIsNone(body_module._unrepaired_merge_hit(first, one_gap))
+            self.assertEqual(body_module._unrepaired_merge_hit(second, one_gap), want)
         with self.subTest(leg="gap-nodes"):
             words = tuple(
                 SimpleNamespace(type="word", children=(), start_byte=i * 2, end_byte=i * 2 + 1)
                 for i in range(4)
             )
             big = SimpleNamespace(type="program", children=words, start_byte=0, end_byte=8)
-            wrapper = self._budget_wrapper(
+            wrapper = body_module._BashParser(
                 SimpleNamespace(parse=lambda _b: SimpleNamespace(root_node=big)), gap_nodes=3
             )
-            ctx = (
-                patch.object(body_module, "MAX_BODY_NODES", 3)
-                if hasattr(wrapper, "pop_unrepaired")
-                else nullcontext()
-            )
-            with ctx:
-                parsed = wrapper.parse(b"a b c d\n")
-            self.assertEqual(self._parsed_refusal(parsed, b"a b c d\n", wrapper), want)
+            parsed = wrapper.parse(b"a b c d\n")
+            self.assertEqual(body_module._unrepaired_merge_hit(parsed, b"a b c d\n"), want)

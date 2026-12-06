@@ -618,18 +618,21 @@ def _repairable_end(target: Any | None, buf: bytes | bytearray) -> int | None:
     return end if 0 <= end < len(buf) and buf[end] in REPAIRABLE_GAP_BYTES else None
 
 
-def _backslash_run(buf: bytes | bytearray, end: int) -> int:
-    """Count contiguous backslash bytes immediately preceding byte offset end in buf."""
+def _backslash_run(buf: bytes | bytearray, end: int, floor: int = 0) -> int:
+    """Count contiguous backslash bytes preceding offset end at or above floor in buf."""
+    stop = max(floor, 0) - 1
     count = 0
-    for back in range(end - 1, -1, -1):
+    for back in range(min(end, len(buf)) - 1, stop, -1):
         if buf[back] != 92:
             break
         count += 1
     return count
 
 
-def _first_unescaped_newline(buf: bytes | bytearray, start: int, end: int) -> int | None:
-    """Return the byte offset of the first unescaped newline in buf[start:end], or None."""
+def _first_unescaped_newline(
+    buf: bytes | bytearray, start: int, end: int, floor: int = 0
+) -> int | None:
+    """Return the first newline in buf[start:end] not escaped at or above floor, or None."""
     lo = max(start, 0)
     hi = min(end, len(buf))
     pos = lo
@@ -637,7 +640,7 @@ def _first_unescaped_newline(buf: bytes | bytearray, start: int, end: int) -> in
         nl = buf.find(10, pos, hi)
         if nl < 0:
             return None
-        if _backslash_run(buf, nl) % 2 == 0:
+        if _backslash_run(buf, nl, floor) % 2 == 0:
             return nl
         pos = nl + 1
     return None
@@ -648,7 +651,10 @@ def _record_command_gaps(node: Any, buf: bytes | bytearray, offsets: list[int]) 
     children = node.children
     unrepaired: int | None = None
     for idx in range(len(children) - 1):
-        nl = _first_unescaped_newline(buf, children[idx].end_byte, children[idx + 1].start_byte)
+        left = children[idx]
+        gap_start = left.end_byte
+        floor = gap_start if left.type == "comment" else 0
+        nl = _first_unescaped_newline(buf, gap_start, children[idx + 1].start_byte, floor)
         if nl is None:
             continue
         end = _repairable_end(_prior_non_comment(children, idx), buf)

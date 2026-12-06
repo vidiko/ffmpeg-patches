@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Check every six hours and on demand whether any own open pull request on the
+# FFmpeg forge has mergeable set to false, reading the public API without a token.
+name: upstream conflicts
+
+'on':
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  conflicts:
+    name: upstream pull requests (conflicts on code.ffmpeg.org)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    env:
+      FFMPEG_FORGEJO_HOST: ${{ vars.FFMPEG_FORGEJO_HOST || 'https://code.ffmpeg.org' }}
+      FFMPEG_FORGEJO_REPO: ${{ vars.FFMPEG_FORGEJO_REPO || 'FFmpeg/FFmpeg' }}
+      FFMPEG_FORGEJO_LOGIN: ${{ vars.FFMPEG_FORGEJO_LOGIN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+      - name: Check own open pull requests for merge conflicts
+        run: python3 scripts/upstream_conflicts.py

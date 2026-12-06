@@ -67,8 +67,14 @@ _UNEVALUATED = frozenset(
         "__typeof_unqual__",
     }
 )
+# Keywords whose operand may be a unary expression without grouping parentheses (C11 6.5.3; GNU
+# __alignof__ takes an expression too).
+_UNARY_UNEVALUATED = frozenset({"sizeof", "_Alignof", "alignof", "__alignof", "__alignof__"})
+_PREFIX_OPERATORS = "*&+-~!"
+_OPERAND_WORD = re.compile(r"\w+", re.ASCII)
 # Type specifier and qualifier keywords that open a type name; after struct, union or enum the
-# next identifier is a tag.
+# next identifier is a tag. bool stays out: before C23 it names an object unless stdbool.h
+# defines it, which the scan cannot tell, as with a typedef name.
 _TYPE_WORDS = frozenset(
     {
         "void",
@@ -81,7 +87,6 @@ _TYPE_WORDS = frozenset(
         "signed",
         "unsigned",
         "_Bool",
-        "bool",
         "_Complex",
         "const",
         "volatile",
@@ -642,14 +647,94 @@ def _always_written(statement: str, floor: int, end: int, writes: frozenset[int]
     sizeof(int[(v = x)]), so a write in its bound counts; _Generic runs the association it
     selects, so a write in each of its associations counts. A typeof operand of variably
     modified type also runs but still counts for nothing, as does a sizeof operand whose array
-    type starts with a typedef name or has a pointer declarator."""
+    type starts with a typedef name or bool or has a pointer declarator, and a sizeof or
+    alignof operand that is more than one parenthesized group, as in sizeof x[i]."""
     depths = [_Depth(False)]
+    spans = _unparenthesized_operands(statement, floor, end)
+    closes: list[int] = []
     for index in range(floor + 1, end):
+        _close_spans(closes, index, depths)
+        if index in spans:
+            depths.append(_Depth(True))
+            closes.append(spans[index])
         if index in writes:
             _note_write(depths[-1].arms[-1])
         else:
             _scan_operator(statement, index, depths)
     return _depth_writes(depths[0])
+
+
+def _unparenthesized_operands(statement: str, floor: int, end: int) -> dict[int, int]:
+    """Map the start of each sizeof or alignof operand after floor before end that is more
+    than one parenthesized group, as in sizeof x[i] or sizeof (x)[i], to its end; a single
+    group stays with _paren_depth, which knows variable length array types."""
+    spans: dict[int, int] = {}
+    for match in _IDENTIFIER.finditer(statement, floor + 1, end):
+        if match[0] not in _UNARY_UNEVALUATED:
+            continue
+        start = _skip_space(statement, match.end(), end)
+        stop = _unary_operand_end(statement, start, end)
+        one_group = statement.startswith("(", start) and _group_end(statement, start, end) == stop
+        if stop > start and not one_group:
+            spans[start] = stop
+    return spans
+
+
+def _unary_operand_end(statement: str, start: int, end: int) -> int:
+    """Return where the unary operand starting at start ends (C11 6.5.3): prefix operators,
+    then a name, constant or bracket group with its postfix brackets, calls, member accesses
+    and ++ or --; a name after a group is the operand of a cast. A span that runs long only
+    makes more writes count for nothing."""
+    index, need = start, True
+    for _ in range(end - start):
+        index = _skip_space(statement, index, end)
+        step = _operand_step(statement, index, end, need) if index < end else None
+        if step is None:
+            return index
+        index, need = step
+    return index
+
+
+def _operand_step(statement: str, index: int, end: int, need: bool) -> tuple[int, bool] | None:
+    """Return where the operand token at index ends and whether an operand must still follow,
+    or None when the operand ended before index: at a binary operator, a separator or a
+    closing bracket. need tells a prefix operator from a binary one."""
+    if statement[index] in "([{":
+        return _group_end(statement, index, end), False
+    if statement.startswith(("++", "--"), index):
+        return index + 2, need
+    if statement.startswith("->", index):
+        return index + 2, True
+    if statement[index] == ".":
+        return index + 1, True
+    if statement[index] in _PREFIX_OPERATORS:
+        return (index + 1, True) if need else None
+    match = _OPERAND_WORD.match(statement, index)
+    return None if match is None else (match.end(), False)
+
+
+def _group_end(statement: str, open_at: int, end: int) -> int:
+    """Return the index after the bracket that closes the one at open_at, or end when none
+    does before end."""
+    depth = 0
+    for index in range(open_at, end):
+        if statement[index] in "([{":
+            depth += 1
+        elif statement[index] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+    return end
+
+
+def _close_spans(closes: list[int], index: int, depths: list[_Depth]) -> None:
+    """End each unparenthesized sizeof or alignof operand that ends at index; its brackets are
+    balanced, so its depth is the innermost one."""
+    for _ in range(len(closes)):
+        if closes[-1] != index:
+            return
+        closes.pop()
+        _close_depth(depths)
 
 
 def _scan_operator(statement: str, index: int, depths: list[_Depth]) -> None:
@@ -674,10 +759,11 @@ def _scan_operator(statement: str, index: int, depths: list[_Depth]) -> None:
 
 
 def _scan_comma(depth: _Depth) -> None:
-    """Apply a comma at depth: it starts the next comma operand, or in a _Generic bracket ends
+    """Apply a comma at depth: it starts the next comma operand, also inside an open then arm,
+    whose operand is a whole expression (C11 6.5.15); otherwise in a _Generic bracket it ends
     the controlling expression or one association."""
     _close_else_arms(depth.arms)
-    if depth.generic:
+    if depth.generic and depth.arms[-1].kind != "then":
         _end_association(depth)
     else:
         depth.arms[-1].skip = False
@@ -771,9 +857,9 @@ def _array_type_operand(statement: str, open_at: int) -> bool:
     """Return whether the operand opened at open_at is a type name of keywords followed by an
     array declarator, as in sizeof(unsigned char[n]). No expression starts with these
     keywords, and a bound that holds an assignment is no integer constant expression (C11
-    6.6p3), so the array has variable length. A typedef name, which this scan cannot tell from
-    an object, and a pointer declarator, whose bound may stay unevaluated (C11 6.7.6.2p5),
-    give False."""
+    6.6p3), so the array has variable length. A typedef name or bool, which this scan cannot
+    tell from an object, and a pointer declarator, whose bound may stay unevaluated (C11
+    6.7.6.2p5), give False."""
     index, words, tag = open_at + 1, 0, False
     for _ in range(_TYPE_NAME_WORDS):
         index = _skip_space(statement, index, len(statement))

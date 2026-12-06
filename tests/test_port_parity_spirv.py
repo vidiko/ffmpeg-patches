@@ -583,11 +583,28 @@ class CpuForInitOverwriteTest(unittest.TestCase):
                 source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
                 self.assertEqual(sweep_port_parity.cpu_sites(source), [(3, "mask")])
 
+    def test_write_in_an_unparenthesized_sizeof_operand_keeps_the_binding(self) -> None:
+        """sizeof without grouping parentheses takes the whole unary expression after it as
+        its operand (C11 6.5.3), postfix brackets and calls included, and none of these
+        operands has variable length array type, so none of these writes runs."""
+        inits = (
+            "v = src[0], (void)sizeof _Generic(0, default: (v = flags))",
+            "v = src[0], (void)sizeof arr[(v = flags)]",
+            "v = src[0], (void)sizeof (arr)[(v = flags)]",
+            "v = src[0], (void)sizeof *g((v = flags))",
+        )
+        for init in inits:
+            with self.subTest(init=init):
+                source = FOR_BODY % f"for ({init}; v & 0xffu; ) {{}}"
+                self.assertEqual(sweep_port_parity.cpu_sites(source), [(3, "mask")])
+
     def test_write_beside_an_unevaluated_operand_still_drops_the_binding(self) -> None:
         """Boundary: the write runs outside the operand, or the callee only ends in sizeof."""
         inits = (
             "v = src[0], (void)sizeof(int), v = flags",
             "v = src[0], (void)sizeof x, v = flags",
+            "v = src[0], g(sizeof x + (v = flags))",
+            "v = src[0], g(sizeof x->y * (v = flags))",
             "v = src[0], g(sizeof(int), v = flags)",
             "v = src[0], my_sizeof(v = flags)",
         )
@@ -610,16 +627,20 @@ class CpuForInitOverwriteTest(unittest.TestCase):
             "v = src[0], (void)_Generic(0, default: (v = flags))",
             "v = src[0], (void)_Generic(0, default: v = flags)",
             "v = src[0], (void)_Generic(0, int: (v = flags), default: (v = other))",
+            "v = src[0], (void)_Generic(0, default: c ? (v = flags), 0 : (v = other))",
+            "v = src[0], (void)_Generic(c ? 0, 1 : 2, default: (v = flags))",
         )
         self.assert_init_sites(inits, [])
 
     def test_write_in_an_association_that_may_not_be_chosen_keeps_the_binding(self) -> None:
-        """Boundary: an association without the write may be the one selected, and the
-        controlling expression never runs."""
+        """Boundary: the scan does not type the controlling expression, so an association
+        without the write may be the one selected; the controlling expression never runs; a
+        comma inside a then arm leaves the else arm without a write."""
         inits = (
-            "v = src[0], (void)_Generic(0, int: (v = flags), default: 0)",
-            "v = src[0], (void)_Generic(0, int: 0, default: (v = flags))",
+            "v = src[0], (void)_Generic(x, int: (v = flags), default: 0)",
+            "v = src[0], (void)_Generic(x, int: 0, default: (v = flags))",
             "v = src[0], (void)_Generic((v = flags), int: 0, default: 1)",
+            "v = src[0], (void)_Generic(0, default: c ? (v = flags), 0 : 0)",
         )
         self.assert_init_sites(inits, [(3, "mask")])
 
@@ -650,17 +671,19 @@ class CpuForInitOverwriteTest(unittest.TestCase):
         self.assert_init_sites(inits, [])
 
     def test_bound_that_may_not_run_keeps_the_binding(self) -> None:
-        """Boundary: before the brackets an object or typedef name may make them a subscript; a
-        pointer declarator leaves the size unchanged, so evaluation is unspecified (C11
-        6.7.6.2p5); _Alignof never evaluates its operand (C11 6.5.3.4p3); && may skip. A typeof
-        operand of variably modified type runs, but the scan still counts it as unevaluated."""
+        """Boundary: before the brackets an object or typedef name may make them a subscript, and
+        before C23 bool is such a name unless stdbool.h defines it; a pointer declarator leaves
+        the size unchanged, so evaluation is unspecified (C11 6.7.6.2p5); _Alignof never
+        evaluates its operand (C11 6.5.3.4p3); && may skip. A typeof operand of variably
+        modified type runs, but the scan still counts it as unevaluated."""
         inits = (
             "v = src[0], (void)sizeof(arr[(v = flags)])",
             "v = src[0], (void)sizeof(uint8_t[(v = flags)])",
+            "v = src[0], (void)sizeof(bool[(v = flags)])",
             "v = src[0], (void)sizeof(int(*)[(v = flags)])",
             "v = src[0], (void)_Alignof(int[(v = flags)])",
             "v = src[0], (void)sizeof(__typeof__(int[(v = flags)]))",
-            "v = src[0], (void)sizeof(int[c && (v = flags)])",
+            "v = src[0], (void)sizeof(int[1 + (c && (v = flags))])",
         )
         self.assert_init_sites(inits, [(3, "mask")])
 

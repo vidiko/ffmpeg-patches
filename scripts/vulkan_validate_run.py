@@ -48,6 +48,7 @@ DEFAULT_TIMEOUT_S = 3600
 VALIDATION_LAYER = "VK_LAYER_KHRONOS_validation"
 LAYER_DEBUG_NAMES = frozenset({"validate", "printf", "practices"})
 LAYER_DEBUG_LEVELS = frozenset({1, 2, 3})
+FFMPEG_WHITESPACE = " \n\t\r"
 SKIP_NO_RLIMIT_LINE = (
     "vulkan_validate_run: open-file guard skipped: no RLIMIT_NOFILE on this platform"
 )
@@ -68,20 +69,92 @@ def _debug_loads_layer(value: str) -> bool:
     return level in LAYER_DEBUG_LEVELS
 
 
+def _scan_until(text: str, index: int, stops: str) -> int:
+    """Return the first index from index onward where text[index] is in stops, or len(text)."""
+    for pos in range(index, len(text)):
+        if text[pos] in stops:
+            return pos
+    return len(text)
+
+
+def _consume_quoted(text: str, index: int, out: list[str]) -> int:
+    """Append characters from a single-quoted span starting after the opening quote."""
+    end = text.find("'", index)
+    if end < 0:
+        out.extend(text[index:])
+        return len(text)
+    out.extend(text[index:end])
+    return end + 1
+
+
+def _ffmpeg_token(text: str, index: int, term: str) -> tuple[str, int]:
+    """Read one FFmpeg av_get_token value starting at index up to an unquoted term char."""
+    index = len(text) - len(text[index:].lstrip(FFMPEG_WHITESPACE))
+    out: list[str] = []
+    keep_len = 0
+    while index < len(text):
+        if text[index] in term:
+            break
+        ch = text[index]
+        index += 1
+        if ch == "\\" and index < len(text):
+            out.append(text[index])
+            index += 1
+            keep_len = len(out)
+        elif ch == "'":
+            index = _consume_quoted(text, index, out)
+            keep_len = len(out)
+        else:
+            out.append(ch)
+    raw = "".join(out)
+    return raw[:keep_len] + raw[keep_len:].rstrip(FFMPEG_WHITESPACE), index
+
+
+def _spec_options_text(spec: str) -> str | None:
+    """Return the options text of a Vulkan -init_hw_device spec, or None when invalid."""
+    pos = _scan_until(spec, 0, ":=@")
+    if spec[:pos] != "vulkan":
+        return None
+    if spec[pos : pos + 1] == "=":
+        pos = _scan_until(spec, pos + 1, ":@,")
+    sep = spec[pos : pos + 1]
+    if sep in {"", "@"}:
+        return ""
+    if sep == ":":
+        return spec[pos + 1 :].partition(",")[2]
+    if sep == ",":
+        return spec[pos + 1 :]
+    return None
+
+
+def _parse_options(text: str) -> dict[str, str] | None:
+    """Parse FFmpeg comma-separated key=value device options, or None on invalid syntax."""
+    options: dict[str, str] = {}
+    index = 0
+    while index < len(text):
+        key, index = _ffmpeg_token(text, index, "=")
+        if not key or text[index : index + 1] != "=":
+            return None
+        value, index = _ffmpeg_token(text, index + 1, ",")
+        if not value:
+            return None
+        options[key.lower()] = value
+        index += 1
+    return options
+
+
 def _is_vulkan_validation_device(spec: str) -> bool:
     """Return True when a -init_hw_device spec loads the Vulkan validation layer."""
-    head, sep, tail = spec.partition(":")
-    if not sep or head.partition("=")[0] != "vulkan":
+    options_text = _spec_options_text(spec)
+    if not options_text:
         return False
-    for opt in tail.split(","):
-        key, eq, value = opt.partition("=")
-        if not eq:
-            continue
-        if key == "debug" and _debug_loads_layer(value):
-            return True
-        if key == "layers" and VALIDATION_LAYER in value.split("+"):
-            return True
-    return False
+    options = _parse_options(options_text)
+    if options is None:
+        return False
+    if _debug_loads_layer(options.get("debug", "")):
+        return True
+    layers = options.get("layers", "")
+    return VALIDATION_LAYER in layers.split("+")
 
 
 def _glob_matches_layer(glob: str) -> bool:
@@ -196,6 +269,16 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _help_requested(argv: Sequence[str]) -> bool:
+    """Return True when -h or --help appears before any '--' argument separator."""
+    for arg in argv:
+        if arg == "--":
+            return False
+        if arg in {"-h", "--help"}:
+            return True
+    return False
+
+
 def _parse_cli(argv: Sequence[str]) -> tuple[int, float, list[str]] | None:
     """Parse runner options and '--' separator, or return None on usage error."""
     parser = _build_parser()
@@ -220,7 +303,11 @@ def _parse_cli(argv: Sequence[str]) -> tuple[int, float, list[str]] | None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Validate RLIMIT_NOFILE and execute the target command."""
-    parsed = _parse_cli(sys.argv[1:] if argv is None else argv)
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if _help_requested(args_list):
+        _build_parser().print_help(sys.stdout)
+        return 0
+    parsed = _parse_cli(args_list)
     if parsed is None:
         return EXIT_USAGE
     need, timeout, command = parsed

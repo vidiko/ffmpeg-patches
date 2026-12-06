@@ -42,6 +42,31 @@ SEGFAULT_CHILD = (
     "os.kill(os.getpid(), signal.SIGSEGV)\n"
 )
 
+OPTION_SYNTAX_TRUE_SPECS = (
+    "vulkan=vk,debug=validate",
+    "vulkan=vk,layers=VK_LAYER_KHRONOS_validation",
+    "vulkan=vk:0,debug='validate'",
+    "vulkan:0,debug='validate'",
+    "vulkan=vk:0,debug=valid\\ate",
+    "vulkan=vk:0,DEBUG=validate",
+    "vulkan=vk:0, debug = validate",
+    "vulkan=vk:0,debug=0,debug=validate",
+    "vulkan=vk:0,layers='VK_LAYER_A+VK_LAYER_KHRONOS_validation'",
+)
+OPTION_SYNTAX_FALSE_SPECS = (
+    "vulkan=vk:0,debug=validate,debug=0",
+    "vulkan=vk:0,debug='validate,x'",
+    "vulkan=vk:0,x='a,debug=validate'",
+    "vulkan=vk:0,debug=\\'validate\\'",
+    "vulkan,debug=validate",
+    "vulkan=vk@src",
+    "vulkan=vk:0,debug",
+    "vulkan=vk:0,debug=validate,junk",
+    "vulkan=vk:0,=validate",
+    "Vulkan=vk:0,debug=validate",
+    "vulkan=vk",
+)
+
 
 class VulkanValidateRunTests(unittest.TestCase):
     """Positive, negative, boundary, CLI, and wiring tests for vulkan_validate_run."""
@@ -152,10 +177,18 @@ class VulkanValidateRunTests(unittest.TestCase):
             self.assertFalse(marker.exists())
 
     def test_t4_timeout_returns_124(self) -> None:
-        """Runner terminates a sleeping child after --timeout 1 and exits 124."""
+        """Runner exits 124 after --timeout 1, passing --need 1 to run at any hard limit."""
         try:
             res = self._run_cli(
-                "--timeout", "1", "--", sys.executable, "-B", "-c", "import time; time.sleep(30)"
+                "--need",
+                "1",
+                "--timeout",
+                "1",
+                "--",
+                sys.executable,
+                "-B",
+                "-c",
+                "import time; time.sleep(30)",
             )
         except subprocess.TimeoutExpired as exc:
             self.fail(f"runner exceeded outer subprocess timeout: {exc}")
@@ -165,15 +198,15 @@ class VulkanValidateRunTests(unittest.TestCase):
             self.assertIn("1", res.stderr)
 
     def test_t5_exit_signal_and_not_started_statuses(self) -> None:
-        """Runner forwards child exit 5, maps SIGSEGV to 139, and returns 127 when missing."""
-        five = self._run_cli("--", sys.executable, "-B", "-c", "raise SystemExit(5)")
+        """Runner maps exit 5, SIGSEGV 139, and missing 127, with --need 1 for any hard limit."""
+        five = self._run_cli("--need", "1", "--", sys.executable, "-B", "-c", "raise SystemExit(5)")
         self.assertEqual(five.returncode, 5)
         if hasattr(signal, "SIGSEGV") and vulkan_validate_run.resource is not None:
-            segv = self._run_cli("--", sys.executable, "-B", "-c", SEGFAULT_CHILD)
+            segv = self._run_cli("--need", "1", "--", sys.executable, "-B", "-c", SEGFAULT_CHILD)
             self.assertEqual(segv.returncode, 139)
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "missing-ffmpeg-binary"
-            not_started = self._run_cli("--", str(missing))
+            not_started = self._run_cli("--need", "1", "--", str(missing))
             self.assertEqual(not_started.returncode, 127)
             self.assertIn("missing-ffmpeg-binary", not_started.stderr)
 
@@ -260,13 +293,12 @@ class VulkanValidateRunTests(unittest.TestCase):
         ):
             vulkan_validate_run.guard_argv(valid_argv, env={})
 
-    def _assert_guarded_and_plain(
+    def _assert_refused(
         self,
         target_subprocess: ModuleType,
-        call_valid: Callable[[], subprocess.CompletedProcess[bytes]],
-        call_plain: Callable[[], subprocess.CompletedProcess[bytes]],
+        call: Callable[[], subprocess.CompletedProcess[bytes]],
     ) -> None:
-        """Check call_valid raises NofileError before subprocess.run and call_plain skips guard."""
+        """Check call raises NofileError from ensure_nofile before subprocess.run executes."""
 
         def fail_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
             self.fail("subprocess.run was called despite NofileError")
@@ -280,15 +312,25 @@ class VulkanValidateRunTests(unittest.TestCase):
             unittest.mock.patch.object(target_subprocess, "run", side_effect=fail_run),
             self.assertRaises(vulkan_validate_run.NofileError),
         ):
-            call_valid()
+            call()
+
+    def _assert_unguarded(
+        self,
+        target_subprocess: ModuleType,
+        call: Callable[[], subprocess.CompletedProcess[bytes]],
+    ) -> None:
+        """Check call skips ensure_nofile and invokes subprocess.run without loader env vars."""
         done: subprocess.CompletedProcess[bytes] = subprocess.CompletedProcess(
             args=["ffmpeg"], returncode=0, stdout=b"", stderr=b""
         )
         with (
+            unittest.mock.patch.dict(os.environ),
             unittest.mock.patch.object(vulkan_validate_run, "ensure_nofile") as mocked_ensure,
             unittest.mock.patch.object(target_subprocess, "run", return_value=done) as mocked_run,
         ):
-            self.assertIs(call_plain(), done)
+            os.environ.pop("VK_INSTANCE_LAYERS", None)
+            os.environ.pop("VK_LOADER_LAYERS_ENABLE", None)
+            self.assertIs(call(), done)
             mocked_ensure.assert_not_called()
             mocked_run.assert_called_once()
 
@@ -297,21 +339,30 @@ class VulkanValidateRunTests(unittest.TestCase):
         valid_dev = ("vulkan=vk:0,debug=validate", "vk")
         plain_dev = ("vulkan=vk:0", "vk")
         src = ["-f", "lavfi", "-i", "nullsrc"]
-        self._assert_guarded_and_plain(
+        self._assert_refused(
             helpers.subprocess,
             lambda: helpers.filter_frames("ffmpeg", valid_dev, src, "null"),
+        )
+        self._assert_unguarded(
+            helpers.subprocess,
             lambda: helpers.filter_frames("ffmpeg", plain_dev, src, "null"),
         )
-        self._assert_guarded_and_plain(
+        self._assert_refused(
             helpers.subprocess,
             lambda: helpers.filter_frame("ffmpeg", valid_dev, b"\x00" * 6, "null", (2, "null")),
+        )
+        self._assert_unguarded(
+            helpers.subprocess,
             lambda: helpers.filter_frame("ffmpeg", plain_dev, b"\x00" * 6, "null", (2, "null")),
         )
-        self._assert_guarded_and_plain(
+        self._assert_refused(
             measure_hqdn3d.subprocess,
             lambda: measure_hqdn3d.run_command_line(
                 ["ffmpeg", "-init_hw_device", "vulkan=vk:0,debug=validate", "-f", "null", "-"]
             ),
+        )
+        self._assert_unguarded(
+            measure_hqdn3d.subprocess,
             lambda: measure_hqdn3d.run_command_line(
                 ["ffmpeg", "-init_hw_device", "vulkan=vk:0", "-f", "null", "-"]
             ),
@@ -350,6 +401,73 @@ class VulkanValidateRunTests(unittest.TestCase):
             self.assertFalse(
                 vulkan_validate_run.validation_requested(plain_argv, env=env), repr(env)
             )
+
+    def test_t11_device_option_syntax(self) -> None:
+        """validation_requested parses FFmpeg colon-less, quoted, escaped, and invalid specs."""
+        for spec in OPTION_SYNTAX_TRUE_SPECS:
+            with self.subTest(spec=spec):
+                self.assertTrue(
+                    vulkan_validate_run.validation_requested(
+                        ["ffmpeg", "-init_hw_device", spec], env={}
+                    )
+                )
+        for spec in OPTION_SYNTAX_FALSE_SPECS:
+            with self.subTest(spec=spec):
+                self.assertFalse(
+                    vulkan_validate_run.validation_requested(
+                        ["ffmpeg", "-init_hw_device", spec], env={}
+                    )
+                )
+
+    def test_t12_help_exits_0_without_child(self) -> None:
+        """Help before '--' exits 0 without starting child; '--help' after '--' runs child."""
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "marker.txt"
+            child = [sys.executable, "-B", "-c", WRITE_MARKER, str(marker)]
+            help_cases = (
+                ["--help"],
+                ["-h"],
+                ["--help", "--", *child],
+                ["--need", "0", "--help", "--", *child],
+            )
+            for argv in help_cases:
+                with self.subTest(argv=argv):
+                    res = self._run_cli(*argv)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertIn("usage:", res.stdout)
+                    self.assertIn("--need", res.stdout)
+                    self.assertFalse(marker.exists())
+            ran = self._run_cli("--need", "1", "--", *child, "--help")
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertEqual(marker.read_text(encoding="utf-8"), "ran")
+
+    def test_t13_inherited_env_reaches_callers(self) -> None:
+        """Inherited VK_INSTANCE_LAYERS triggers guard_argv across all three plain callers."""
+        plain_dev = ("vulkan=vk:0", "vk")
+        src = ["-f", "lavfi", "-i", "nullsrc"]
+        plain_calls: tuple[
+            tuple[ModuleType, Callable[[], subprocess.CompletedProcess[bytes]]], ...
+        ] = (
+            (
+                helpers.subprocess,
+                lambda: helpers.filter_frames("ffmpeg", plain_dev, src, "null"),
+            ),
+            (
+                helpers.subprocess,
+                lambda: helpers.filter_frame("ffmpeg", plain_dev, b"\x00" * 6, "null", (2, "null")),
+            ),
+            (
+                measure_hqdn3d.subprocess,
+                lambda: measure_hqdn3d.run_command_line(
+                    ["ffmpeg", "-init_hw_device", "vulkan=vk:0", "-f", "null", "-"]
+                ),
+            ),
+        )
+        with unittest.mock.patch.dict(
+            os.environ, {"VK_INSTANCE_LAYERS": vulkan_validate_run.VALIDATION_LAYER}, clear=True
+        ):
+            for target_subprocess, call in plain_calls:
+                self._assert_refused(target_subprocess, call)
 
 
 if __name__ == "__main__":

@@ -4586,7 +4586,7 @@
           "kind": "pull",
           "author": "MarcosAsh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -4716,6 +4716,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-05"
+        },
+        {
+          "number": 26664,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-06"
+        },
+        {
+          "number": 26665,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-06"
         }
       ]
     },
@@ -5878,6 +5894,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 22860,
+          "kind": "pull",
+          "author": "damitha",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-06"
+        },
+        {
           "number": 22987,
           "kind": "pull",
           "author": "fran6co",
@@ -6596,6 +6620,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-19"
+        },
+        {
+          "number": 26140,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-06"
         },
         {
           "number": 26145,
@@ -8058,7 +8090,7 @@
           "kind": "pull",
           "author": "MarcosAsh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -8236,6 +8268,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-05"
+        },
+        {
+          "number": 26664,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-06"
+        },
+        {
+          "number": 26665,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-06"
         }
       ]
     }

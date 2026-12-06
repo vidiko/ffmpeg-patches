@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts import series, variant_sweep
+from scripts import series, variant_sweep, vulkan_validate_run
 
 SOURCE = "testsrc2=s=320x184:d=0.32,noise=alls=20:allf=t"
 OPTIONS = ("", "=254:254:254:254", "=0.5:0.5:0.5:0.5", "=luma_spatial=60:luma_tmp=0:chroma_tmp=200")
@@ -403,6 +403,7 @@ def filter_frames(
     *,
     noautoscale: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
+    """Run FFmpeg on source with chain on device and return rawvideo output."""
     init, name = device
     cmd = [
         ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error",
@@ -410,6 +411,7 @@ def filter_frames(
         *source, "-vf", chain, *(["-noautoscale"] if noautoscale else []),
         "-f", "rawvideo", "pipe:1",
     ]  # fmt: skip
+    vulkan_validate_run.guard_argv(cmd)
     return subprocess.run(  # nosec B603 - test command comes from fixture-controlled tool paths.
         cmd, capture_output=True, timeout=300, check=False
     )
@@ -418,6 +420,7 @@ def filter_frames(
 def filter_frame(
     ffmpeg: str, device: tuple[str, str], frame: bytes, chain: str, input_filter: tuple[int, str]
 ) -> subprocess.CompletedProcess[bytes]:
+    """Run FFmpeg on one 10-bit rawvideo frame with chain on device."""
     init, name = device
     size, pq_input = input_filter
     cmd = [
@@ -426,6 +429,7 @@ def filter_frame(
         "-f", "rawvideo", "-pix_fmt", "yuv420p10le", "-s", f"{size}x{size}", "-i", "pipe:0",
         "-vf", f"{pq_input},{chain}", "-f", "rawvideo", "pipe:1",
     ]  # fmt: skip
+    vulkan_validate_run.guard_argv(cmd)
     return subprocess.run(  # nosec B603 - test command comes from fixture-controlled tool paths.
         cmd, input=frame, capture_output=True, timeout=120, check=False
     )

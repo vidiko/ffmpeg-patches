@@ -134,6 +134,7 @@ classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
 | `scripts/upstream_links_manifest.py` | Fills and atomically publishes contribution manifests |
 | `scripts/consumer_stacks.py` | Applies each consumer's patch stack on top of the applied series |
 | `scripts/graph_check.py` | Reports conversion filters FFmpeg inserted on its own into a filtergraph |
+| `scripts/vulkan_validate_run.py` | Runs FFmpeg under Vulkan validation with the open-file limit it needs |
 | `scripts/tonemap_parity.py` | Colour difference, time and VRAM of tone-map filter chains against `vf_libplacebo` (ADR-0002) |
 
 Metadata keys:
@@ -342,6 +343,23 @@ python3 scripts/graph_check.py graphs.json --allow aresample
 
 `tests/test_graph_check.py` runs it on two real dumps, one with an
 `auto_scale_0` and one without.
+
+### Vulkan validation runs
+
+A 600-frame H.264 Vulkan decode with `debug=validate` peaks at 2660 open file
+descriptors against the 1024 soft `RLIMIT_NOFILE` default of systemd user
+units, crashing inside the validation layer
+(<https://github.com/KhronosGroup/Vulkan-ValidationLayers/issues/13849>).
+
+```sh
+python3 scripts/vulkan_validate_run.py -- ffmpeg -init_hw_device vulkan=vk:0,debug=validate -hwaccel vulkan -hwaccel_device vk -i clip.mp4 -f framemd5 out.framemd5
+```
+
+The runner raises the soft limit to the hard limit before FFmpeg starts, exits
+78 below 4096 descriptors (raise the hard limit with `LimitNOFILE=` in the
+systemd unit or `ulimit -Hn` in the parent shell), and exits 124 on timeout.
+`scripts/measure_hqdn3d.py` and the `hqdn3d` test helpers apply the same guard
+when their device string asks for `debug=validate`.
 
 ### Tone-map parity
 

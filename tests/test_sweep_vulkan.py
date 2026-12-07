@@ -799,6 +799,7 @@ class VulkanSweepTest(unittest.TestCase):
     def test_t2b_linked_worktree_slices_shader_pair_in_scratch(self) -> None:
         """t2b: a confirmed shader pair slices in TMPDIR scratch outside a clean worktree."""
         skip_without_slice_tools()
+        bind_g3_maps_fixture(self)
         work = self.separate_git_dir_base()
         head = self.commit_filter(
             c_vulkan=(
@@ -2030,6 +2031,35 @@ class VulkanSweepTest(unittest.TestCase):
                 source = (
                     "struct Other { int shaderInt64; };\n"
                     "struct Outer { struct Other other; };\n"
+                    f"int f({parameter}) {{\n    if ({receiver}shaderInt64) return 1;\n"
+                    "    return 0;\n}\n"
+                )
+                self.assertEqual(
+                    [site.feature for site in sweep_vulkan_features.c_feature_reads(source)],
+                    expected,
+                )
+
+    def test_cr23_pointer_typedef_feature_receiver(self) -> None:
+        """Pointer typedefs resolve to their pointee before the receiver type check."""
+        bind_g3_maps_fixture(self)
+        feature = ["shaderInt64"]
+        feats = "typedef VkPhysicalDeviceFeatures *FeaturePtr;\n"
+        const_feats = "typedef const VkPhysicalDeviceFeatures *CFeat;\n"
+        tag_feats = "typedef struct VkPhysicalDeviceFeatures *TagPtr;\n"
+        other = "typedef struct Other *OtherPtr;\n"
+        cases = [
+            ("dereference", feats, "FeaturePtr p", "(*p).", feature),
+            ("arrow", feats, "FeaturePtr p", "p->", feature),
+            ("paren_arrow", feats, "FeaturePtr p", "(p)->", feature),
+            ("const", const_feats, "CFeat p", "(*p).", feature),
+            ("struct_tag", tag_feats, "TagPtr p", "p->", feature),
+            ("other_dereference", other, "OtherPtr p", "(*p).", []),
+            ("other_arrow", other, "OtherPtr p", "p->", []),
+        ]
+        for label, typedef, parameter, receiver, expected in cases:
+            with self.subTest(label=label):
+                source = (
+                    f"struct Other {{ int shaderInt64; }};\n{typedef}"
                     f"int f({parameter}) {{\n    if ({receiver}shaderInt64) return 1;\n"
                     "    return 0;\n}\n"
                 )

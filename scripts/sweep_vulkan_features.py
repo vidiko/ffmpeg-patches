@@ -573,11 +573,11 @@ MEMBER_FIELD_DECL = re.compile(
 TYPEDEF_STRUCT_BODY = re.compile(r"\btypedef\s+struct\s+(\w+)\s*\{", re.ASCII)
 TYPEDEF_ANON_STRUCT = re.compile(r"\btypedef\s+struct\s*\{", re.ASCII)
 TYPEDEF_STRUCT_ALIAS = re.compile(
-    r"\btypedef\s+(?:struct|union)\s+(\w+)\s+(\w+)\s*;",
+    r"\btypedef\s+(?:struct|union)\s+(\w+)(?:\s+|\s*\*+\s*)(\w+)\s*;",
     re.ASCII,
 )
 TYPEDEF_SIMPLE_ALIAS = re.compile(
-    r"\btypedef\s+(?!(?:struct|union|enum)\b)(?:const\s+)?(\w+)\s+(\w+)\s*;",
+    r"\btypedef\s+(?!(?:struct|union|enum)\b)(?:const\s+)?(\w+)(?:\s+|\s*\*+\s*)(\w+)\s*;",
     re.ASCII,
 )
 
@@ -826,7 +826,7 @@ def _typedef_alias_after_body(masked: str, body_end: int) -> str | None:
 
 
 def c_simple_typedef_aliases(masked: str) -> dict[str, str]:
-    """Map typedef names to the single identifier they rename in masked source."""
+    """Map typedef names to the identifier they rename or point to in masked source."""
     return {
         match.group(2): match.group(1)
         for match in TYPEDEF_SIMPLE_ALIAS.finditer(masked)

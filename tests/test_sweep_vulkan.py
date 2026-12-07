@@ -1918,8 +1918,6 @@ class VulkanSweepTest(unittest.TestCase):
         """Verify that CPU and shader site detection distinguish normalization of the
         shift count from normalization of the sample.
         """
-        site = "s.comp.glsl:3"
-        load = "imageLoad(img, pos).r"
         for call in ("clamp", "av_clip", "CLIP"):
             count = f"{call}(n, 0, 7)"
             for rhs, kind in (

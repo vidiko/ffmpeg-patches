@@ -350,7 +350,7 @@ def collect_targets(
 
 _IDENT_TAIL = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 _PAREN_RECEIVER = re.compile(
-    r"((?:\(\s*)+)([A-Za-z_]\w*)((?:\s*\))+)(?=\s*(?:\.|->))",
+    r"((?:\(\s*)+)(?:\*\s*)?([A-Za-z_]\w*)((?:\s*\))+)(?=\s*(?:\.|->))",
     re.ASCII,
 )
 PLAIN_ASSIGN_WINDOW = 256

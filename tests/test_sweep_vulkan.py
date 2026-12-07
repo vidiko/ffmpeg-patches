@@ -182,6 +182,13 @@ uint norm(uint raw) { return (raw & 0xFF00u) >> 8u; }
 void main() { o[0] = norm(imageLoad(img, ivec2(0)).x); }
 """
 
+PARITY_NONE_ROW = "| mask | none | none | TODO |"
+
+
+def parity_site_row(shader_name: str) -> str:
+    """Return the pattern of a confirmed mask site row in one libavfilter/vulkan shader."""
+    return rf"\| mask \| libavfilter/vulkan/{re.escape(shader_name)}:\d+ \| site \| TODO \|"
+
 
 def cpu_line_source(line: str) -> str:
     """Return a CPU source whose only statement text sits on line 3."""
@@ -658,7 +665,7 @@ class VulkanSweepTest(unittest.TestCase):
             cpu=cpu,
         )
         report = self.parity_report(head)
-        self.assertIn("| mask | none |", report)
+        self.assertIn(PARITY_NONE_ROW, report)
 
     def test_port_parity_shader_mask_site(self) -> None:
         """Port-parity names the shader line when the same mask is present."""
@@ -672,7 +679,7 @@ class VulkanSweepTest(unittest.TestCase):
             cpu=cpu,
         )
         report = self.parity_report(head)
-        self.assertRegex(report, r"libavfilter/vulkan/test\.comp\.glsl:\d+")
+        self.assertRegex(report, parity_site_row("test.comp.glsl"))
 
     def test_cr21b_shader_mask_on_unrelated_value_reports_none(self) -> None:
         """Port-parity reports none when the only shader mask acts on an unrelated value."""
@@ -686,7 +693,7 @@ class VulkanSweepTest(unittest.TestCase):
             shader=shader,
             cpu=cpu,
         )
-        self.assertIn("| mask | none |", self.parity_report(head))
+        self.assertIn(PARITY_NONE_ROW, self.parity_report(head))
 
     def test_port_parity_no_pair_in_diff(self) -> None:
         """Port-parity emits no hits when the diff does not touch a CPU/Vulkan pair."""
@@ -739,8 +746,8 @@ class VulkanSweepTest(unittest.TestCase):
             ):
                 sweep_vulkan_features.sweep(str(self.repo), self.base, head, time.monotonic() + 120)
 
-    def test_t2_linked_worktree_leaves_git_clean(self) -> None:
-        """t2: sweeps use TMPDIR scratch and leave a separate-git-dir worktree clean."""
+    def separate_git_dir_base(self) -> Path:
+        """Point the fixture at a committed base in a separate-git-dir worktree."""
         root = Path(self.directory.name)
         git_parent = root / "actual.git"
         work = root / "wt"
@@ -770,7 +777,14 @@ class VulkanSweepTest(unittest.TestCase):
         (work / "libavfilter" / "fix.c").write_text("int fix(void){return 0;}\n", encoding="utf-8")
         run_git(work, "add", ".")
         run_git(work, "commit", "-qm", "base")
-        base = run_git(work, "rev-parse", "HEAD")
+        self.repo = work
+        self.base = run_git(work, "rev-parse", "HEAD")
+        return work
+
+    def test_t2_linked_worktree_leaves_git_clean(self) -> None:
+        """t2: sweeps use TMPDIR scratch and leave a separate-git-dir worktree clean."""
+        work = self.separate_git_dir_base()
+        base = self.base
         (work / "libavfilter" / "fix.c").write_text("int fix(void){return 1;}\n", encoding="utf-8")
         run_git(work, "add", "libavfilter/fix.c")
         run_git(work, "commit", "-qm", "head")
@@ -780,6 +794,35 @@ class VulkanSweepTest(unittest.TestCase):
         sweep_vulkan_features.sweep(str(work), base, head, time.monotonic() + 120)
         sweep_port_parity.sweep(str(work), base, head, time.monotonic() + 120)
         self.assertEqual(run_git(work, "status", "--short"), "")
+        self.assertTrue((work / ".git").is_file())
+
+    def test_t2b_linked_worktree_slices_shader_pair_in_scratch(self) -> None:
+        """t2b: a confirmed shader pair slices in TMPDIR scratch outside a clean worktree."""
+        skip_without_slice_tools()
+        work = self.separate_git_dir_base()
+        head = self.commit_filter(
+            c_vulkan=(
+                "extern const unsigned char ff_test_comp_spv_data[];\nint f(void){return 0;}\n"
+            ),
+            shader_name="test.comp.glsl",
+            shader=MASKED_SHADER,
+            cpu="void f(const uint16_t *src) { uint16_t v = src[0] & 0xFFF0u; (void)v; }\n",
+        )
+        real_directory = tempfile.TemporaryDirectory
+        scratch: list[Path] = []
+
+        def record(prefix: str | None = None) -> tempfile.TemporaryDirectory[str]:
+            directory = real_directory(prefix=prefix)
+            scratch.append(Path(directory.name))
+            return directory
+
+        with unittest.mock.patch.object(tempfile, "TemporaryDirectory", side_effect=record):
+            self.vk_report(head)
+            report = self.parity_report(head)
+        self.assertRegex(report, parity_site_row("test.comp.glsl"))
+        self.assertTrue(any(path.name.startswith("spv_") for path in scratch), scratch)
+        self.assertFalse(any(path.is_relative_to(work) for path in scratch), scratch)
+        self.assertEqual(run_git(work, "status", "--short", "--ignored"), "")
         self.assertTrue((work / ".git").is_file())
 
     @unittest.skipIf(SKIP_VULKAN, SKIP_REASON)
@@ -1133,7 +1176,7 @@ class VulkanSweepTest(unittest.TestCase):
             shader=MASK_SHADER,
             cpu=cpu,
         )
-        self.assertIn("| mask | none |", self.parity_report(head))
+        self.assertIn(PARITY_NONE_ROW, self.parity_report(head))
 
     def test_r7_g1_cpu_sites_semicolon_statement_boundary(self) -> None:
         """G1: two statements on one line only classify sample reads inside the first statement."""
@@ -1978,7 +2021,8 @@ class VulkanSweepTest(unittest.TestCase):
             ("spaced", "struct Other *p", "( p )->", []),
             ("unresolved", "struct Other *p", "(q)->", feature),
             ("feature_struct", "VkPhysicalDeviceFeatures *feats", "(feats)->", feature),
-            ("dereference", "struct Other *p", "(*p).", feature),
+            ("dereference", "struct Other *p", "(*p).", []),
+            ("dereference_feature_struct", "VkPhysicalDeviceFeatures *feats", "(*feats).", feature),
             ("member_chain", "struct Outer *p", "((p))->other.", []),
         ]
         for label, parameter, receiver, expected in cases:
@@ -2927,7 +2971,7 @@ class VulkanSweepTest(unittest.TestCase):
         run_git(self.repo, "commit", "-qm", "head")
         head = run_git(self.repo, "rev-parse", "HEAD")
         report = self.parity_report(head)
-        self.assertRegex(report, r"libavfilter/vulkan/b\.comp\.glsl:\d+")
+        self.assertRegex(report, parity_site_row("b.comp.glsl"))
 
 
 SNIPPET_GLOBALS = (
@@ -3984,7 +4028,7 @@ class PortParityMutantTest(VulkanMutantHarness):
         )
 
         def real() -> None:
-            self.assertRegex(self.parity_report(head), r"libavfilter/vulkan/test\.comp\.glsl:\d+")
+            self.assertRegex(self.parity_report(head), parity_site_row("test.comp.glsl"))
 
         def mutant(module: ModuleType) -> None:
             report = module.sweep(str(self.repo), self.base, head, time.monotonic() + 120)
@@ -4069,7 +4113,7 @@ class PortParityMutantTest(VulkanMutantHarness):
         head = run_git(self.repo, "rev-parse", "HEAD")
 
         def real() -> None:
-            self.assertRegex(self.parity_report(head), r"libavfilter/vulkan/b\.comp\.glsl:\d+")
+            self.assertRegex(self.parity_report(head), parity_site_row("b.comp.glsl"))
 
         def mutant(module: ModuleType) -> None:
             report = module.sweep(str(self.repo), self.base, head, time.monotonic() + 120)
@@ -4287,7 +4331,7 @@ class PortParityWithoutToolsTest(VulkanMutantHarness):
             unittest.mock.patch.object(sweep_vulkan_features, "SPIRV_VAL", missing),
         ):
             report = self.parity_report(head)
-        self.assertRegex(report, r"libavfilter/vulkan/b\.comp\.glsl:\d+")
+        self.assertRegex(report, parity_site_row("b.comp.glsl"))
 
     def test_vk_report_raises_with_hidden_tools(self) -> None:
         """Vulkan-feature sweep raises when tool paths are patched away."""
@@ -4424,6 +4468,7 @@ class VulkanUnvalidatedShaderTest(unittest.TestCase):
     @unittest.skipIf(SKIP_VULKAN, SKIP_REASON)
     def test_absent_spirv_val_keeps_port_parity_section(self) -> None:
         """A full sweep records the missing spirv-val and still runs port-parity."""
+        skip_without_slice_tools()
         self.addCleanup(reset_vulkan_maps)
         reset_vulkan_maps()
         head = self.commit_filter(
@@ -4435,7 +4480,8 @@ class VulkanUnvalidatedShaderTest(unittest.TestCase):
                 "}\n"
             ),
             shader_name="test.comp.glsl",
-            shader=SIMPLE_SHADER,
+            shader=MASKED_SHADER,
+            cpu="void f(const uint16_t *src) { uint16_t v = src[0] & 0xFFF0u; (void)v; }\n",
         )
         missing = Path(self.directory.name) / "no-spirv-val"
         loader = variant_sweep.sibling_module
@@ -4451,7 +4497,7 @@ class VulkanUnvalidatedShaderTest(unittest.TestCase):
         ):
             report = variant_sweep.sweep_all(str(self.repo), self.base, head)
         self.assertIn("prerequisite: missing tool:", section(report, "vulkan-features"))
-        self.assertIn("class: port-parity", report)
+        self.assertRegex(section(report, "port-parity"), parity_site_row("test.comp.glsl"))
 
     def test_both_layouts_rejected_raises_with_diagnostic(self) -> None:
         """Rejection in both layout modes raises with the scalar-run stderr line."""

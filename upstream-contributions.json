@@ -2308,7 +2308,16 @@
       "project": "vmafx",
       "note": "Part of 0002, split from 25111.",
       "fixes_issues": [],
-      "related": []
+      "related": [
+        {
+          "number": 26552,
+          "kind": "pull",
+          "author": "wuleiwuleiwulei",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-07"
+        }
+      ]
     },
     {
       "number": 25471,
@@ -2583,7 +2592,7 @@
           "kind": "pull",
           "author": "bcoudurier",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-25"
         },
         {
@@ -2705,6 +2714,14 @@
           "reason": "same-files",
           "state": "merged",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26528,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-07"
         },
         {
           "number": 26543,
@@ -6098,7 +6115,7 @@
           "kind": "pull",
           "author": "bcoudurier",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -7252,6 +7269,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-05"
+        },
+        {
+          "number": 26661,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-07"
         }
       ]
     },

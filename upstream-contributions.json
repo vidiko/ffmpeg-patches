@@ -1405,6 +1405,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-05"
+        },
+        {
+          "number": 26713,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26714,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         }
       ]
     },
@@ -2596,6 +2612,14 @@
           "seen": "2026-11-25"
         },
         {
+          "number": 26257,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 26258,
           "kind": "pull",
           "author": "bcoudurier",
@@ -2770,6 +2794,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-05"
+        },
+        {
+          "number": 26710,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26711,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         }
       ]
     },
@@ -4199,6 +4239,14 @@
           "seen": "2026-12-08"
         },
         {
+          "number": 25503,
+          "kind": "pull",
+          "author": "Marti2203",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 25628,
           "kind": "pull",
           "author": "younengxiao",
@@ -4779,7 +4827,7 @@
           "kind": "pull",
           "author": "MarcosAsh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-06"
         },
         {
@@ -4794,6 +4842,46 @@
           "number": 26687,
           "kind": "pull",
           "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26698,
+          "kind": "pull",
+          "author": "michaelni",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26713,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26714,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26719,
+          "kind": "pull",
+          "author": "michaelni",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26720,
+          "kind": "pull",
+          "author": "michaelni",
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-08"
@@ -6807,6 +6895,14 @@
           "seen": "2026-11-25"
         },
         {
+          "number": 26253,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 26257,
           "kind": "pull",
           "author": "bcoudurier",
@@ -7365,6 +7461,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-08"
+        },
+        {
+          "number": 26713,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26714,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         }
       ]
     },
@@ -7596,6 +7708,14 @@
           "author": "koorchik",
           "reason": "same-files",
           "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 25503,
+          "kind": "pull",
+          "author": "Marti2203",
+          "reason": "same-files",
+          "state": "merged",
           "seen": "2026-12-08"
         },
         {
@@ -7989,6 +8109,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-25"
+        },
+        {
+          "number": 26257,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         },
         {
           "number": 26276,
@@ -8403,7 +8531,7 @@
           "kind": "pull",
           "author": "MarcosAsh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-06"
         },
         {
@@ -8426,6 +8554,54 @@
           "number": 26687,
           "kind": "pull",
           "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26698,
+          "kind": "pull",
+          "author": "michaelni",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26706,
+          "kind": "pull",
+          "author": "JeromeMartinez",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26713,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26714,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26719,
+          "kind": "pull",
+          "author": "michaelni",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26720,
+          "kind": "pull",
+          "author": "michaelni",
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-08"

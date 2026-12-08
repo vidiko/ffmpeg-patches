@@ -831,6 +831,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 24691,
+          "kind": "pull",
+          "author": "ArthurVasseur-Kyber",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 24693,
           "kind": "pull",
           "author": "maryla-uc",
@@ -891,7 +899,7 @@
           "kind": "pull",
           "author": "bcoudurier",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -1331,7 +1339,7 @@
           "kind": "pull",
           "author": "dongnguyenminhanh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-05"
         },
         {
@@ -1628,6 +1636,14 @@
           "reason": "same-files",
           "state": "merged",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26686,
+          "kind": "pull",
+          "author": "JeromeMartinez",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         }
       ]
     },
@@ -3129,6 +3145,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 25876,
+          "kind": "pull",
+          "author": "thardin",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 26032,
           "kind": "pull",
           "author": "bcoudurier",
@@ -4007,6 +4031,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 24691,
+          "kind": "pull",
+          "author": "ArthurVasseur-Kyber",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 24693,
           "kind": "pull",
           "author": "maryla-uc",
@@ -4051,7 +4083,7 @@
           "kind": "pull",
           "author": "bcoudurier",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -4157,6 +4189,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 25489,
+          "kind": "pull",
+          "author": "koorchik",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         },
         {
           "number": 25628,
@@ -4635,7 +4675,7 @@
           "kind": "pull",
           "author": "dongnguyenminhanh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-05"
         },
         {
@@ -4747,8 +4787,16 @@
           "kind": "pull",
           "author": "MarcosAsh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-06"
+        },
+        {
+          "number": 26687,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         }
       ]
     },
@@ -6055,6 +6103,14 @@
           "seen": "2026-11-25"
         },
         {
+          "number": 24691,
+          "kind": "pull",
+          "author": "ArthurVasseur-Kyber",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 24693,
           "kind": "pull",
           "author": "maryla-uc",
@@ -6751,6 +6807,14 @@
           "seen": "2026-11-25"
         },
         {
+          "number": 26257,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 26276,
           "kind": "pull",
           "author": "superuser404",
@@ -7127,6 +7191,14 @@
           "seen": "2026-12-03"
         },
         {
+          "number": 26528,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 26558,
           "kind": "pull",
           "author": "Waqibsk",
@@ -7147,7 +7219,7 @@
           "kind": "pull",
           "author": "dongnguyenminhanh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-05"
         },
         {
@@ -7277,6 +7349,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-07"
+        },
+        {
+          "number": 26691,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26692,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         }
       ]
     },
@@ -7367,6 +7455,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 24691,
+          "kind": "pull",
+          "author": "ArthurVasseur-Kyber",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
           "number": 24693,
           "kind": "pull",
           "author": "maryla-uc",
@@ -7411,7 +7507,7 @@
           "kind": "pull",
           "author": "bcoudurier",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -7493,6 +7589,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 25489,
+          "kind": "pull",
+          "author": "koorchik",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         },
         {
           "number": 25628,
@@ -8163,7 +8267,7 @@
           "kind": "pull",
           "author": "dongnguyenminhanh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-05"
         },
         {
@@ -8307,8 +8411,24 @@
           "kind": "pull",
           "author": "MarcosAsh",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-06"
+        },
+        {
+          "number": 26686,
+          "kind": "pull",
+          "author": "JeromeMartinez",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
+        },
+        {
+          "number": 26687,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-08"
         }
       ]
     }

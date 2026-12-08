@@ -45,6 +45,16 @@ def _shape_records() -> list[tuple[str, str, str]]:
     return records
 
 
+def _entry_points(stage_listing: str) -> list[str]:
+    """Return tracked paths from git ls-files -s output that are executable or end in .sh."""
+    paths: list[str] = []
+    for line in stage_listing.splitlines():
+        meta, _, path = line.partition("\t")
+        if path and (meta.startswith("100755 ") or path.endswith(".sh")):
+            paths.append(path)
+    return paths
+
+
 class RawConfigureFilesTest(RawConfigureGuardBase):
     """Exercise script file operand and program path inspection in the guard."""
 
@@ -245,10 +255,10 @@ class RawConfigureFilesTest(RawConfigureGuardBase):
         run_ok.write_text(cmd, encoding="utf-8")
         self._assert_allowed(((f"bash {run_ok}", self.root),))
 
-    def test_allows_all_tracked_repository_shell_scripts(self) -> None:
-        """Verify every tracked repository shell script is allowed across all clients."""
+    def test_allows_all_tracked_repository_entry_points(self) -> None:
+        """Verify every tracked shell script and executable is allowed when a command runs it."""
         proc = subprocess.run(  # nosec B603 B607 - fixed git ls-files argv in the repository checkout.
-            ["git", "ls-files", "*.sh"],
+            ["git", "ls-files", "-s"],
             cwd=ROOT,
             capture_output=True,
             text=True,
@@ -256,10 +266,23 @@ class RawConfigureFilesTest(RawConfigureGuardBase):
             timeout=30,
             env=isolated_git_environment(),
         )
-        files = [ROOT / line.strip() for line in proc.stdout.splitlines() if line.strip()]
-        self.assertTrue(files, "git ls-files found no tracked shell scripts")
-        cases = tuple((f"bash {p}", ROOT) for p in files)
+        paths = _entry_points(proc.stdout)
+        self.assertIn("scripts/ffmpeg-forgejo", paths)
+        cases = tuple(
+            (f"bash {ROOT / p}" if p.endswith(".sh") else str(ROOT / p), ROOT) for p in paths
+        )
         self._assert_allowed(cases)
+
+    def test_entry_points_select_executables_and_shell_files(self) -> None:
+        """Keep mode 100755 files and .sh files; drop other modes, symlinks and empty input."""
+        listing = (
+            "100755 aaaa 0\tscripts/tool\n"
+            "100644 bbbb 0\tlib/run.sh\n"
+            "100644 cccc 0\tscripts/data.py\n"
+            "120000 dddd 0\tscripts/link\n"
+        )
+        self.assertEqual(_entry_points(listing), ["scripts/tool", "lib/run.sh"])
+        self.assertEqual(_entry_points(""), [])
 
     def test_allows_missing_script(self) -> None:
         """Allow missing script operands to let the executing shell handle errors."""

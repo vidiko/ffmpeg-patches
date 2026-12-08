@@ -12,18 +12,18 @@ process one bounded record at a time; each record is judged by the same isolated
 parser as it arrives, and a refusal, an oversized record, malformed output or
 the deadline kills and reaps the process. The commit-msg path passes only Git's
 effective comment prefix (core.commentChar or core.commentString, last set wins)
-to the isolated parser, while introduced commit messages parse with the default
-prefix.
+to the isolated parser; introduced messages use a control-character prefix
+that starts no message line.
 
-Introduced commits are those reachable from the pushed tip and absent from both the
-branch and tag tips the push destination advertises and the locally known advertised
-head. The caller reads the tips with one git ls-remote call per destination URL
-(destination_tips: prompts disabled, allow-listed output, at most MAX_TIPS refs) and
-passes one tip set per possible destination; introduced commits union across the tip
-sets, so a commit counts as present only when every possible destination advertises
-history containing it. Remote-tracking refs never limit history, because they need not
-come from a remote's current URL. Tips and heads missing locally are ignored, never
-fetched, and the pushed tip itself must be a local commit.
+Introduced commits are reachable from the pushed tip and absent from the branch
+and tag tips the push destination advertises. The caller reads tips with one git
+ls-remote call per destination URL (destination_tips: prompts disabled, allow-listed
+output, MAX_TIPS refs) and passes one tip set per destination;
+introduced commits union across the tip sets, so a commit counts as present only when
+every destination advertises history containing it. The advertised
+head limits only a destination advertising it, or the walk with none listed.
+Remote-tracking refs never limit history. Tips and heads missing locally are ignored
+and, on a Git honouring GIT_NO_LAZY_FETCH, not fetched; the pushed tip must be local.
 
 Refusal repair text follows the refusal site (commit-msg vs pre-push) and whether a
 rejected pushed commit is the checked-out tip of the pushed local ref.
@@ -453,14 +453,16 @@ def introduced_commits(
     *,
     tip_sets: Sequence[Sequence[str]] = ((),),
 ) -> list[str]:
-    """Union the commits each possible destination lacks, judged by its advertised tips and head."""
+    """Union the commits each destination lacks, judged by its tips and the head it holds."""
     if len(tip_sets) > MAX_REMOTES:
         raise ValueError(f"more than {MAX_REMOTES} destinations")
     sets = tip_sets or ((),)
+    listed = len(sets) > 1 or bool(sets[0])
     union: list[str] = []
     seen: set[str] = set()
     for tips in sets:
-        introduced = _rev_list_introduced(local_sha, remote_sha, tips, cwd)
+        head = remote_sha if not listed or remote_sha in tips else "0" * 40
+        introduced = _rev_list_introduced(local_sha, head, tips, cwd)
         for commit in introduced:
             if commit in seen:
                 continue

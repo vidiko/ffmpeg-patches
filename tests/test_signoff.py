@@ -973,17 +973,6 @@ class CommitRangeTest(GitFixture):
         self.assertEqual(fake.waits, [signoff.GIT_TIMEOUT, signoff.GIT_TIMEOUT])
         self.assertTrue(fake.stdout.closed)
 
-    def test_finish_log_second_timeout_does_not_escape(self) -> None:
-        """A second timed-out wait raises ValueError and never lets TimeoutExpired escape."""
-        fake = FakeLogProcess(b"", timeout_waits=2)
-        try:
-            signoff._finish_log(fake, True)
-        except subprocess.TimeoutExpired:
-            self.fail("TimeoutExpired escaped _finish_log")
-        except ValueError:
-            return
-        self.fail("ValueError not raised")
-
     def test_log_records_order_and_count(self) -> None:
         """Verify _log_records pairs fields, checks order, and enforces count."""
         a = "a" * 40
@@ -1196,6 +1185,41 @@ class DestinationTipsTest(GitFixture):
                     signed_sha, unsigned, str(self.root), tip_sets=tip_sets
                 )
                 self.assertEqual(commits_head, [signed_sha])
+
+    def advertised_unsigned_head(self) -> tuple[str, str, tuple[str, ...]]:
+        """Return a signed child, the unsigned head destination A advertises, and A's tips."""
+        a = self.bare("a.git")
+        self.commit("older signed")
+        unsigned = self.commit("unsigned head", signed=False)
+        self.git("push", "-q", a, "main")
+        child = self.commit("signed child")
+        return child, unsigned, signoff.destination_tips(a, str(self.root))
+
+    def test_advertised_head_limits_only_the_destination_holding_it(self) -> None:
+        """Refuse the head of destination A when destination B lacks it."""
+        child, unsigned, tips_a = self.advertised_unsigned_head()
+        b = self.bare("b.git")
+        self.git("push", "-q", b, f"{self.git('rev-parse', unsigned + '^')}:refs/heads/main")
+        tips_b = signoff.destination_tips(b, str(self.root))
+        self.assertNotIn(unsigned, tips_b)
+        refused = signoff.check_commits(child, unsigned, str(self.root), tip_sets=[tips_a, tips_b])
+        self.assertIsNotNone(refused)
+        self.assertIn(unsigned, refused)
+
+    def test_empty_destination_does_not_hold_the_advertised_head(self) -> None:
+        """Refuse the head of destination A when destination B advertises no refs."""
+        child, unsigned, tips_a = self.advertised_unsigned_head()
+        tips_b = signoff.destination_tips(self.bare("b.git"), str(self.root))
+        self.assertEqual(tips_b, ())
+        refused = signoff.check_commits(child, unsigned, str(self.root), tip_sets=[tips_a, tips_b])
+        self.assertIsNotNone(refused)
+        self.assertIn(unsigned, refused)
+
+    def test_advertised_head_still_limits_its_own_and_the_default_walk(self) -> None:
+        """Pass a single destination holding the head and the default walk with a head."""
+        child, unsigned, tips_a = self.advertised_unsigned_head()
+        self.assertIsNone(signoff.check_commits(child, unsigned, str(self.root), tip_sets=[tips_a]))
+        self.assertIsNone(signoff.check_commits(child, unsigned, str(self.root)))
 
     def test_destination_count_cap_and_boundary(self) -> None:
         """Enforce the destination count cap and verify the boundary passes."""

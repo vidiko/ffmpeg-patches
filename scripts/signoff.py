@@ -420,7 +420,8 @@ def _rev_list_introduced(
     cwd: str | None,
 ) -> list[str]:
     """List commits reachable from local_sha but absent from the tips and advertised head."""
-    # Prevent lazy fetch from promisor remotes; an absent tip is ignored (over-includes, safe).
+    # Git 2.45+ and the 2024-04 fixes 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1 honour
+    # GIT_NO_LAZY_FETCH; other Git fetches anyway. An absent tip is ignored (over-includes, safe).
     no_fetch_env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
     known = _run_git(
         ["rev-parse", "--verify", "--quiet", f"{local_sha}^{{commit}}"],
@@ -544,10 +545,8 @@ def _finish_log(process: subprocess.Popen[bytes], completed: bool) -> None:
             process.wait(timeout=GIT_TIMEOUT)
         except subprocess.TimeoutExpired:
             process.kill()
-            try:
+            with contextlib.suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=GIT_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                raise ValueError("git log did not exit") from None
             raise ValueError("git log did not exit") from None
         if completed and process.returncode:
             raise ValueError(f"git log exited {process.returncode}")

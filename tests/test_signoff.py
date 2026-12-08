@@ -26,6 +26,12 @@ TRAILER = f"Signed-off-by: {IDENTITY}"
 ZERO = "0" * 40
 
 
+def skip_if_lazy_fetch_ignored(probe: subprocess.CompletedProcess[bytes]) -> None:
+    """Skip when the cat-file probe found the object, so this Git ignores GIT_NO_LAZY_FETCH."""
+    if probe.returncode == 0:
+        raise unittest.SkipTest("this Git fetched the object although GIT_NO_LAZY_FETCH=1")
+
+
 class GitFixture(unittest.TestCase):
     """Provide disposable repositories with fixture-owned identity and isolated configuration."""
 
@@ -687,7 +693,7 @@ class CommitRangeTest(GitFixture):
             timeout=30,
             check=False,
         )
-        self.assertNotEqual(probe.returncode, 0)
+        skip_if_lazy_fetch_ignored(probe)
         trace_file = self.root / "trace.txt"
         with unittest.mock.patch.dict(os.environ, {"GIT_TRACE": str(trace_file)}):
             result = signoff.introduced_commits(local, ZERO, str(clone), tip_sets=[(remote_only,)])
@@ -704,6 +710,17 @@ class CommitRangeTest(GitFixture):
             check=False,
         )
         self.assertNotEqual(probe2.returncode, 0)
+
+    def test_lazy_fetch_skip_helper_cases(self) -> None:
+        """The skip helper raises SkipTest naming the variable only when the object is present."""
+        found = subprocess.CompletedProcess([], 0, b"", b"")
+        with self.assertRaisesRegex(unittest.SkipTest, "GIT_NO_LAZY_FETCH"):
+            skip_if_lazy_fetch_ignored(found)
+        missing = subprocess.CompletedProcess([], 1, b"", b"")
+        try:
+            skip_if_lazy_fetch_ignored(missing)
+        except unittest.SkipTest:
+            self.fail("helper skipped although the object was absent")
 
     def test_rev_list_introduced_passes_no_lazy_fetch_env(self) -> None:
         """Verify that _rev_list_introduced passes GIT_NO_LAZY_FETCH in both git calls."""
@@ -955,6 +972,17 @@ class CommitRangeTest(GitFixture):
         self.assertTrue(fake.killed)
         self.assertEqual(fake.waits, [signoff.GIT_TIMEOUT, signoff.GIT_TIMEOUT])
         self.assertTrue(fake.stdout.closed)
+
+    def test_finish_log_second_timeout_does_not_escape(self) -> None:
+        """A second timed-out wait raises ValueError and never lets TimeoutExpired escape."""
+        fake = FakeLogProcess(b"", timeout_waits=2)
+        try:
+            signoff._finish_log(fake, True)
+        except subprocess.TimeoutExpired:
+            self.fail("TimeoutExpired escaped _finish_log")
+        except ValueError:
+            return
+        self.fail("ValueError not raised")
 
     def test_log_records_order_and_count(self) -> None:
         """Verify _log_records pairs fields, checks order, and enforces count."""

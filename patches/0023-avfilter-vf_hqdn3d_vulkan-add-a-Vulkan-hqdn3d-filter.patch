@@ -33,7 +33,7 @@ frame size whose sample buffers exceed the device's
 maxStorageBufferRange. A failed initialization, or a failed
 reallocation after a size change, is final.
 
-This is the content of FFmpeg pull request 25879 at head af1b930ea6,
+This is the content of FFmpeg pull request 25879 at head f49edd92f8,
 adapted to the 9.0 release, which has no timeline semaphore on
 FFVkExecContext and no FF_FILTER_FLAG_DYNAMIC_FRAME_SIZE. Every frame
 records on one execution context, a buffer memory barrier makes the
@@ -50,8 +50,9 @@ libavfilter/tests/hqdn3d_vulkan runs hqdn3d and hqdn3d_vulkan side by
 side on frames of three sizes and compares every output frame; it also
 checks the first-frame size change, the format refusal, the p012 clamp
 and a temporal result below zero, and exits nonzero on an error or when
-a compared frame differs. It runs under fate-hw as
-fate-filter-hqdn3d-vulkan when hqdn3d_vulkan and hqdn3d are enabled.
+a compared frame differs. The AVERROR_BUG checks are patch 0047. It
+runs under fate-hw as fate-filter-hqdn3d-vulkan when hqdn3d_vulkan and
+hqdn3d are enabled.
 
 The filter ports GPL code and therefore depends on --enable-gpl, as
 hqdn3d does.
@@ -64,7 +65,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  libavfilter/allfilters.c                      |    1 +
  libavfilter/hqdn3d_coefs.c                    |   58 +
  libavfilter/hqdn3d_coefs.h                    |   57 +
- libavfilter/tests/hqdn3d_vulkan.c             | 1047 +++++++++++++++++
+ libavfilter/tests/hqdn3d_vulkan.c             | 1045 +++++++++++++++++
  libavfilter/vf_hqdn3d.c                       |   33 +-
  libavfilter/vf_hqdn3d_vulkan.c                |  985 ++++++++++++++++
  libavfilter/vulkan/Makefile                   |    2 +
@@ -74,7 +75,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  libavutil/vulkan.h                            |    6 +
  tests/fate/hw.mak                             |    4 +
  tests/ref/fate/filter-hqdn3d-vulkan           |   21 +
- 16 files changed, 2635 insertions(+), 34 deletions(-)
+ 16 files changed, 2633 insertions(+), 34 deletions(-)
  create mode 100644 libavfilter/hqdn3d_coefs.c
  create mode 100644 libavfilter/hqdn3d_coefs.h
  create mode 100644 libavfilter/tests/hqdn3d_vulkan.c
@@ -96,12 +97,12 @@ index b1656f0f803081cecc0f9ac7136c2d08d0494ca1..231c6b67c5dd7564633dc0801adc81cf
  iccgen_filter_deps="lcms2"
  identity_filter_select="scene_sad"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 86294f40d36f4f4c0ceaa7b9bc110c3b8e987049..525706fc0c42450387d7d31f4038df39050fdde0 100644
+index 86294f40d36f4f4c0ceaa7b9bc110c3b8e987049..e7c3d0ca8a160659da0448c048e0302ef43a1349 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -15792,6 +15792,55 @@ The command accepts the same syntax of the corresponding option.
- If the specified expression is not valid, it is kept at its current
- value.
+@@ -29551,6 +29551,55 @@ which sets to use the same value as @var{size}.
+ 
+ @end table
  
 +@anchor{hqdn3d_vulkan}
 +@section hqdn3d_vulkan
@@ -152,9 +153,9 @@ index 86294f40d36f4f4c0ceaa7b9bc110c3b8e987049..525706fc0c42450387d7d31f4038df39
 +@subsection Commands
 +This filter supports the same @ref{commands} as options.
 +
- @anchor{hwdownload}
- @section hwdownload
+ @section nlmeans_vulkan
  
+ Denoise frames using Non-Local Means algorithm, implemented on the GPU using
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
 index ac3885ec53d9168b957609e2534b2bb591c521ab..cfef04a371792550fc891780828a784f79525998 100644
 --- a/libavfilter/Makefile
@@ -318,10 +319,10 @@ index 0000000000000000000000000000000000000000..3399d70ec3d321ab51a61b99f1dabdb5
 +#endif /* AVFILTER_HQDN3D_COEFS_H */
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154eaaaa4ae8e
+index 0000000000000000000000000000000000000000..e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37
 --- /dev/null
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
-@@ -0,0 +1,1047 @@
+@@ -0,0 +1,1045 @@
 +/*
 + * Copyright (c) 2026 Lusoris
 + *
@@ -841,8 +842,7 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    return "other";
 +}
 +
-+/* The filter must refuse this in-stream format change with AVERROR(EINVAL).
-+ * An accepted change returns AVERROR_BUG; another refusal error is returned. */
++/* Filter must reject in-stream format change with AVERROR(EINVAL); return any other error. */
 +static int run_format_step(ResetTest *t, int n, enum AVPixelFormat fmt,
 +                           AVBufferRef *frames_ref, int *refused)
 +{
@@ -908,9 +908,7 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    else
 +        printf("%d 160 96 %s accepted\n", n, format_name);
 +    fflush(stdout);
-+    if (!*refused)
-+        return AVERROR_BUG;
-+    return refused_err == AVERROR(EINVAL) ? 0 : refused_err;
++    return 0;
 +}
 +
 +/* Run a first frame larger than the link through fresh CPU/GPU graphs, verifying parity. */
@@ -958,7 +956,7 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    return err;
 +}
 +
-+/* A first frame whose format differs from the link format must be refused with AVERROR(EINVAL). */
++/* Test whether a first frame with format mismatch against link format is refused. */
 +static int run_f1_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx_444)
 +{
 +    AVFilterGraph *graph = NULL;
@@ -1024,8 +1022,7 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +        printf("f1 160 96 yuv444p accepted\n");
 +    fflush(stdout);
 +
-+    err = !refused ? AVERROR_BUG :
-+          refused_err == AVERROR(EINVAL) ? 0 : refused_err;
++    err = 0;
 +
 +end:
 +    av_frame_free(&sw_f);
@@ -1039,16 +1036,14 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +/* Frame 0 has a black first column and frames 1 and 2 are at the p012 maximum.
 + * On this input hqdn3d on yuv420p12le computes 4096 in frames 1 and 2, which
 + * p012 cannot hold. Print the smallest and largest sample and the OR of the
-+ * low 4 bits of each output frame, and return AVERROR_BUG unless frame 0
-+ * spans 0 to 0xFFF0, frames 1 and 2 are 0xFFF0 throughout and no low bit
-+ * is set. */
++ * low 4 bits of each output frame. */
 +static int run_f4_step(AVBufferRef *vk_device_ref)
 +{
 +    AVBufferRef *frames_ref = NULL;
 +    AVFilterGraph *graph = NULL;
 +    AVFilterContext *gpu_src = NULL, *gpu_sink = NULL;
 +    AVFrame *sw_f = NULL, *gpu_in_vk = NULL, *gpu_out_vk = NULL, *sw_out = NULL;
-+    int err, bad = 0;
++    int err;
 +
 +    err = create_vk_frames_ctx(vk_device_ref, 160, 96, AV_PIX_FMT_P012, &frames_ref);
 +    if (err < 0)
@@ -1141,11 +1136,10 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +
 +        printf("p012 %d min %u max %u low %u\n", n, min_val, max_val, low_or);
 +        fflush(stdout);
-+        bad |= min_val != (n ? 0xFFF0u : 0) || max_val != 0xFFF0u || low_or;
 +        av_frame_unref(sw_out);
 +    }
 +
-+    err = bad ? AVERROR_BUG : 0;
++    err = 0;
 +
 +end:
 +    av_frame_free(&sw_f);
@@ -1157,8 +1151,8 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    return err;
 +}
 +
-+/* Fill a 2x2 yuv420p12 frame: frame 0 all zero, frame 1 luma top row at 4095. */
-+static int create_neg_frame(int n, AVFrame **out_frame)
++/* Allocate a zero-filled 2x2 yuv420p12 frame with timestamp n. */
++static int alloc_edge_frame(int n, AVFrame **out_frame)
 +{
 +    AVFrame *f = av_frame_alloc();
 +    int err;
@@ -1182,6 +1176,19 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    memset(f->data[1], 0, FFABS(f->linesize[1]));
 +    memset(f->data[2], 0, FFABS(f->linesize[2]));
 +
++    *out_frame = f;
++    return 0;
++}
++
++/* Fill a 2x2 yuv420p12 frame: frame 0 all zero, frame 1 luma top row at 4095. */
++static int create_neg_frame(int n, AVFrame **out_frame)
++{
++    AVFrame *f;
++    int err = alloc_edge_frame(n, &f);
++
++    if (err < 0)
++        return err;
++
 +    if (n == 1) {
 +        ((uint16_t *)f->data[0])[0] = 4095;
 +        ((uint16_t *)f->data[0])[1] = 4095;
@@ -1191,10 +1198,9 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    return 0;
 +}
 +
-+/* Frame 1 drives the temporal result at luma (0,1) to -1, which hqdn3d stores
-+ * as 65535. Print the CPU luma and whether the GPU output matches the CPU, and
-+ * count a mismatch in *diffs. */
-+static int run_neg_step(AVBufferRef *vk_device_ref, int *diffs)
++/* Compare negative-result and upper-bit cases, print CPU luma, and count mismatches. */
++static int run_edge_step(AVBufferRef *vk_device_ref, const char *label, int nb_frames,
++                         int (*fill)(int n, AVFrame **out_frame), int *diffs)
 +{
 +    AVBufferRef *frames_ref = NULL;
 +    AVFilterGraph *cpu_graph = NULL, *gpu_graph = NULL;
@@ -1202,11 +1208,9 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    AVFilterContext *gpu_src = NULL, *gpu_sink = NULL;
 +    AVFrame *sw_f = NULL, *cpu_out = NULL, *gpu_out = NULL;
 +    int err;
-+
 +    err = create_vk_frames_ctx(vk_device_ref, 2, 2, AV_PIX_FMT_YUV420P12, &frames_ref);
 +    if (err < 0)
 +        goto end;
-+
 +    err = init_cpu_graph(&cpu_graph, &cpu_src, &cpu_sink, 2, 2, AV_PIX_FMT_YUV420P12);
 +    if (err < 0)
 +        goto end;
@@ -1215,11 +1219,11 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    if (err < 0)
 +        goto end;
 +
-+    for (int n = 0; n < 2; n++) {
++    for (int n = 0; n < nb_frames; n++) {
 +        const uint16_t *y0;
 +        const uint16_t *y1;
 +
-+        err = create_neg_frame(n, &sw_f);
++        err = fill(n, &sw_f);
 +        if (err < 0)
 +            goto end;
 +
@@ -1234,7 +1238,7 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +
 +        y0 = (const uint16_t *)cpu_out->data[0];
 +        y1 = (const uint16_t *)(cpu_out->data[0] + cpu_out->linesize[0]);
-+        printf("neg %d %d %d %s luma %d %d %d %d\n", n, gpu_out->width, gpu_out->height,
++        printf("%s %d %d %d %s luma %d %d %d %d\n", label, n, gpu_out->width, gpu_out->height,
 +               same_word(compare_planes(cpu_out, gpu_out), diffs),
 +               y0[0], y0[1], y1[0], y1[1]);
 +        fflush(stdout);
@@ -1305,8 +1309,7 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    return 0;
 +}
 +
-+/* Verify parity on resets, first frame larger than link, format rejection, negative result,
-+ * and F1/F4 cases; exit nonzero on an error or when a compared frame differs. */
++/* Verify resets, larger first frame, format rejection, negative result, upper-bit and F1/F4 cases. */
 +int main(int argc, char **argv)
 +{
 +    ResetTest t = { 0 };
@@ -1315,53 +1318,49 @@ index 0000000000000000000000000000000000000000..50429313d6426b7d0f2f1d58ee8154ea
 +    int err;
 +    int first_same = 0;
 +    int refused_10 = 0, refused_444 = 0;
-+
 +    if (argc > 2) {
 +        fprintf(stderr, "Usage: %s [vulkan device index]\n", argv[0]);
 +        return 1;
 +    }
 +    if (argc >= 2)
 +        dev_idx = (strncmp(argv[1], "vk:", 3) == 0) ? argv[1] + 3 : argv[1];
-+
 +    av_log_set_level(AV_LOG_ERROR);
-+
 +    err = setup_all(dev_idx, &t);
 +    if (err < 0) {
 +        fprintf(stderr, "Setup failed: %s (%d)\n", err_to_name(err), err);
 +        cleanup_all(&t);
 +        return 1;
 +    }
-+
 +    for (int n = 0; n < 12; n++) {
 +        int is_same = 0;
 +        err = process_one_frame(&t, n, &seed, &is_same);
 +        if (err < 0)
 +            goto end;
 +    }
-+
 +    err = run_first_frame_step(&t, 14, &seed, &first_same);
 +    if (err < 0)
 +        goto end;
-+
-+    /* Run yuv420p10 first: an accepted change ends the run before the yuv444p step,
-+     * which would overflow chroma buffers on a filter that accepts it. */
++    /* Test yuv420p10 first and abort if accepted, avoiding chroma buffer overflow from yuv444p on unpatched filters. */
 +    err = run_format_step(&t, 12, AV_PIX_FMT_YUV420P10, t.upload_ctxs[3], &refused_10);
 +    if (err < 0)
 +        goto end;
-+
-+    err = run_format_step(&t, 13, AV_PIX_FMT_YUV444P, t.upload_ctxs[4], &refused_444);
-+    if (err < 0)
-+        goto end;
-+
++    if (!refused_10) {
++        printf("13 160 96 yuv444p skipped\n");
++        fflush(stdout);
++    } else {
++        err = run_format_step(&t, 13, AV_PIX_FMT_YUV444P, t.upload_ctxs[4], &refused_444);
++        if (err < 0)
++            goto end;
++    }
 +    err = run_f1_step(t.vk_device_ref, t.upload_ctxs[4]);
 +    if (err < 0)
 +        goto end;
-+
 +    err = run_f4_step(t.vk_device_ref);
 +    if (err < 0)
 +        goto end;
-+
-+    err = run_neg_step(t.vk_device_ref, &t.diffs);
++    err = run_edge_step(t.vk_device_ref, "neg", 2, create_neg_frame, &t.diffs);
++    if (err < 0)
++        goto end;
 +
 +end:
 +    if (err < 0)

@@ -2,7 +2,7 @@
 # Praetor ships one binary under two names; resolve whichever is installed.
 -include .config/praetor/engine.mk
 PRAETORCTL ?= $(shell command -v praetorctl 2>/dev/null || command -v standardsctl 2>/dev/null || echo praetorctl)
-.PHONY: all dev-deps verify-all compile-context compile-context-verify caveman-sources audit docstrings semgrep build test lint lint-mutable-defaults apply filter-deps lengths lengths-local upstream-lint dist doctor
+.PHONY: all dev-deps verify-all compile-context compile-context-verify caveman-sources audit docstrings comment-blocks semgrep build test lint lint-mutable-defaults apply filter-deps lengths lengths-local upstream-lint dist doctor
 .PHONY: fairy-requests test-budgeted
 
 DOCSTRING_BASE ?= origin/main
@@ -23,7 +23,7 @@ fairy-requests:
 dev-deps:
 	@sh .config/lefthook/python.sh -B scripts/check_dev_deps.py
 
-verify-all: dev-deps compile-context-verify caveman-sources audit docstrings semgrep test lengths-local upstream-lint
+verify-all: dev-deps compile-context-verify caveman-sources audit docstrings comment-blocks semgrep test lengths-local upstream-lint
 
 compile-context:
 	@$(PRAETORCTL) compile-context
@@ -39,6 +39,10 @@ audit:
 
 docstrings:
 	@sh .config/lefthook/python.sh -B scripts/docstring_diff.py --base "$(DOCSTRING_BASE)"
+
+# Fail added comment blocks in upstream-bound patches: plain over 3 lines, doxygen over 6.
+comment-blocks:
+	@sh .config/lefthook/python.sh -B scripts/comment_blocks.py patches --base "$(DOCSTRING_BASE)"
 
 # Same script as the scanners workflow (.github/workflows/scanners.yml), so a
 # rule finding or a rule configuration warning fails the local gate before CI.

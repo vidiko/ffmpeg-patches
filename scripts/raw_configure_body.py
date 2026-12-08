@@ -41,6 +41,10 @@ MAX_SCRIPT_FILES = 16
 MAX_PROGRAM_PEEKS = 1024
 MAX_BODY_NODES = 4 * MAX_SCRIPT_BYTES
 MAX_INLINE_BODIES = 256
+MAX_REPAIR_ROUNDS = 8
+MAX_REPAIR_BYTES = 4 * MAX_SCRIPT_BYTES
+REPAIRABLE_GAP_BYTES = (32, 9, 10)
+REPAIR_BUDGET_REFUSAL = "shell text exceeds the parser repair budget; split the script"
 AMBIGUOUS_SCRIPT_PATH = (
     "script path from a variable assigned in a sourced file and elsewhere; use one assignment"
 )
@@ -585,6 +589,146 @@ class _Scan:
     prefix: str | None = None
     stack: list[tuple[Any, bytes, bool]] = field(default_factory=list)
     refusal: str | None = None
+    merge_refusal: str | None = None
+    prepass_merge_refusal: str | None = None
+
+
+class _ParsedTree(NamedTuple):
+    """Bundle a repaired root syntax node, its Tree and any parse-time refusal."""
+
+    root_node: Any
+    tree: Any
+    unrepaired: int | None = None
+    refusal: str | None = None
+
+
+def _prior_non_comment(children: Any, idx: int) -> Any | None:
+    """Step a command child index back past comment siblings to the nearest non-comment child."""
+    for back in range(idx, -1, -1):
+        if children[back].type != "comment":
+            return children[back]
+    return None
+
+
+def _repairable_end(target: Any | None, buf: bytes | bytearray) -> int | None:
+    """Return the space, tab or newline offset right after a variable_assignment, or None."""
+    if target is None or target.type != "variable_assignment":
+        return None
+    end = target.end_byte
+    return end if 0 <= end < len(buf) and buf[end] in REPAIRABLE_GAP_BYTES else None
+
+
+def _backslash_run(buf: bytes | bytearray, end: int, floor: int = 0) -> int:
+    """Count contiguous backslash bytes preceding offset end at or above floor in buf."""
+    stop = max(floor, 0) - 1
+    count = 0
+    for back in range(min(end, len(buf)) - 1, stop, -1):
+        if buf[back] != 92:
+            break
+        count += 1
+    return count
+
+
+def _first_unescaped_newline(
+    buf: bytes | bytearray, start: int, end: int, floor: int = 0
+) -> int | None:
+    """Return the first newline in buf[start:end] not escaped at or above floor, or None."""
+    lo = max(start, 0)
+    hi = min(end, len(buf))
+    pos = lo
+    for _ in range(max(hi - lo, 0)):
+        nl = buf.find(10, pos, hi)
+        if nl < 0:
+            return None
+        if _backslash_run(buf, nl, floor) % 2 == 0:
+            return nl
+        pos = nl + 1
+    return None
+
+
+def _record_command_gaps(node: Any, buf: bytes | bytearray, offsets: list[int]) -> int | None:
+    """Record repairable assignment-newline offsets in a command node or return an unfixed byte."""
+    children = node.children
+    unrepaired: int | None = None
+    for idx in range(len(children) - 1):
+        left = children[idx]
+        gap_start = left.end_byte
+        floor = gap_start if left.type == "comment" else 0
+        nl = _first_unescaped_newline(buf, gap_start, children[idx + 1].start_byte, floor)
+        if nl is None:
+            continue
+        end = _repairable_end(_prior_non_comment(children, idx), buf)
+        if end is not None:
+            offsets.append(end)
+        elif unrepaired is None:
+            unrepaired = nl
+    return unrepaired
+
+
+class _BashParser:
+    """Repair multi-assignment newline merges with equal-length semicolons within a budget."""
+
+    def __init__(
+        self,
+        parser: Any,
+        repair_bytes: int = MAX_REPAIR_BYTES,
+        gap_nodes: int = MAX_BODY_NODES,
+    ) -> None:
+        """Wrap a tree-sitter Bash parser with byte and node budgets per scan_body inspection."""
+        self._parser = parser
+        self._max_repair_bytes = repair_bytes
+        self._used_repair_bytes = 0
+        self._max_gap_nodes = gap_nodes
+        self._used_gap_nodes = 0
+
+    def reset_budget(self) -> None:
+        """Zero the used repair-byte and gap-node counters for a new scan_body inspection."""
+        self._used_repair_bytes = 0
+        self._used_gap_nodes = 0
+
+    def _tree_command_gaps(
+        self, root: Any, buf: bytes | bytearray
+    ) -> tuple[list[int], int | None, bool]:
+        """Walk syntax nodes within the shared node budget and collect command newline gaps."""
+        offsets: list[int] = []
+        unrepaired: int | None = None
+        stack = [root]
+        for _ in range(MAX_BODY_NODES):
+            if not stack:
+                return offsets, unrepaired, False
+            if self._used_gap_nodes >= self._max_gap_nodes:
+                return offsets, unrepaired, True
+            self._used_gap_nodes += 1
+            node = stack.pop()
+            if node.type == "command":
+                gap = _record_command_gaps(node, buf, offsets)
+                if gap is not None and unrepaired is None:
+                    unrepaired = gap
+            stack.extend(reversed(node.children))
+        return offsets, unrepaired, bool(stack)
+
+    def parse(self, data: bytes) -> _ParsedTree:
+        """Parse shell bytes, replacing repairable post-assignment whitespace with semicolons."""
+        tree = self._parser.parse(data)
+        buf = bytearray(data)
+        for _ in range(MAX_REPAIR_ROUNDS):
+            offsets, unrepaired, exhausted = self._tree_command_gaps(tree.root_node, buf)
+            if exhausted:
+                return _ParsedTree(tree.root_node, tree, refusal=REPAIR_BUDGET_REFUSAL)
+            if not offsets:
+                return _ParsedTree(tree.root_node, tree, unrepaired=unrepaired)
+            if self._used_repair_bytes + len(buf) > self._max_repair_bytes:
+                return _ParsedTree(tree.root_node, tree, refusal=REPAIR_BUDGET_REFUSAL)
+            self._used_repair_bytes += len(buf)
+            for idx in range(len(offsets)):
+                buf[offsets[idx]] = 59
+            tree = self._parser.parse(bytes(buf))
+        offsets, unrepaired, exhausted = self._tree_command_gaps(tree.root_node, buf)
+        if exhausted:
+            return _ParsedTree(tree.root_node, tree, refusal=REPAIR_BUDGET_REFUSAL)
+        if unrepaired is None and offsets:
+            unrepaired = offsets[0]
+        return _ParsedTree(tree.root_node, tree, unrepaired=unrepaired)
 
 
 def bash_parser() -> Any | str:
@@ -594,15 +738,31 @@ def bash_parser() -> Any | str:
     try:
         tree_sitter = importlib.import_module("tree_sitter")
         tree_sitter_bash = importlib.import_module("tree_sitter_bash")
-        parser = tree_sitter.Parser(tree_sitter.Language(tree_sitter_bash.language()))
+        raw_parser = tree_sitter.Parser(tree_sitter.Language(tree_sitter_bash.language()))
     except (ImportError, OSError):
         return (
             "shell script parser unavailable: tree-sitter-bash does not load under "
             f"{sys.executable}; set up the checkout venv: python3 -m venv .venv && "
             ".venv/bin/python3 -m pip install --require-hashes -r requirements-dev.txt"
         )
+    parser = _BashParser(raw_parser)
     _PARSERS.append(parser)
     return parser
+
+
+def _node_line(node: Any, raw: bytes) -> int:
+    """Return a syntax node's 1-based line number from its byte offset in the caller text."""
+    return raw.count(b"\n", 0, node.start_byte) + 1
+
+
+def _unrepaired_merge_hit(parsed: _ParsedTree, raw: bytes) -> str | None:
+    """Format a fail-closed refusal when a parse result keeps an unfixed merge or budget hit."""
+    if parsed.refusal is not None:
+        return parsed.refusal
+    if parsed.unrepaired is None:
+        return None
+    line = raw.count(b"\n", 0, parsed.unrepaired) + 1
+    return f"shell text the parser merges across lines near line {line}; split the statement"
 
 
 def _text(node: Any, raw: bytes) -> str:
@@ -747,10 +907,15 @@ def _queue_inline(body: str, scan: _Scan, *, source: bool = False) -> None:
     raw = body.encode("utf-8", "surrogateescape")
     if scan.span_held:
         scan.prefix_spans.append((raw, 0, len(raw) + 1, scan.span_held))
-    root = bash_parser().parse(raw).root_node
+    parsed = bash_parser().parse(raw)
+    merged = _unrepaired_merge_hit(parsed, raw)
+    if merged is not None and scan.merge_refusal is None:
+        scan.merge_refusal = merged
+    root = parsed.root_node
     if source:
         watched = set(scan.literals) | {o for o in scan.script_dirs.values() if o is not None}
         names = _assignment_texts(root, raw, scan.budget, scan.var_scope)
+        _note_prepass_merge(names, scan)
         scan.var_scope = _merge_scopes(scan.var_scope, names.var_scope)
         scan.source_literals[id(root)] = _literal_map(names, raw, watched)
         _note_prefix_calls(names, scan)
@@ -1345,7 +1510,7 @@ def _error_hit(node: Any, raw: bytes) -> str | None:
         concrete = bool(DECIDABLE_NAME.fullmatch(base) and re.search(r"[A-Za-z0-9]", base))
         dangerous |= base in ERROR_COMMANDS or (path and concrete)
     if dangerous:
-        return f"unparsable shell text naming a command near line {node.start_point.row + 1}"
+        return f"unparsable shell text naming a command near line {_node_line(node, raw)}"
     return None
 
 
@@ -1771,7 +1936,7 @@ def _note_statement(node: Any, raw: bytes, scan: _Scan) -> None:
         return
     if not _statement_allowed(node, raw, scan):
         scan.prefix = PREFIX_SCRIPT_DIR.format(
-            line=node.start_point.row + 1,
+            line=_node_line(node, raw),
             shape=_statement_shape(node, raw),
         )
 
@@ -1795,7 +1960,7 @@ def _visit(node: Any, raw: bytes, data_only: bool, scan: _Scan) -> str | None:
         return None
     kind = node.type
     if kind not in STRUCTURE | ASSIGNMENTS | DATA | LEAVES | SPECIAL:
-        return f"unsupported shell syntax {kind} near line {node.start_point.row + 1}"
+        return f"unsupported shell syntax {kind} near line {_node_line(node, raw)}"
     if kind == "function_definition":
         _note_prefix_span(node, raw, scan)
     scan.span_names = _span_names(node, raw, scan)
@@ -2020,6 +2185,7 @@ class _Names:
     unknown_names: set[str] = field(default_factory=set)
     var_scope: _VarScope = field(default_factory=_VarScope)
     parsed: int = 0
+    merge_refusal: str | None = None
 
 
 def _merge_scopes(left: _VarScope, right: _VarScope) -> _VarScope:
@@ -2952,8 +3118,9 @@ def _arithmetic_writes(text: str) -> bool:
     if not any(mark in text for mark in ("$", "`")) or not ARITHMETIC_WRITE.search(text):
         return False
     raw = (": $((" + text + "))").encode("utf-8", "surrogateescape")
-    root = bash_parser().parse(raw).root_node
-    if root.has_error:
+    parsed = bash_parser().parse(raw)
+    root = parsed.root_node
+    if root.has_error or _unrepaired_merge_hit(parsed, raw) is not None:
         return True
     stack = [root]
     for _ in range(MAX_BODY_NODES):
@@ -3035,7 +3202,11 @@ def _inline_roots(
             continue
         names.parsed += 1
         data = body.encode("utf-8", "surrogateescape")
-        roots.append((bash_parser().parse(data).root_node, data, owners, True))
+        parsed = bash_parser().parse(data)
+        merged = _unrepaired_merge_hit(parsed, data)
+        if merged is not None and names.merge_refusal is None:
+            names.merge_refusal = merged
+        roots.append((parsed.root_node, data, owners, True))
     names.inline.clear()
     return roots
 
@@ -3198,8 +3369,15 @@ def _note_prefix_calls(names: _Names, scan: _Scan) -> None:
             scan.refusal = SOURCED_PREFIX_CALL
 
 
+def _note_prepass_merge(names: _Names, scan: _Scan) -> None:
+    """Retain the first parse-time refusal seen while pre-scanning inline bodies."""
+    if names.merge_refusal is not None and scan.prepass_merge_refusal is None:
+        scan.prepass_merge_refusal = names.merge_refusal
+
+
 def _prime_names(scan: _Scan, names: _Names, raw: bytes) -> None:
     """Seed literals, assigned and own-directory names; refuse own-directory names it writes."""
+    _note_prepass_merge(names, scan)
     scan.var_scope = names.var_scope
     dirs = _script_dir_names(names.assignments) if scan.context.script_dir is not None else {}
     overrides = {override for override in dirs.values() if override is not None}
@@ -3237,7 +3415,7 @@ def _finish(
 ) -> tuple[str | None, list[tuple[str, bool, bool]], list[str], list[tuple[str, bool, bool]]]:
     """Settle pending references and return the file's verdict and candidates."""
     scan.span_names = frozenset()
-    refusal = _settle_pending(scan)
+    refusal = _settle_pending(scan) or scan.merge_refusal or scan.prepass_merge_refusal
     if refusal is not None:
         return refusal, [], [], []
     if directory_state is not None:
@@ -3275,9 +3453,12 @@ def scan_body(
     parser = bash_parser()
     if isinstance(parser, str):
         return parser, [], [], []
+    parser.reset_budget()
     raw = body.encode("utf-8", "surrogateescape")
     scan = _Scan(context, budget, dir_changed=context.directory_changed)
-    root = parser.parse(raw).root_node
+    parsed = parser.parse(raw)
+    scan.merge_refusal = _unrepaired_merge_hit(parsed, raw)
+    root = parsed.root_node
     _prime_names(scan, _assignment_texts(root, raw, budget), raw)
     if context.script_dir is not None:
         scan.rebound = _environment_rebinds(context, budget)

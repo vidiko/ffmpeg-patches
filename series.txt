@@ -51,3 +51,4 @@
 0044-fftools-decode-on-the-GPU-in-a-loopback-decoder.patch
 0045-avfilter-vf_hqdn3d-mask-high-bit-depth-samples-to-th.patch
 0046-avfilter-tests-hqdn3d_vulkan-cover-samples-above-the.patch
+0047-avfilter-tests-hqdn3d_vulkan-fail-on-an-accepted-for.patch

@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts import vulkan_validate_run  # noqa: E402
 from tests.test_hqdn3d_vulkan import mismatches  # noqa: E402
 
 DEFAULT_GRAIN_LEVELS = [10, 20]
@@ -254,6 +255,7 @@ def run_command_line(
     use_scope: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     """Execute a command list with timeout and optional systemd scope."""
+    vulkan_validate_run.guard_argv(cmd)
     full_cmd = (
         ["systemd-run", "--user", "--scope", "--expand-environment=no", "-p", "MemoryHigh=8G", *cmd]
         if use_scope

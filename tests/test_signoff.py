@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import shlex
 import subprocess  # nosec B404 - fixed local Git/Python argv in isolated fixture repositories.
 import sys
@@ -27,6 +28,10 @@ ZERO = "0" * 40
 SCISSORS = "# ------------------------ >8 ------------------------"
 SCISSORS_BELOW = f"subject\n\nbody text\n{SCISSORS}\n\n{TRAILER}\n"
 SCISSORS_ABOVE = f"subject\n\nbody text\n\n{TRAILER}\n\n{SCISSORS}\n\nordinary closing paragraph\n"
+TRAILING_COMMENT = f"subject\n\nbody text\n\n{TRAILER}\n\n# trailing comment\n"
+LETTER_PREFIX = f"subject\n\nbody text\n\n{TRAILER}\n"
+PARSE_ERROR = "cannot parse Git commit trailer records"
+ORDER_ERROR = "Git returned unexpected commit order"
 
 
 def skip_if_lazy_fetch_ignored(probe: subprocess.CompletedProcess[bytes]) -> None:
@@ -468,14 +473,140 @@ class MessageTest(GitFixture):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIsNone(signoff.check_commits(head, base, str(self.root)))
 
+    def _run_file_commit(
+        self,
+        text: str,
+        cleanup: str | None = None,
+        config: tuple[str, ...] = (),
+    ) -> subprocess.CompletedProcess[str]:
+        """Run git commit -F through the commit-msg hook with optional --cleanup and -c settings."""
+        self._install_commit_msg_hook()
+        path = self.root / "msg-file.txt"
+        path.write_text(text, encoding="utf-8")
+        settings = [item for entry in config for item in ("-c", entry)]
+        option = [] if cleanup is None else [f"--cleanup={cleanup}"]
+        return subprocess.run(  # nosec B603 B607 - fixed local git in isolated fixture.
+            ["git", *settings, "commit", "--allow-empty", "-q", "-F", str(path), *option],
+            env=self.env,
+            cwd=self.root,
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+            timeout=30,
+        )
+
+    def test_file_commit_hook_applies_configured_strip_cleanup(self) -> None:
+        """With commit.cleanup=strip the hook judges the message after Git drops comment lines."""
+        base = self.commit("base")
+        self.git("config", "commit.cleanup", "strip")
+        result = self._run_file_commit(TRAILING_COMMENT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        head = self.git("rev-parse", "HEAD")
+        self.assertNotIn("# trailing comment", self.git("log", "-1", "--format=%B"))
+        self.assertIsNone(signoff.check_commits(head, base, str(self.root)))
+        stripped = self.git("-c", "core.commentChar=S", "stripspace", "-s", text=LETTER_PREFIX)
+        self.assertNotIn(TRAILER, stripped)
+        self.git("config", "core.commentChar", "S")
+        result = self._run_file_commit(LETTER_PREFIX)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(signoff.REASON_MISSING, result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+
+    def test_file_commit_hook_with_unseen_cleanup_option_needs_every_mode(self) -> None:
+        """A --cleanup option the hook cannot see passes only when every mode keeps the sign-off."""
+        base = self.commit("base")
+        self.git("config", "core.commentChar", "S")
+        for cleanup in (None, "strip", "whitespace"):
+            with self.subTest(cleanup=cleanup, text="letter prefix"):
+                result = self._run_file_commit(LETTER_PREFIX, cleanup)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.git("rev-parse", "HEAD"), base)
+        self.git("config", "--unset", "core.commentChar")
+        for cleanup in (None, "strip"):
+            with self.subTest(cleanup=cleanup, text="trailing comment"):
+                result = self._run_file_commit(TRAILING_COMMENT, cleanup)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.git("rev-parse", "HEAD"), base)
+        result = self._run_file_commit(TRAILING_COMMENT, "strip", ("commit.cleanup=strip",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        head = self.git("rev-parse", "HEAD")
+        self.assertIsNone(signoff.check_commits(head, base, str(self.root)))
+
+    def test_file_commit_with_auto_comment_prefix_is_judged(self) -> None:
+        """Without an editor, commentChar=auto strips no line, so the hook judges the kept text."""
+        base = self.commit("base")
+        self.git("config", "core.commentChar", "auto")
+        for cleanup in (None, "strip"):
+            with self.subTest(cleanup=cleanup):
+                self.git("reset", "-q", "--hard", base)
+                result = self._run_file_commit(LETTER_PREFIX, cleanup)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                head = self.git("rev-parse", "HEAD")
+                self.assertIsNone(signoff.check_commits(head, base, str(self.root)))
+        self.git("reset", "-q", "--hard", base)
+        result = self._run_file_commit(TRAILING_COMMENT, config=("commit.cleanup=strip",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git("rev-parse", "HEAD"), base)
+
+    def test_configured_cleanup_reads_the_last_value_and_refuses_others(self) -> None:
+        """configured_cleanup returns the last commit.cleanup value; values Git rejects raise."""
+        self.assertIsNone(signoff.configured_cleanup(str(self.root)))
+        self.git("config", "commit.cleanup", "strip")
+        self.git("config", "--add", "commit.cleanup", "scissors")
+        self.assertEqual(signoff.configured_cleanup(str(self.root)), "scissors")
+        for value in ("Strip", "", "all"):
+            with self.subTest(value=value):
+                self.git("config", "--replace-all", "commit.cleanup", value)
+                with self.assertRaises(ValueError):
+                    signoff.configured_cleanup(str(self.root))
+
+    def test_cut_at_scissors_matches_git_locate_end(self) -> None:
+        """The cut keeps text up to the newline before the prefixed scissors line, as Git does."""
+        line = f"; {signoff.CUT_LINE}"
+        for text, want in (
+            (f"{line}rest\n", ""),
+            (f"keep\n{line}rest\n", "keep\n"),
+            (f"keep\n# {signoff.CUT_LINE}rest\n", f"keep\n# {signoff.CUT_LINE}rest\n"),
+            (f"keep\n{line[:-1]}", f"keep\n{line[:-1]}"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(signoff._cut_at_scissors(text, ";"), want)
+
+    def test_editor_commit_hook_applies_configured_cleanup(self) -> None:
+        """With an editor, kept modes keep Git's comment lines; scissors cuts at its own line."""
+        base = self.commit("base")
+        head_text = "Subject\n\n" + TRAILER + "\n"
+        for mode in ("whitespace", "verbatim"):
+            with self.subTest(mode=mode):
+                self.git("reset", "-q", "--hard", base)
+                result = self._run_editor_commit("commit.cleanup", mode, head_text)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.git("rev-parse", "HEAD"), base)
+                self.git("config", "core.hooksPath", str(self.root / "empty-hooks"))
+                result = self._run_editor_commit("commit.cleanup", mode, head_text, hook=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                head = self.git("rev-parse", "HEAD")
+                self.assertIsNotNone(signoff.check_commits(head, base, str(self.root)))
+        for prefix in ("#", ";"):
+            with self.subTest(mode="scissors", prefix=prefix):
+                self.git("reset", "-q", "--hard", base)
+                self.git("config", "core.commentChar", prefix)
+                result = self._run_editor_commit("commit.cleanup", "scissors", head_text)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                head = self.git("rev-parse", "HEAD")
+                self.assertEqual(self.git("log", "-1", "--format=%B"), head_text.strip())
+                self.assertIsNone(signoff.check_commits(head, base, str(self.root)))
+
     def _run_editor_commit(
         self,
         config_key: str,
         prefix: str,
         head_text: str,
+        hook: bool = True,
     ) -> subprocess.CompletedProcess[str]:
-        """Run git commit with a scripted editor and commit-msg hook in the fixture."""
-        self._install_commit_msg_hook()
+        """Run git commit with a scripted editor and, unless hook is False, the commit-msg hook."""
+        if hook:
+            self._install_commit_msg_hook()
         self.git("config", config_key, prefix)
         editor_script = self.root / "editor.py"
         editor_script.write_text(
@@ -548,7 +679,12 @@ class MessageTest(GitFixture):
         self.git("config", "core.commentChar", ";")
         self.assertEqual(signoff.effective_comment_prefix(str(self.root)), ";")
         self.git("config", "core.commentString", "//")
-        self.assertEqual(signoff.effective_comment_prefix(str(self.root)), "//")
+        want = "//" if self._comment_string_read() else ";"
+        self.assertEqual(signoff.effective_comment_prefix(str(self.root)), want)
+
+    def _comment_string_read(self) -> bool:
+        """Return True when the installed Git reads core.commentString (2.45 and later)."""
+        return signoff.git_version(str(self.root)) >= signoff.COMMENT_STRING_VERSION
 
     def test_git_version_reads_release_lines(self) -> None:
         """Read major and minor from release, vendor and rc lines; refuse anything else."""
@@ -607,7 +743,11 @@ class MessageTest(GitFixture):
         """effective_comment_prefix returns the explicit value when set after auto."""
         self.git("config", "core.commentChar", "auto")
         self.git("config", "core.commentString", "//")
-        self.assertEqual(signoff.effective_comment_prefix(str(self.root)), "//")
+        if self._comment_string_read():
+            self.assertEqual(signoff.effective_comment_prefix(str(self.root)), "//")
+            return
+        with self.assertRaises(ValueError):
+            signoff.effective_comment_prefix(str(self.root))
 
     def test_editor_commit_auto_prefix_refused(self) -> None:
         """A commit-msg hook refuses with cannot-decide when commentChar is auto."""
@@ -866,12 +1006,12 @@ class CommitRangeTest(GitFixture):
         """Refuse incomplete or unexpected commit records instead of trusting partial output."""
         sha = self.commit()
         cases = (
-            "",
-            f"{sha}\0{IDENTITY}",
-            f"{'f' * 40}\0{IDENTITY}\0",
-            f"{sha}\0subject\n\n{TRAILER}\n\0extra",
+            ("", PARSE_ERROR),
+            (f"{sha}\0{IDENTITY}", PARSE_ERROR),
+            (f"{'f' * 40}\0{IDENTITY}\0", ORDER_ERROR),
+            (f"{sha}\0subject\n\n{TRAILER}\n\0extra", PARSE_ERROR),
         )
-        for raw in cases:
+        for raw, error in cases:
             with (
                 self.subTest(raw=raw),
                 unittest.mock.patch.object(
@@ -881,7 +1021,7 @@ class CommitRangeTest(GitFixture):
                     signoff, "_start_log", return_value=FakeLogProcess(raw.encode("utf-8"))
                 ) as start_log,
             ):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, f"^{re.escape(error)}$"):
                     signoff.check_commits(sha, ZERO, str(self.root))
                 start_log.assert_called_once_with([sha], str(self.root))
 
@@ -941,12 +1081,12 @@ class CommitRangeTest(GitFixture):
         ident = f"{IDENTITY} 1700000000 +0000\n"
         signed_msg = f"subject\n\n{TRAILER}\n"
         cases = (
-            "",
-            f"{sha}\0{TRAILER}",
-            f"{'f' * 40}\0{TRAILER}\0",
-            f"{sha}\0{signed_msg}\0extra",
+            ("", PARSE_ERROR),
+            (f"{sha}\0{TRAILER}", PARSE_ERROR),
+            (f"{'f' * 40}\0{TRAILER}\0", ORDER_ERROR),
+            (f"{sha}\0{signed_msg}\0extra", PARSE_ERROR),
         )
-        for raw in cases:
+        for raw, error in cases:
             with (
                 self.subTest(raw=raw),
                 unittest.mock.patch.object(signoff, "git", side_effect=[ident]),
@@ -954,7 +1094,7 @@ class CommitRangeTest(GitFixture):
                     signoff, "_start_log", return_value=FakeLogProcess(raw.encode("utf-8"))
                 ) as start_log,
             ):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, f"^{re.escape(error)}$"):
                     signoff.check_commits(sha, ZERO, str(self.root))
                 start_log.assert_called_once_with([sha], str(self.root))
 

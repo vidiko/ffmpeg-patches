@@ -10,12 +10,14 @@ system, global, repository and environment sources so trailer.<token>.key aliase
 never rewrite keys. Introduced commit messages stream from one UTF-8 git log
 process one bounded record at a time; each record is judged by the same isolated
 parser as it arrives, and a refusal, an oversized record, malformed output or
-the deadline kills and reaps the process. When an editor opens, the commit-msg path
-passes only Git's effective comment prefix (the last core.commentChar, or
-core.commentString on Git 2.45 and later, last set wins) to the isolated parser.
-Without an editor (GIT_EDITOR=:) Git keeps comment and scissors lines in every
-cleanup mode but strip, so the message gets the reading of introduced messages: a
-control-character prefix that starts no message line.
+the deadline kills and reaps the process. Introduced messages are read with a
+control-character comment prefix that starts no message line. The commit-msg path
+judges the message Git will store the same way: it applies Git's cleanup for
+commit.cleanup (unset: strip with an editor, whitespace without; scissors cuts only
+with an editor) with Git's effective comment prefix (the last core.commentChar, or
+core.commentString on Git 2.45 and later, last set wins). A --cleanup option is
+invisible to the hook: with an editor the default applies, and without one
+(GIT_EDITOR=:) a message passes only when every cleanup mode stores it signed.
 
 Introduced commits are reachable from the pushed tip and absent from the branch
 and tag tips the push destination advertises. The caller reads tips with one git
@@ -82,6 +84,15 @@ SEPARATOR_PIN = ("trailer.separators=:",)
 _COMMENT_PREFIX_CANDIDATES = ("\x01", "\x02", "\x03")
 COMMENT_STRING_VERSION = (2, 45)
 _GIT_VERSION = re.compile(r"git version (\d+)\.(\d+)")
+CUT_LINE = "------------------------ >8 ------------------------\n"
+# Cleanup Git runs per commit.cleanup value, without and with an editor (get_cleanup_mode).
+_GIT_CLEANUP = {
+    "default": ("space", "all"),
+    "verbatim": ("none", "none"),
+    "whitespace": ("space", "space"),
+    "strip": ("all", "all"),
+    "scissors": ("space", "space"),
+}
 IDENTITY_PIN = ("user.useConfigOnly=true",)
 REASON_MISSING = "no Signed-off-by trailer"
 REPAIR_COMMIT_MSG_MISSING = (
@@ -228,8 +239,8 @@ def git_version(cwd: str | None = None) -> tuple[int, int]:
     return int(match[1]), int(match[2])
 
 
-def effective_comment_prefix(cwd: str | None = None) -> str | None:
-    """Read the effective comment prefix from all Git configuration sources."""
+def effective_comment_prefix(cwd: str | None = None, *, auto: str | None = None) -> str | None:
+    """Read the effective comment prefix from all Git configuration sources; auto maps to auto."""
     command = ["config", "-z", "--get-regexp", r"^core\.comment(char|string)$"]
     result = git(command, cwd=cwd, missing_ok=True)
     if not result:
@@ -245,6 +256,8 @@ def effective_comment_prefix(cwd: str | None = None) -> str | None:
     if not value:
         return None
     if value.lower() == "auto":
+        if auto is not None:
+            return auto
         raise ValueError(
             "core.commentChar/core.commentString is set to 'auto'; "
             "the hook cannot see the editor buffer Git picks the prefix from; "
@@ -271,6 +284,66 @@ def message_values(
     if comment_prefix is not None:
         command = ["-c", f"core.commentChar={comment_prefix}", *command]
     return trailer_values(_run_git(command, message, cwd, env=_isolated_git_env()))
+
+
+def configured_cleanup(cwd: str | None = None) -> str | None:
+    """Return the last commit.cleanup value from all Git configuration sources, None when unset."""
+    raw = git(["config", "--get", "commit.cleanup"], cwd=cwd, missing_ok=True)
+    if not raw:
+        return None
+    value = raw.removesuffix("\n")
+    if value not in _GIT_CLEANUP:
+        raise ValueError(f"commit.cleanup is {value!r}, not a cleanup mode Git accepts")
+    return value
+
+
+def _cut_at_scissors(message: str, prefix: str) -> str:
+    """Drop Git's scissors line and everything below it (wt_status_locate_end)."""
+    line = f"{prefix} {CUT_LINE}"
+    if message.startswith(line):
+        return ""
+    index = message.find(f"\n{line}")
+    return message if index < 0 else message[: index + 1]
+
+
+def _cleaned(message: str, cleanup: str, editor: bool, prefix: str) -> str:
+    """Return the message Git stores after one cleanup (sequencer.c cleanup_message)."""
+    # With an editor Git writes the scissors line only where it cuts (scissors mode or verbose).
+    if editor:
+        message = _cut_at_scissors(message, prefix)
+    if cleanup == "none":
+        return message
+    command = ["stripspace"]
+    if cleanup == "all":
+        command = ["-c", f"core.commentChar={prefix}", "stripspace", "--strip-comments"]
+    return _run_git(command, message, env=_isolated_git_env())
+
+
+def stored_messages(message: str, cwd: str | None = None) -> list[str]:
+    """Return each distinct message Git may store from a commit-msg buffer."""
+    editor = os.environ.get("GIT_EDITOR") != ":"
+    setting = configured_cleanup(cwd)
+    if setting is not None:
+        settings: tuple[str, ...] = (setting,)
+    elif editor:
+        settings = ("default",)
+    else:
+        settings = tuple(_GIT_CLEANUP)
+    # Without an editor, auto picks a character that starts no line, as the kept reading does.
+    auto = None if editor else _pick_comment_prefix(message)
+    prefix = effective_comment_prefix(cwd, auto=auto) or "#"
+    cleanups = dict.fromkeys(_GIT_CLEANUP[name][int(editor)] for name in settings)
+    return list(dict.fromkeys(_cleaned(message, item, editor, prefix) for item in cleanups))
+
+
+def judge_stored(message: str, expected: str, cwd: str | None = None) -> str | None:
+    """Judge each message Git may store as introduced messages are judged; first refusal wins."""
+    for stored in stored_messages(message, cwd):
+        prefix = _pick_comment_prefix(stored)
+        reason = judge(message_values(stored, cwd, comment_prefix=prefix), expected)
+        if reason:
+            return reason
+    return None
 
 
 def _read_head(args: list[str], cwd: str | None) -> str | None:
@@ -655,12 +728,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         message = read_message(args)
-        # No editor: Git keeps comment and scissors lines, so read as the push guard does.
-        if os.environ.get("GIT_EDITOR") == ":":
-            prefix = _pick_comment_prefix(message)
-        else:
-            prefix = effective_comment_prefix()
-        reason = judge(message_values(message, comment_prefix=prefix), identity())
+        reason = judge_stored(message, identity())
     except (OSError, UnicodeError, ValueError) as exc:
         print(f"signoff: cannot decide: {exc}; refusing (fail closed)", file=sys.stderr)
         return 2

@@ -73,8 +73,8 @@ def cut_vulkan_features_section(report: str) -> str:
 def cut_port_parity_section(report: str) -> str:
     """Drop only the port-parity class block from a full sweep report."""
     head, tail = report.split("class: port-parity\n", 1)
-    _, review = tail.split("\n\nclass: review-classes\n", 1)
-    return head + "class: review-classes\n" + review
+    _, rest = tail.split("\n\nclass: ", 1)
+    return head + "class: " + rest
 
 
 class SweepClassesTest(unittest.TestCase):
@@ -496,10 +496,10 @@ class SweepClassesTest(unittest.TestCase):
         self.assertIn("| 1.2.0, 1.6.0, 2.0.0 | TODO | TODO |", section(report, "doc-claims"))
 
     def test_clean_control(self) -> None:
-        """An empty diff emits exactly three no-hits sections."""
+        """An empty diff emits one no-hits section per class."""
         result = self.sweep(self.base, "all")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.output.read_text(encoding="utf-8").count("no hits"), 5)
+        self.assertEqual(self.output.read_text(encoding="utf-8").count("no hits"), 6)
         with self.assertRaisesRegex(RuntimeError, "review-classes:"):
             variant_sweep.validate_full_report(self.output, self.base)
         self.output.write_text(
@@ -677,6 +677,7 @@ class SweepRegressionTest(unittest.TestCase):
                 "doc_claims",
                 "vulkan_features",
                 "port_parity",
+                "sibling_site",
             ],
         )
 
@@ -708,7 +709,7 @@ class SweepRegressionTest(unittest.TestCase):
             report = variant_sweep.sweep_all("unused", sha, sha)
         self.assertIn("prerequisite: missing tool: /no/spirv-dis", report)
         self.assertIn("class: port-parity", report)
-        self.assertEqual(order[-1], "port_parity")
+        self.assertEqual(order[-1], "sibling_site")
 
     def test_all_classes_share_deadline(self) -> None:
         """Every sibling sweep receives one aggregate deadline from sweep_all."""
@@ -731,10 +732,10 @@ class SweepRegressionTest(unittest.TestCase):
         ):
             variant_sweep.sweep_all("unused", sha, sha)
         self.assertEqual(first.call_count, 1)
-        self.assertEqual(others.call_count, 4)
-        self.assertEqual(len(deadlines), 5)
+        self.assertEqual(others.call_count, 5)
+        self.assertEqual(len(deadlines), 6)
         self.assertIsInstance(deadlines[0], float)
-        self.assertEqual(deadlines, [deadlines[0]] * 5)
+        self.assertEqual(deadlines, [deadlines[0]] * 6)
 
     def test_checked_doc_version_cells(self) -> None:
         """Checked rows require populated version cells without unresolved TODO words."""
@@ -803,7 +804,7 @@ class FullReportTest(unittest.TestCase):
     """Reject incomplete or unreviewed full reports without importing sweep modules."""
 
     def reviewed_report(self) -> str:
-        """Return a reviewed example containing all five table schemas."""
+        """Return a reviewed example containing all six table schemas."""
         sha = "0" * 40
         return (
             f"class: unchecked-return\nhead: {sha}\n{variant_sweep.TABLE}\n"
@@ -826,6 +827,10 @@ class FullReportTest(unittest.TestCase):
             f"{variant_sweep.REPORT_TABLES['port-parity']}\n"
             "| --- | --- | --- | --- | --- |\n"
             "no hits\n"
+            f"class: sibling-site\nhead: {sha}\n"
+            f"{variant_sweep.REPORT_TABLES['sibling-site']}\n"
+            "| --- | --- | --- | --- |\n"
+            "| a.c:4 | a.c:9 | x = y &#124; z; | fold |\n"
         ) + variant_sweep.render_review_classes(sha).replace("| TODO |", "| no-variant: fixture |")
 
     def valid(self, report: str) -> bool:

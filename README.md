@@ -188,6 +188,8 @@ python3 scripts/variant_sweep.py -C /path/to/FFmpeg --class unchecked-return \
 
 The report records full base and head commit IDs. Targets combine callees whose return values appear in recognized error checks on added lines with functions whose bodies contain added lines. The scan covers touched C/header files and C files in the head revision mentioning those targets. It reports discarded calls and checks that normalize an error to `-1` or an `AVERROR_` value. Explicit `(void)` calls are intentional and excluded. This lexical scan supports review; inspect the surrounding control flow when deciding each row.
 
+`--class all` adds the state-advance, doc-claims, vulkan-features, port-parity and sibling-site tables and one question per recurring review class from [.config/upstream-review-classes.yaml](.config/upstream-review-classes.yaml); `ffmpeg-forgejo` accepts only that full report. The sibling-site table lists each place in a touched C or header file that still holds the pre-image of a changed hunk unchanged: its removed lines with two non-blank lines of context on each side, whitespace collapsed, at least 40 characters long. A fix applied to one of two copies therefore lists the other ([scripts/sweep_sibling_site.py](scripts/sweep_sibling_site.py), [tests/test_sweep_sibling_site.py](tests/test_sweep_sibling_site.py)).
+
 Replace every `TODO` disposition with one of:
 
 - `fold`: same bug class and same file as the fix; fold the correction into this pull request.

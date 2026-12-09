@@ -31,6 +31,11 @@ by path with plain arguments, and one command ending in `; test $$? -eq N` (N no
 `-ne 0` whose first word is a plain command name (no `!`, grouping or shell reserved word);
 a test with no direct CMD line (template-made) is reported too.
 
+The fate-drop step fails when a commit adds or changes references of tests whose CMD sets
+discard or drop to 1, true, yes or on, and none of them keeps a frame after a dropped one
+(first pts above 0, or a pts gap): a filter that ends the stream at its first drop would
+pass them. It reads ffprobe pts= records and framecrc stream 0 records.
+
 The regression-test step fails when a commit whose subject or body, outside its
 Signed-off-by lines, says fix, fixes or fixed or names a defect (bug,
 regression, misalignment, crash, overflow, overread, leak, wrong, incorrect,
@@ -305,6 +310,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.process_group import kill_process_group  # noqa: E402
+from scripts.upstream_lint_fate_drop import drop_tests as _fate_drop_tests  # noqa: E402
+from scripts.upstream_lint_fate_drop import findings as _fate_drop_findings  # noqa: E402
 from scripts.upstream_lint_fate_refs import findings as _fate_ref_findings  # noqa: E402
 
 PRE_COMMIT = "pre-commit"
@@ -1694,6 +1701,21 @@ def _fate_refs(tree: Path, base: str, head: str) -> Step:
     found = _fate_ref_findings(empty, _fate_commands(tree, head))
     summary = f"{len(empty)} empty reference(s) checked, {len(found)} finding(s)"
     return Step("fate-refs", int(bool(found)), "\n".join([*found, summary]))
+
+
+def _fate_drop(tree: Path, base: str, head: str) -> Step:
+    """Flag changed drop-mode FATE references that never keep a frame after a drop."""
+    prefix = "tests/ref/fate/"
+    changed = _changed_paths(tree, base, head, f"{prefix}*", added_or_modified=True)
+    names = [path.removeprefix(prefix) for path in changed]
+    commands = _fate_commands(tree, head) if names else {}
+    drops = _fate_drop_tests(names, commands)
+    if not drops:
+        return Step("fate-drop", 0, "no drop-mode FATE reference added or changed")
+    references = {name: _git(tree, "show", f"{head}:{prefix}{name}") for name in drops}
+    found = _fate_drop_findings(references, commands)
+    summary = f"{len(drops)} drop-mode reference(s) checked, {len(found)} finding(s)"
+    return Step("fate-drop", int(bool(found)), "\n".join([*found, summary]))
 
 
 def is_test_path(name: str) -> bool:
@@ -3781,6 +3803,7 @@ def _checks(tree: Path, base: str, head: str, waivers: Waivers) -> list[Step]:
             _collect("developer.texi", lambda: _mechanical(tree, base, head)),
             _collect("fate-deps", lambda: _fate_deps(tree, base, head)),
             _collect("fate-refs", lambda: _fate_refs(tree, base, head)),
+            _collect("fate-drop", lambda: _fate_drop(tree, base, head)),
             _collect(
                 "regression-test", lambda: _regression_test(tree, base, head, waivers.no_test)
             ),

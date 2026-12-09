@@ -28,8 +28,9 @@ multi-file variables are reported unresolved, and audio PCM decoders are not che
 The fate-refs step fails when a commit adds or empties a tests/ref/fate file whose CMD can
 exit 0 after an error (ffprobe, or ffmpeg to the null muxer). It accepts a test program run
 by path with plain arguments, and one command ending in `; test $$? -eq N` (N not 0) or
-`-ne 0` whose first word is a plain command name (no `!`, grouping or shell reserved word);
-a test with no direct CMD line (template-made) is reported too.
+`-ne 0` whose first word is a function tests/fate-run.sh defines at the head, or a program
+path (no `!`, grouping or shell builtin such as exec or exit; without fate-run.sh only
+paths); a test with no direct CMD line (template-made) is reported too.
 
 The fate-drop step fails when a commit adds or changes references of tests whose CMD sets
 discard or drop to 1, true, yes or on, and none of them keeps a frame after a dropped one
@@ -312,6 +313,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts.process_group import kill_process_group  # noqa: E402
 from scripts.upstream_lint_fate_drop import drop_tests as _fate_drop_tests  # noqa: E402
 from scripts.upstream_lint_fate_drop import findings as _fate_drop_findings  # noqa: E402
+from scripts.upstream_lint_fate_refs import fate_functions as _fate_functions  # noqa: E402
 from scripts.upstream_lint_fate_refs import findings as _fate_ref_findings  # noqa: E402
 
 PRE_COMMIT = "pre-commit"
@@ -1687,6 +1689,13 @@ def _fate_commands(tree: Path, head: str) -> dict[str, list[str]]:
     return commands
 
 
+def _fate_run_functions(tree: Path, head: str) -> frozenset[str]:
+    """Return the functions tests/fate-run.sh defines at head, none when it is absent."""
+    if not _git(tree, "ls-tree", "--name-only", head, "--", "tests/fate-run.sh").strip():
+        return frozenset()
+    return _fate_functions(_git(tree, "show", f"{head}:tests/fate-run.sh"))
+
+
 def _fate_refs(tree: Path, base: str, head: str) -> Step:
     """Flag added or emptied FATE references whose command can pass after an error."""
     prefix = "tests/ref/fate/"
@@ -1698,7 +1707,7 @@ def _fate_refs(tree: Path, base: str, head: str) -> Step:
     ]
     if not empty:
         return Step("fate-refs", 0, "no empty FATE reference added or changed")
-    found = _fate_ref_findings(empty, _fate_commands(tree, head))
+    found = _fate_ref_findings(empty, _fate_commands(tree, head), _fate_run_functions(tree, head))
     summary = f"{len(empty)} empty reference(s) checked, {len(found)} finding(s)"
     return Step("fate-refs", int(bool(found)), "\n".join([*found, summary]))
 

@@ -37,6 +37,32 @@ DROPS = ("xmin-discard", "ymin-discard", "largeobj-discard")
 PROBE_REF = "pts=0|tag:lavfi.rect.w=4\n"
 HEADER_REF = "#tb 0: 1/1\n#media_type 0: video\n#codec_id 0: rawvideo\n#dimensions 0: 64x64\n"
 FINDING_TAIL = "can exit 0 after an error"
+# Synthetic tests/fate-run.sh: real FATE defines no ffprobe(), here it stands in for any function.
+FATE_RUN = """#! /bin/sh
+
+run(){
+    $target_exec $target_path/"$@"
+}
+
+ffprobe(){
+    run ffprobe "$@"
+}
+
+ffmpeg (){
+    run ffmpeg "$@"
+}
+
+run_with_patched_temp(){
+    create_tmp=$1
+}
+
+# helper(){ is a comment
+    nested(){
+        run "$@"
+    }
+x=$(target_path a)
+"""
+FUNCTIONS = frozenset({"run", "ffprobe", "ffmpeg", "run_with_patched_temp"})
 
 
 def probe_cmd(name: str) -> str:
@@ -74,7 +100,7 @@ class AcceptedTest(unittest.TestCase):
             "run tools/venc_data_dump$(EXESUF) a b",
         ):
             with self.subTest(command=command):
-                self.assertTrue(upstream_lint_fate_refs.accepted(command))
+                self.assertTrue(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
     def test_explicit_exit_status_tests_are_accepted(self) -> None:
         """A command that tests $$? decides on the exit status it names."""
@@ -83,7 +109,7 @@ class AcceptedTest(unittest.TestCase):
             "ffprobe -i x; test $$? -ne 0",
         ):
             with self.subTest(command=command):
-                self.assertTrue(upstream_lint_fate_refs.accepted(command))
+                self.assertTrue(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
     def test_forms_that_exit_0_after_an_error_are_rejected(self) -> None:
         """Probe, null-muxer, framecrc, program-name and empty forms are not on the list."""
@@ -99,7 +125,7 @@ class AcceptedTest(unittest.TestCase):
             "ffmpeg -i a.mkv -f null -; test $$? -eq 69x",
         ):
             with self.subTest(command=command):
-                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
     def test_run_with_shell_text_or_quoted_arguments_is_rejected(self) -> None:
         """A test program run passes only with plain arguments, no operator or quote."""
@@ -114,7 +140,7 @@ class AcceptedTest(unittest.TestCase):
             "run libavutil/tests/x$(EXESUF) $$(cat f)",
         ):
             with self.subTest(command=command):
-                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
     def test_exit_status_test_must_end_the_command_and_expect_failure(self) -> None:
         """Only one command then a last `; test $$? -eq N` (N not 0) or `-ne 0` counts."""
@@ -136,7 +162,61 @@ class AcceptedTest(unittest.TestCase):
             "ffprobe x; test $$? -ne 1",
         ):
             with self.subTest(command=command):
-                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_shell_builtin_heads_before_exit_status_test_are_rejected(self) -> None:
+        """A builtin that replaces or ends the shell skips the status test after it."""
+        for command in (
+            "exec ffprobe -i x; test $$? -ne 0",
+            "exec ffmpeg -i a.mkv -f null -; test $$? -eq 1",
+            "exit 1; test $$? -ne 0",
+            "return 1; test $$? -ne 0",
+            "eval ffprobe -i x; test $$? -ne 0",
+            "kill $$$$; test $$? -ne 0",
+            ". ./x.sh; test $$? -ne 0",
+            "source x.sh; test $$? -ne 0",
+            "command ffprobe -i x; test $$? -ne 0",
+            "builtin exit 1; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_heads_fate_run_sh_does_not_define_are_rejected(self) -> None:
+        """A bare name or make reference that is no fate-run.sh function and no path is refused."""
+        for command in (
+            "ffprobe$(PROGSSUF)$(EXESUF) -i x; test $$? -ne 0",
+            "probe -i x; test $$? -ne 0",
+            'x 489 "\\0177\\0370\\0000" ; test $$? -ne 0',
+            "$(FFPROBE) -i x; test $$? -ne 0",
+            "nested -i x; test $$? -ne 0",
+            "helper -i x; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_without_fate_run_sh_only_program_paths_keep_the_exit_form(self) -> None:
+        """With no function set the exit form fails closed for names and stays open for paths."""
+        self.assertFalse(
+            upstream_lint_fate_refs.accepted(
+                "ffmpeg -i a.mkv -f null -; test $$? -eq 69", frozenset()
+            )
+        )
+        self.assertTrue(
+            upstream_lint_fate_refs.accepted(
+                "$(TARGET_PATH)/ffprobe -i x; test $$? -ne 0", frozenset()
+            )
+        )
+
+    def test_program_path_heads_must_be_plain_words(self) -> None:
+        """A path head passes only as one plain word, without quotes or command substitution."""
+        for command in (
+            '"$(TARGET_PATH)/ffprobe" -i x; test $$? -ne 0',
+            "./$$(echo exit) -i x; test $$? -ne 0",
+            "$(TARGET_PATH)/ffprobe' -i x; test $$? -ne 0",
+            "X=a/b exec -i x; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
     def test_status_negation_before_exit_status_test_is_rejected(self) -> None:
         """A negated command turns exit 0 after an error into the failure the test expects."""
@@ -149,7 +229,7 @@ class AcceptedTest(unittest.TestCase):
             "time ! ffprobe -i x; test $$? -ne 0",
         ):
             with self.subTest(command=command):
-                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
     def test_exit_status_head_must_start_with_a_plain_command_word(self) -> None:
         """Reserved words, assignments and quoted or substituted names cannot start the command."""
@@ -162,19 +242,19 @@ class AcceptedTest(unittest.TestCase):
             "\\! ffprobe -i x; test $$? -ne 0",
         ):
             with self.subTest(command=command):
-                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
     def test_plain_command_heads_stay_accepted(self) -> None:
-        """Plain command names, with make references or leading spaces, keep the exit form."""
+        """Defined function names and program paths, with leading spaces, keep the exit form."""
         for command in (
             "ffprobe -i x; test $$? -ne 0",
             "  ffmpeg -i $(TARGET_SAMPLES)/a.mkv -c:v copy -f null -; test $$? -eq 69",
             "$(TARGET_PATH)/ffprobe -i x; test $$? -ne 0",
             'run_with_patched_temp "$(A)" "$(B)" mov; test $$? -ne 0',
-            "ffprobe$(PROGSSUF)$(EXESUF) -i x; test $$? -ne 0",
+            "tools/x$(EXESUF) a; test $$? -ne 0",
         ):
             with self.subTest(command=command):
-                self.assertTrue(upstream_lint_fate_refs.accepted(command))
+                self.assertTrue(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
     def test_real_exit_status_and_run_shapes_stay_accepted(self) -> None:
         """FFmpeg master shapes, joined continuations and quoted separators stay accepted."""
@@ -185,13 +265,32 @@ class AcceptedTest(unittest.TestCase):
             "ffmpeg -i $(TARGET_SAMPLES)/mkv/tta.mkv -c:v copy -f null -; test $$? -eq 69",
             "ffmpeg -threads 1 -c:v libastcenc -f ktx - ;  test $$? -ne 0",
             'ffmpeg -bsf:v "jpegapp=sidecar=00000000" -f null -;  test $$? -ne 0',
-            'x 489 "\\0177\\0370\\0000" ; test $$? -ne 0',
+            'run_with_patched_temp "$(A)" "$(B)" mov 489 "\\0177\\0370\\0000" ; test $$? -ne 0',
             "ffmpeg -i 'a;b' -f null -; test $$? -ne 0",
             "ffmpeg -metadata title=a\\;b -f null -; test $$? -ne 0",
             'ffmpeg -metadata "title=a\\"b;c" -f null -; test $$? -ne 0',
         ):
             with self.subTest(command=command):
-                self.assertTrue(upstream_lint_fate_refs.accepted(command))
+                self.assertTrue(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+
+class FateFunctionsTest(unittest.TestCase):
+    """Read the function names a tests/fate-run.sh text defines."""
+
+    def test_top_level_definitions_are_read(self) -> None:
+        """Definitions at line start count, with or without a space before the parentheses."""
+        self.assertEqual(upstream_lint_fate_refs.fate_functions(FATE_RUN), FUNCTIONS)
+
+    def test_comments_nested_definitions_and_calls_are_not_definitions(self) -> None:
+        """Comments, indented definitions, calls and assignments add no name."""
+        names = upstream_lint_fate_refs.fate_functions(FATE_RUN)
+        for name in ("helper", "nested", "x", "target_path"):
+            with self.subTest(name=name):
+                self.assertNotIn(name, names)
+
+    def test_empty_text_defines_nothing(self) -> None:
+        """An empty fate-run.sh text gives an empty set."""
+        self.assertEqual(upstream_lint_fate_refs.fate_functions(""), frozenset())
 
 
 class FindingsTest(unittest.TestCase):
@@ -200,7 +299,7 @@ class FindingsTest(unittest.TestCase):
     def test_one_rejected_variant_is_a_finding(self) -> None:
         """A test with one accepted and one rejected CMD variant is reported once."""
         found = upstream_lint_fate_refs.findings(
-            ["mixed"], {"fate-mixed": ["run libavutil/tests/x", "ffprobe x"]}
+            ["mixed"], {"fate-mixed": ["run libavutil/tests/x", "ffprobe x"]}, FUNCTIONS
         )
         self.assertEqual(len(found), 1, found)
         self.assertTrue(found[0].startswith("fate-mixed: empty reference, but `ffprobe`"))
@@ -209,21 +308,23 @@ class FindingsTest(unittest.TestCase):
     def test_missing_command_is_reported(self) -> None:
         """A reference without a direct CMD line is reported instead of passed."""
         self.assertEqual(
-            upstream_lint_fate_refs.findings(["templated"], {}),
+            upstream_lint_fate_refs.findings(["templated"], {}, FUNCTIONS),
             ["fate-templated: empty reference and no CMD in tests/fate"],
         )
 
     def test_accepted_commands_give_no_finding(self) -> None:
         """Only accepted variants give no finding."""
         self.assertEqual(
-            upstream_lint_fate_refs.findings(["ok"], {"fate-ok": ["run libavutil/tests/ok"]}),
+            upstream_lint_fate_refs.findings(
+                ["ok"], {"fate-ok": ["run libavutil/tests/ok"]}, FUNCTIONS
+            ),
             [],
         )
 
     def test_findings_follow_sorted_unique_names(self) -> None:
         """Findings come out in sorted name order, one per name."""
         commands = {"fate-a": ["ffprobe a"], "fate-b": ["run b"]}
-        found = upstream_lint_fate_refs.findings(["b", "a", "b"], commands)
+        found = upstream_lint_fate_refs.findings(["b", "a", "b"], commands, FUNCTIONS)
         self.assertEqual([line.split(":", 1)[0] for line in found], ["fate-a", "fate-b"])
         self.assertIn("`run b`", found[1])
 
@@ -336,6 +437,39 @@ class FateRefsStepTest(unittest.TestCase):
         step = self.step(self.base, self.commit("fate: add a template test reference"))
         self.assertEqual(step.rc, 1, step.output)
         self.assertIn("fate-templated: empty reference and no CMD in tests/fate", step.output)
+
+    def test_exit_status_head_defined_in_fate_run_sh_passes(self) -> None:
+        """An ffmpeg exit-status test passes when fate-run.sh at head defines ffmpeg()."""
+        self.write("tests/fate-run.sh", FATE_RUN)
+        self.write(
+            "tests/fate/exit.mak", "fate-exit: CMD = ffmpeg -i x -f null -; test $$? -eq 69\n"
+        )
+        self.write("tests/ref/fate/exit", "")
+        step = self.step(self.base, self.commit("fate: add an exit-status test"))
+        self.assertEqual(step.rc, 0, step.output)
+        self.assertEqual(step.output, "1 empty reference(s) checked, 0 finding(s)")
+
+    def test_exec_head_before_exit_status_test_fails(self) -> None:
+        """An exec head fails even when fate-run.sh at head defines the program after it."""
+        self.write("tests/fate-run.sh", FATE_RUN)
+        self.write(
+            "tests/fate/exit.mak", "fate-exit: CMD = exec ffmpeg -i x -f null -; test $$? -eq 69\n"
+        )
+        self.write("tests/ref/fate/exit", "")
+        step = self.step(self.base, self.commit("fate: add an exec exit-status test"))
+        self.assertEqual(step.rc, 1, step.output)
+        self.assertEqual(self.finding_targets(step), ["fate-exit"])
+        self.assertIn("`exec`", step.output)
+
+    def test_exit_status_head_without_fate_run_sh_fails_closed(self) -> None:
+        """Without tests/fate-run.sh at head no function name keeps the exit form."""
+        self.write(
+            "tests/fate/exit.mak", "fate-exit: CMD = ffmpeg -i x -f null -; test $$? -eq 69\n"
+        )
+        self.write("tests/ref/fate/exit", "")
+        step = self.step(self.base, self.commit("fate: add an exit-status test"))
+        self.assertEqual(step.rc, 1, step.output)
+        self.assertEqual(self.finding_targets(step), ["fate-exit"])
 
     def test_checks_run_fate_refs_after_fate_deps(self) -> None:
         """The upstream checks list runs fate-refs right after fate-deps on the head."""

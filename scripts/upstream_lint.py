@@ -25,6 +25,11 @@ alone cannot satisfy decoding. Templates are reported without expansion,
 macro argument transforms such as `$(2:%=%_DECODER)` are not expanded,
 multi-file variables are reported unresolved, and audio PCM decoders are not checked.
 
+The fate-refs step fails when a commit adds or empties a tests/ref/fate file whose CMD can
+exit 0 after an error (ffprobe, or ffmpeg to the null muxer). It accepts a test program run
+by path and a command with an explicit `test $$? -eq N` or `-ne N`; a test with no direct
+CMD line (template-made) is reported too.
+
 The regression-test step fails when a commit whose subject or body, outside its
 Signed-off-by lines, says fix, fixes or fixed or names a defect (bug,
 regression, misalignment, crash, overflow, overread, leak, wrong, incorrect,
@@ -299,6 +304,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.process_group import kill_process_group  # noqa: E402
+from scripts.upstream_lint_fate_refs import findings as _fate_ref_findings  # noqa: E402
 
 PRE_COMMIT = "pre-commit"
 ALLOWED_EXECUTABLES = frozenset({"git", "pre-commit", "bash"})
@@ -1655,6 +1661,38 @@ def _fate_deps(tree: Path, base: str, head: str) -> Step:
         rc = 2
         report.lines.append(str(error))
     return _fate_summary(report, rc)
+
+
+def _fate_commands(tree: Path, head: str) -> dict[str, list[str]]:
+    """Map every direct FATE target at head to the CMD texts of its variants."""
+    commands: dict[str, list[str]] = {}
+    macros = None
+    listing = _git(tree, "ls-tree", "-r", "--name-only", "-z", head, "--", "tests/fate")
+    for name in (path for path in listing.split("\0") if path.endswith(".mak")):
+        source = _git(tree, "show", f"{head}:{name}")
+        parsed = _fate_parse(source, macros or frozenset())
+        if macros is None and parsed.needs_macros:
+            macros = _fate_macros(_git(tree, "show", f"{head}:tests/Makefile"))
+            parsed = _fate_parse(source, macros)
+        for target, entries in parsed.commands.items():
+            commands.setdefault(target, []).extend(entry.command for entry in entries)
+    return commands
+
+
+def _fate_refs(tree: Path, base: str, head: str) -> Step:
+    """Flag added or emptied FATE references whose command can pass after an error."""
+    prefix = "tests/ref/fate/"
+    changed = _changed_paths(tree, base, head, f"{prefix}*", added_or_modified=True)
+    empty = [
+        path.removeprefix(prefix)
+        for path in changed
+        if _git(tree, "cat-file", "-s", f"{head}:{path}").strip() == "0"
+    ]
+    if not empty:
+        return Step("fate-refs", 0, "no empty FATE reference added or changed")
+    found = _fate_ref_findings(empty, _fate_commands(tree, head))
+    summary = f"{len(empty)} empty reference(s) checked, {len(found)} finding(s)"
+    return Step("fate-refs", int(bool(found)), "\n".join([*found, summary]))
 
 
 def is_test_path(name: str) -> bool:
@@ -3741,6 +3779,7 @@ def _checks(tree: Path, base: str, head: str, waivers: Waivers) -> list[Step]:
             _collect("patcheck", lambda: _patcheck(tree, base, head, scratch)),
             _collect("developer.texi", lambda: _mechanical(tree, base, head)),
             _collect("fate-deps", lambda: _fate_deps(tree, base, head)),
+            _collect("fate-refs", lambda: _fate_refs(tree, base, head)),
             _collect(
                 "regression-test", lambda: _regression_test(tree, base, head, waivers.no_test)
             ),

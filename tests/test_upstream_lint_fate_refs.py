@@ -1,0 +1,299 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Replay the fate-refs step on the FFmpeg pull 25724 FATE shapes and its allow-list bounds."""
+
+from __future__ import annotations
+
+import subprocess  # nosec B404 - fixed Git commands in disposable fixture repositories.
+import tempfile
+import unittest
+import unittest.mock
+from collections.abc import Callable
+from pathlib import Path
+
+from scripts import upstream_lint, upstream_lint_fate_refs
+from tests.helpers import isolated_git_environment
+
+MAK = "tests/fate/filter-video.mak"
+REF = "tests/ref/fate/filter-find_rect-"
+METADATA = (
+    "FILTER_METADATA_COMMAND = ffprobe$(PROGSSUF)$(EXESUF) -of compact=p=0 "
+    "-show_entries frame=pts:frame_tags -bitexact -f lavfi\n"
+)
+OBJECT = "find_rect=object='$(TARGET_PATH)/tests/data/fate/find_rect_obj.pgm'"
+PADDED = "color=black:s=4x4:d=2:r=1,pad=8:8:0:0:white,pad=64:64:16:16:black,format=yuv420p"
+LARGE = "color=black:s=4x4:d=2:r=1,format=yuv420p"
+# Test name -> (graph source, find_rect options) of the eight pull 25724 tests.
+CASES = {
+    "found": (PADDED, ""),
+    "found-discard": (PADDED, ":discard=1"),
+    "xmin-nodiscard": (PADDED, ":xmin=30:xmax=10:discard=0"),
+    "xmin-discard": (PADDED, ":xmin=30:xmax=10:discard=1"),
+    "ymin-nodiscard": (PADDED, ":ymin=30:ymax=10:discard=0"),
+    "ymin-discard": (PADDED, ":ymin=30:ymax=10:discard=1"),
+    "largeobj-nodiscard": (LARGE, ":discard=0"),
+    "largeobj-discard": (LARGE, ":discard=1"),
+}
+DROPS = ("xmin-discard", "ymin-discard", "largeobj-discard")
+PROBE_REF = "pts=0|tag:lavfi.rect.w=4\n"
+HEADER_REF = "#tb 0: 1/1\n#media_type 0: video\n#codec_id 0: rawvideo\n#dimensions 0: 64x64\n"
+FINDING_TAIL = "can exit 0 after an error"
+
+
+def probe_cmd(name: str) -> str:
+    """Return the submitted ffprobe CMD line of one find_rect test."""
+    graph, options = CASES[name]
+    return (
+        f"fate-filter-find_rect-{name}: CMD = run $(FILTER_METADATA_COMMAND) "
+        f'"{graph},{OBJECT}{options}"\n'
+    )
+
+
+def framecrc_cmd(name: str) -> str:
+    """Return the framecrc -xerror CMD line the review asked for."""
+    graph, options = CASES[name]
+    return (
+        f"fate-filter-find_rect-{name}: CMD = framecrc -xerror -filter_complex "
+        f'"{graph},{OBJECT}{options}" -c:v rawvideo\n'
+    )
+
+
+SUBMITTED = METADATA + "".join(probe_cmd(name) for name in CASES)
+REVIEWED = METADATA + "".join(
+    framecrc_cmd(name) if name in DROPS else probe_cmd(name) for name in CASES
+)
+
+
+class AcceptedTest(unittest.TestCase):
+    """Bound the allow-list of commands whose empty reference still proves something."""
+
+    def test_test_programs_run_by_path_are_accepted(self) -> None:
+        """A C test program run by path fails FATE through its exit status."""
+        for command in (
+            "run libswresample/tests/swresample_resample_realloc$(EXESUF)",
+            "run $(TARGET_PATH)/tests/api/api-h264-test$(EXESUF) x",
+            "run tools/venc_data_dump$(EXESUF) a b",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(upstream_lint_fate_refs.accepted(command))
+
+    def test_explicit_exit_status_tests_are_accepted(self) -> None:
+        """A command that tests $$? decides on the exit status it names."""
+        for command in (
+            "ffmpeg -i a.mkv -c:v copy -f null -; test $$? -eq 69",
+            "ffprobe -i x; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(upstream_lint_fate_refs.accepted(command))
+
+    def test_forms_that_exit_0_after_an_error_are_rejected(self) -> None:
+        """Probe, null-muxer, framecrc, program-name and empty forms are not on the list."""
+        for command in (
+            'run $(FILTER_METADATA_COMMAND) "color"',
+            'framecrc -xerror -filter_complex "color"',
+            "ffprobe -show_frames x",
+            "run ffprobe$(PROGSSUF)$(EXESUF) x",
+            "ffmpeg -i a.mkv -f null - -max_error_rate 1",
+            "run",
+            "",
+            "ffmpeg -i a.mkv -f null -; nottest $$? -eq 69",
+            "ffmpeg -i a.mkv -f null -; test $$? -eq 69x",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+
+
+class FindingsTest(unittest.TestCase):
+    """Report each empty reference whose command variants are not all accepted."""
+
+    def test_one_rejected_variant_is_a_finding(self) -> None:
+        """A test with one accepted and one rejected CMD variant is reported once."""
+        found = upstream_lint_fate_refs.findings(
+            ["mixed"], {"fate-mixed": ["run libavutil/tests/x", "ffprobe x"]}
+        )
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("fate-mixed: empty reference, but `ffprobe`"))
+        self.assertIn(FINDING_TAIL, found[0])
+
+    def test_missing_command_is_reported(self) -> None:
+        """A reference without a direct CMD line is reported instead of passed."""
+        self.assertEqual(
+            upstream_lint_fate_refs.findings(["templated"], {}),
+            ["fate-templated: empty reference and no CMD in tests/fate"],
+        )
+
+    def test_accepted_commands_give_no_finding(self) -> None:
+        """Only accepted variants give no finding."""
+        self.assertEqual(
+            upstream_lint_fate_refs.findings(["ok"], {"fate-ok": ["run libavutil/tests/ok"]}),
+            [],
+        )
+
+    def test_findings_follow_sorted_unique_names(self) -> None:
+        """Findings come out in sorted name order, one per name."""
+        commands = {"fate-a": ["ffprobe a"], "fate-b": ["run b"]}
+        found = upstream_lint_fate_refs.findings(["b", "a", "b"], commands)
+        self.assertEqual([line.split(":", 1)[0] for line in found], ["fate-a", "fate-b"])
+        self.assertIn("`run b`", found[1])
+
+
+class FateRefsStepTest(unittest.TestCase):
+    """Run the fate-refs step on disposable Git trees shaped like pull 25724."""
+
+    def setUp(self) -> None:
+        """Create an isolated template-less Git repository with the probe command line."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "tree"
+        self.root.mkdir()
+        template = Path(directory.name) / "template"
+        template.mkdir()
+        self.git("init", "-q", f"--template={template}")
+        self.write(MAK, METADATA)
+        self.base = self.commit("fate: initial fixture")
+
+    def git(self, *args: str) -> str:
+        """Run bounded Git commands with isolated environment and disabled signing."""
+        result = subprocess.run(  # nosec B603 B607 - fixed Git, fixture-only arguments.
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                *args,
+            ],
+            cwd=self.root,
+            env=isolated_git_environment(),
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        return result.stdout
+
+    def write(self, name: str, source: str) -> None:
+        """Write one UTF-8 file inside the disposable repository."""
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+    def commit(self, subject: str) -> str:
+        """Stage and commit all fixture edits and return the head revision."""
+        self.git("add", "-A", ".")
+        self.git("commit", "-qm", subject)
+        return self.git("rev-parse", "HEAD").strip()
+
+    def submit(self) -> str:
+        """Commit the submitted pull 25724 shape: ffprobe CMDs, discard refs empty."""
+        self.write(MAK, SUBMITTED)
+        for name in CASES:
+            self.write(f"{REF}{name}", "" if name in DROPS else PROBE_REF)
+        return self.commit("fate/filter-video: add find_rect tests")
+
+    def review(self) -> str:
+        """Commit the reviewed shape: framecrc -xerror CMDs with header references."""
+        self.write(MAK, REVIEWED)
+        for name in CASES:
+            self.write(f"{REF}{name}", HEADER_REF if name in DROPS else PROBE_REF)
+        return self.commit("fate/filter-video: distinguish find_rect discards from errors")
+
+    def step(self, base: str, head: str) -> upstream_lint.Step:
+        """Run the fate-refs step through the same error collector as the CLI."""
+        return upstream_lint._collect(
+            "fate-refs", lambda: upstream_lint._fate_refs(self.root, base, head)
+        )
+
+    def finding_targets(self, step: upstream_lint.Step) -> list[str]:
+        """Return the targets the step output reports as findings."""
+        return [line.split(":", 1)[0] for line in step.output.splitlines() if ": empty " in line]
+
+    def test_planted_25724_probe_discard_refs_fail(self) -> None:
+        """The submitted pull 25724 shape fails on exactly its three empty discard refs."""
+        step = self.step(self.base, self.submit())
+        self.assertEqual(step.rc, 1, step.output)
+        self.assertEqual(
+            self.finding_targets(step),
+            [f"fate-filter-find_rect-{name}" for name in sorted(DROPS)],
+        )
+        self.assertIn("`run $(FILTER_METADATA_COMMAND)`", step.output)
+        self.assertIn("3 empty reference(s) checked, 3 finding(s)", step.output)
+
+    def test_framecrc_xerror_shape_passes(self) -> None:
+        """The reviewed framecrc -xerror shape adds no empty reference and passes."""
+        step = self.step(self.base, self.review())
+        self.assertEqual(step.rc, 0, step.output)
+        self.assertEqual(step.output, "no empty FATE reference added or changed")
+
+    def test_review_commit_on_submitted_head_passes(self) -> None:
+        """Filling the three discard refs on top of the submitted head passes."""
+        submitted = self.submit()
+        step = self.step(submitted, self.review())
+        self.assertEqual(step.rc, 0, step.output)
+
+    def test_emptied_reference_fails(self) -> None:
+        """Truncating an existing probe reference to empty is a finding."""
+        submitted = self.submit()
+        self.write(f"{REF}found", "")
+        step = self.step(submitted, self.commit("fate: empty a probe reference"))
+        self.assertEqual(step.rc, 1, step.output)
+        self.assertEqual(self.finding_targets(step), ["fate-filter-find_rect-found"])
+
+    def test_deleted_empty_reference_is_out_of_scope(self) -> None:
+        """Deleting an empty reference adds nothing to check."""
+        submitted = self.submit()
+        (self.root / f"{REF}xmin-discard").unlink()
+        step = self.step(submitted, self.commit("fate: drop a discard test reference"))
+        self.assertEqual(step.rc, 0, step.output)
+        self.assertEqual(step.output, "no empty FATE reference added or changed")
+
+    def test_nonempty_reference_beside_probe_command_passes(self) -> None:
+        """A non-empty reference with a probe command is compared output and passes."""
+        self.write(MAK, METADATA + probe_cmd("found"))
+        self.write(f"{REF}found", PROBE_REF)
+        step = self.step(self.base, self.commit("fate: add one probe test"))
+        self.assertEqual(step.rc, 0, step.output)
+
+    def test_test_program_empty_reference_passes(self) -> None:
+        """An empty reference of a test program run by path passes and is counted."""
+        self.write("tests/fate/libavutil.mak", "fate-x: CMD = run libavutil/tests/x$(EXESUF)\n")
+        self.write("tests/ref/fate/x", "")
+        step = self.step(self.base, self.commit("fate: add a test program"))
+        self.assertEqual(step.rc, 0, step.output)
+        self.assertEqual(step.output, "1 empty reference(s) checked, 0 finding(s)")
+
+    def test_reference_without_command_fails(self) -> None:
+        """An empty reference with no direct CMD in tests/fate is reported."""
+        self.write("tests/ref/fate/templated", "")
+        step = self.step(self.base, self.commit("fate: add a template test reference"))
+        self.assertEqual(step.rc, 1, step.output)
+        self.assertIn("fate-templated: empty reference and no CMD in tests/fate", step.output)
+
+    def test_checks_run_fate_refs_after_fate_deps(self) -> None:
+        """The upstream checks list runs fate-refs right after fate-deps on the head."""
+        head = self.submit()
+        names: list[str] = []
+        collect = upstream_lint._collect
+
+        def only_fate_refs(
+            name: str, action: Callable[[], upstream_lint.Step]
+        ) -> upstream_lint.Step:
+            """Record each step name and run only fate-refs."""
+            names.append(name)
+            if name == "fate-refs":
+                return collect(name, action)
+            return upstream_lint.Step(name, 0, "")
+
+        with unittest.mock.patch.object(upstream_lint, "_collect", side_effect=only_fate_refs):
+            steps = upstream_lint._checks(self.root, self.base, head, upstream_lint.Waivers())
+        self.assertEqual(names[names.index("fate-deps") + 1], "fate-refs")
+        result = next(step for step in steps if step.name == "fate-refs")
+        self.assertEqual(result.rc, 1, result.output)
+
+
+if __name__ == "__main__":
+    unittest.main()

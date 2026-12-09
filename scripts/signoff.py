@@ -10,10 +10,12 @@ system, global, repository and environment sources so trailer.<token>.key aliase
 never rewrite keys. Introduced commit messages stream from one UTF-8 git log
 process one bounded record at a time; each record is judged by the same isolated
 parser as it arrives, and a refusal, an oversized record, malformed output or
-the deadline kills and reaps the process. The commit-msg path passes only Git's
-effective comment prefix (core.commentChar or core.commentString, last set wins)
-to the isolated parser; introduced messages use a control-character prefix
-that starts no message line.
+the deadline kills and reaps the process. When an editor opens, the commit-msg path
+passes only Git's effective comment prefix (the last core.commentChar, or
+core.commentString on Git 2.45 and later, last set wins) to the isolated parser.
+Without an editor (GIT_EDITOR=:) Git keeps comment and scissors lines in every
+cleanup mode but strip, so the message gets the reading of introduced messages: a
+control-character prefix that starts no message line.
 
 Introduced commits are reachable from the pushed tip and absent from the branch
 and tag tips the push destination advertises. The caller reads tips with one git
@@ -21,7 +23,8 @@ ls-remote call per destination URL (destination_tips: prompts disabled, allow-li
 output, MAX_TIPS refs) and passes one tip set per destination;
 introduced commits union across the tip sets, so a commit counts as present only when
 every destination advertises history containing it. The advertised
-head limits only a destination advertising it, or the walk with none listed.
+head limits only a destination advertising it, or the walk with no destination
+listed; a listed destination without refs is a destination, never "none listed".
 Remote-tracking refs never limit history. Tips and heads missing locally are ignored
 and, on a Git honouring GIT_NO_LAZY_FETCH, not fetched; the pushed tip must be local.
 
@@ -77,6 +80,8 @@ GIT_TIMEOUT = 10
 SIGNOFF_DEADLINE = 120
 SEPARATOR_PIN = ("trailer.separators=:",)
 _COMMENT_PREFIX_CANDIDATES = ("\x01", "\x02", "\x03")
+COMMENT_STRING_VERSION = (2, 45)
+_GIT_VERSION = re.compile(r"git version (\d+)\.(\d+)")
 IDENTITY_PIN = ("user.useConfigOnly=true",)
 REASON_MISSING = "no Signed-off-by trailer"
 REPAIR_COMMIT_MSG_MISSING = (
@@ -215,6 +220,14 @@ def trailer_values(text: str) -> list[str]:
     return values
 
 
+def git_version(cwd: str | None = None) -> tuple[int, int]:
+    """Return the installed Git's major and minor version, failing closed on other output."""
+    match = _GIT_VERSION.match(git(["version"], cwd=cwd))
+    if match is None:
+        raise ValueError("cannot read the Git version")
+    return int(match[1]), int(match[2])
+
+
 def effective_comment_prefix(cwd: str | None = None) -> str | None:
     """Read the effective comment prefix from all Git configuration sources."""
     command = ["config", "-z", "--get-regexp", r"^core\.comment(char|string)$"]
@@ -222,6 +235,9 @@ def effective_comment_prefix(cwd: str | None = None) -> str | None:
     if not result:
         return None
     entries = [e for e in result.split("\0") if e]
+    strings = [e for e in entries if e.split("\n", 1)[0] == "core.commentstring"]
+    if strings and git_version(cwd) < COMMENT_STRING_VERSION:
+        entries = [e for e in entries if e not in strings]
     if not entries:
         return None
     last = entries[-1]
@@ -297,7 +313,13 @@ def commit_parents(sha: str, cwd: str | None = None) -> tuple[str, ...]:
 
 def _non_tip_repair(sha: str, target: str, parents: Sequence[str] | None) -> str:
     """Build the repair text for a rejected commit that is not the checked-out tip."""
-    if parents is None or len(parents) == 1:
+    if parents is None:
+        return (
+            f"commit {sha} is not the checked-out tip of the pushed history, so amend "
+            f"does not reach it; rewrite it in the history of {target}, give it exactly "
+            "one Signed-off-by trailer with the expected identity, then push again"
+        )
+    if len(parents) == 1:
         return (
             f"commit {sha} is not the checked-out tip of the pushed history, so amend "
             f"does not reach it; rewrite it in the history of {target} (for "
@@ -361,7 +383,9 @@ def destination_tips(url: str, cwd: str | None = None) -> tuple[str, ...]:
         env=env,
     ).rstrip("\n")
     if resolved != url:
-        raise ValueError(f"URL rewritten by insteadOf: {url!r} -> {resolved!r}")
+        raise ValueError(
+            "destination URL rewritten by insteadOf (URLs withheld: may hold credentials)"
+        )
     # --heads: Git 2.32+ spelling; deprecated since 2.46, pinned by argv test.
     out = _run_git(
         ["ls-remote", "--heads", "--tags", "--end-of-options", url],
@@ -451,13 +475,13 @@ def introduced_commits(
     remote_sha: str,
     cwd: str | None = None,
     *,
-    tip_sets: Sequence[Sequence[str]] = ((),),
+    tip_sets: Sequence[Sequence[str]] = (),
 ) -> list[str]:
     """Union the commits each destination lacks, judged by its tips and the head it holds."""
     if len(tip_sets) > MAX_REMOTES:
         raise ValueError(f"more than {MAX_REMOTES} destinations")
+    listed = bool(tip_sets)
     sets = tip_sets or ((),)
-    listed = len(sets) > 1 or bool(sets[0])
     union: list[str] = []
     seen: set[str] = set()
     for tips in sets:
@@ -562,7 +586,7 @@ def check_commits(
     remote_sha: str,
     cwd: str | None = None,
     *,
-    tip_sets: Sequence[Sequence[str]] = ((),),
+    tip_sets: Sequence[Sequence[str]] = (),
 ) -> str | None:
     """Return the first invalid introduced commit and reason using one streamed log process."""
     commits = introduced_commits(
@@ -630,13 +654,13 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--message-path-stdin", action="store_true")
     args = parser.parse_args(argv)
     try:
-        reason = judge(
-            message_values(
-                read_message(args),
-                comment_prefix=effective_comment_prefix(),
-            ),
-            identity(),
-        )
+        message = read_message(args)
+        # No editor: Git keeps comment and scissors lines, so read as the push guard does.
+        if os.environ.get("GIT_EDITOR") == ":":
+            prefix = _pick_comment_prefix(message)
+        else:
+            prefix = effective_comment_prefix()
+        reason = judge(message_values(message, comment_prefix=prefix), identity())
     except (OSError, UnicodeError, ValueError) as exc:
         print(f"signoff: cannot decide: {exc}; refusing (fail closed)", file=sys.stderr)
         return 2

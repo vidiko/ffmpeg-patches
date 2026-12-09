@@ -1979,20 +1979,25 @@ class SignoffPushTest(GitFixture):
         previous = os.getcwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, previous)
-        with unittest.mock.patch("sys.stdin", io.StringIO(update(local_sha=tip))):
-            status, _, err = capture_main(
-                lambda argv: push_guard.main(argv, self.reader, activity_reader=no_activity),
-                "origin/mirror",
-                mirror_url,
-            )
-        self.assertEqual(status, 1, err)
-        self.assertIn(unsigned, err)
-        with unittest.mock.patch("sys.stdin", io.StringIO(update(unsigned, local_sha=tip))):
-            status, _, err = capture_main(
-                lambda argv: push_guard.main(argv, self.reader, activity_reader=no_activity),
-                "origin/mirror",
-                mirror_url,
-            )
+
+        def mirror_push(stdin: str) -> tuple[int, str]:
+            """Run the guard for one push to the nested remote; return status and stderr."""
+            with unittest.mock.patch("sys.stdin", io.StringIO(stdin)):
+                status, _, err = capture_main(
+                    lambda argv: push_guard.main(argv, self.reader, activity_reader=no_activity),
+                    "origin/mirror",
+                    mirror_url,
+                )
+            return status, err
+
+        for stdin in (update(local_sha=tip), update(unsigned, local_sha=tip)):
+            status, err = mirror_push(stdin)
+            self.assertEqual(status, 1, err)
+            self.assertIn(unsigned, err)
+        with unittest.mock.patch.object(
+            push_guard.signoff, "destination_tips", return_value=(unsigned,)
+        ):
+            status, err = mirror_push(update(unsigned, local_sha=tip))
         self.assertEqual(status, 0, err)
 
     def test_pre_push_non_head_refusal_prints_history_repair(self) -> None:

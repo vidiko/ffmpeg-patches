@@ -24,6 +24,9 @@ ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = "Signoff Fixture <signoff@example.invalid>"
 TRAILER = f"Signed-off-by: {IDENTITY}"
 ZERO = "0" * 40
+SCISSORS = "# ------------------------ >8 ------------------------"
+SCISSORS_BELOW = f"subject\n\nbody text\n{SCISSORS}\n\n{TRAILER}\n"
+SCISSORS_ABOVE = f"subject\n\nbody text\n\n{TRAILER}\n\n{SCISSORS}\n\nordinary closing paragraph\n"
 
 
 def skip_if_lazy_fetch_ignored(probe: subprocess.CompletedProcess[bytes]) -> None:
@@ -248,8 +251,7 @@ class MessageTest(GitFixture):
         single_text = signoff.repair_text(
             reason, rewrite_target="branch main", head_sha="other", parents=("e" * 40,)
         )
-        default_text = signoff.repair_text(reason, rewrite_target="branch main", head_sha="other")
-        self.assertEqual(single_text, default_text)
+        self.assertIn("interactive rebase from its parent", single_text)
         tip_root = signoff.repair_text(
             reason, rewrite_target="branch main", head_sha=sha, parents=()
         )
@@ -262,6 +264,17 @@ class MessageTest(GitFixture):
             parents=("e" * 40, "f" * 40),
         )
         self.assertEqual(tip_merge, tip_default)
+
+    def test_repair_text_unknown_parents_gives_no_example(self) -> None:
+        """Omit the rebase example when the parent count of a non-tip commit is unknown."""
+        sha = "d" * 40
+        reason = f"commit {sha}: {signoff.REASON_MISSING}"
+        text = signoff.repair_text(reason, rewrite_target="branch main", head_sha="other")
+        self.assertIn(f"commit {sha} is not the checked-out tip", text)
+        self.assertIn("rewrite it in the history of branch main", text)
+        self.assertIn("exactly one Signed-off-by trailer", text)
+        for example in ("rebase", "--root", "merge -c", "parent", "--amend"):
+            self.assertNotIn(example, text)
 
     def test_commit_parents(self) -> None:
         """Verify commit_parents returns correct parent tuples for root, linear, and merge."""
@@ -390,13 +403,8 @@ class MessageTest(GitFixture):
         )
         self.assertNotIn("--amend", err)
 
-    def _run_editor_commit(
-        self,
-        config_key: str,
-        prefix: str,
-        head_text: str,
-    ) -> subprocess.CompletedProcess[str]:
-        """Run git commit with a scripted editor and commit-msg hook in the fixture."""
+    def _install_commit_msg_hook(self) -> None:
+        """Install scripts/signoff.py as the fixture's commit-msg hook."""
         hook_dir = self.root / "hooks"
         hook_dir.mkdir(exist_ok=True)
         hook = hook_dir / "commit-msg"
@@ -409,6 +417,65 @@ class MessageTest(GitFixture):
         )
         hook.chmod(0o755)
         self.git("config", "core.hooksPath", str(hook_dir))
+
+    def test_main_without_editor_reads_scissors_lines_as_text(self) -> None:
+        """Judge a no-editor message as Git stores it; with an editor, cut at the scissors line."""
+        previous = Path.cwd()
+        os.chdir(self.root)
+        self.addCleanup(os.chdir, previous)
+        message = self.root / "COMMIT_MSG"
+        for name, text, no_editor, editor in (
+            ("below", SCISSORS_BELOW, 0, 1),
+            ("above", SCISSORS_ABOVE, 1, 0),
+        ):
+            message.write_text(text, encoding="utf-8")
+            with self.subTest(name=name, editor=False):
+                with unittest.mock.patch.dict(os.environ, {"GIT_EDITOR": ":"}):
+                    status, _, err = capture_main(signoff.main, "--message-file", str(message))
+                self.assertEqual(status, no_editor, err)
+            with self.subTest(name=name, editor=True):
+                status, _, err = capture_main(signoff.main, "--message-file", str(message))
+                self.assertEqual(status, editor, err)
+
+    def test_file_commit_hook_agrees_with_stored_message_per_cleanup_mode(self) -> None:
+        """A git commit -F the hook accepts stores a message the push-side reading accepts."""
+        self._install_commit_msg_hook()
+        base = self.commit("base")
+        for mode in ("default", "whitespace", "verbatim", "scissors", "strip"):
+            cleanup = [] if mode == "default" else [f"--cleanup={mode}"]
+            for name, text, accepted in (
+                ("below", SCISSORS_BELOW, True),
+                ("above", SCISSORS_ABOVE, False),
+            ):
+                with self.subTest(mode=mode, name=name):
+                    self.git("reset", "-q", "--hard", base)
+                    path = self.root / f"msg-{name}.txt"
+                    path.write_text(text, encoding="utf-8")
+                    result = subprocess.run(  # nosec B603 B607 - fixed local git in isolated fixture.
+                        ["git", "commit", "--allow-empty", "-q", "-F", str(path), *cleanup],
+                        env=self.env,
+                        cwd=self.root,
+                        capture_output=True,
+                        encoding="utf-8",
+                        check=False,
+                        timeout=30,
+                    )
+                    head = self.git("rev-parse", "HEAD")
+                    if not accepted:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(head, base)
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIsNone(signoff.check_commits(head, base, str(self.root)))
+
+    def _run_editor_commit(
+        self,
+        config_key: str,
+        prefix: str,
+        head_text: str,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run git commit with a scripted editor and commit-msg hook in the fixture."""
+        self._install_commit_msg_hook()
         self.git("config", config_key, prefix)
         editor_script = self.root / "editor.py"
         editor_script.write_text(
@@ -482,6 +549,46 @@ class MessageTest(GitFixture):
         self.assertEqual(signoff.effective_comment_prefix(str(self.root)), ";")
         self.git("config", "core.commentString", "//")
         self.assertEqual(signoff.effective_comment_prefix(str(self.root)), "//")
+
+    def test_git_version_reads_release_lines(self) -> None:
+        """Read major and minor from release, vendor and rc lines; refuse anything else."""
+        for output, want in (
+            ("git version 2.44.1\n", (2, 44)),
+            ("git version 2.45.0.windows.1\n", (2, 45)),
+            ("git version 2.39.5 (Apple Git-154)\n", (2, 39)),
+            ("git version 3.0.0-rc1\n", (3, 0)),
+        ):
+            with (
+                self.subTest(output=output),
+                unittest.mock.patch.object(signoff, "git", return_value=output),
+            ):
+                self.assertEqual(signoff.git_version(), want)
+        for output in ("", "version 2.45\n", "git version two\n"):
+            with (
+                self.subTest(output=output),
+                unittest.mock.patch.object(signoff, "git", return_value=output),
+                self.assertRaises(ValueError),
+            ):
+                signoff.git_version()
+        self.assertGreaterEqual(signoff.git_version(str(self.root)), (2, 0))
+
+    def test_comment_string_ignored_before_git_2_45(self) -> None:
+        """Keep core.commentChar on Git 2.44; a later core.commentString wins from 2.45 on."""
+        self.git("config", "core.commentChar", ";")
+        self.git("config", "core.commentString", "//")
+        for version, want in (((2, 44), ";"), ((2, 45), "//"), ((3, 0), "//")):
+            with (
+                self.subTest(version=version),
+                unittest.mock.patch.object(signoff, "git_version", return_value=version),
+            ):
+                self.assertEqual(signoff.effective_comment_prefix(str(self.root)), want)
+        self.git("config", "--unset", "core.commentChar")
+        with unittest.mock.patch.object(signoff, "git_version", return_value=(2, 44)):
+            self.assertIsNone(signoff.effective_comment_prefix(str(self.root)))
+        with unittest.mock.patch.object(signoff, "git_version", side_effect=AssertionError):
+            self.git("config", "--unset", "core.commentString")
+            self.git("config", "core.commentChar", ";")
+            self.assertEqual(signoff.effective_comment_prefix(str(self.root)), ";")
 
     def test_effective_comment_prefix_auto_raises(self) -> None:
         """effective_comment_prefix raises ValueError when the effective value is auto."""
@@ -762,27 +869,21 @@ class CommitRangeTest(GitFixture):
             "",
             f"{sha}\0{IDENTITY}",
             f"{'f' * 40}\0{IDENTITY}\0",
-            f"{sha}\0{TRAILER}\0extra",
+            f"{sha}\0subject\n\n{TRAILER}\n\0extra",
         )
         for raw in cases:
             with (
                 self.subTest(raw=raw),
                 unittest.mock.patch.object(
-                    signoff,
-                    "git",
-                    side_effect=[
-                        f"{sha}\n",
-                        f"{sha}\n",
-                        "Signoff Fixture\n",
-                        "signoff@example.invalid\n",
-                    ],
+                    signoff, "git", side_effect=[f"{IDENTITY} 1700000000 +0000\n"]
                 ),
                 unittest.mock.patch.object(
                     signoff, "_start_log", return_value=FakeLogProcess(raw.encode("utf-8"))
-                ),
-                self.assertRaises(ValueError),
+                ) as start_log,
             ):
-                signoff.check_commits(sha, ZERO, str(self.root))
+                with self.assertRaises(ValueError):
+                    signoff.check_commits(sha, ZERO, str(self.root))
+                start_log.assert_called_once_with([sha], str(self.root))
 
     def test_replacement_object_does_not_hide_unsigned_commit(self) -> None:
         """Refuse an unsigned commit even when a local replacement names a signed copy."""
@@ -848,15 +949,14 @@ class CommitRangeTest(GitFixture):
         for raw in cases:
             with (
                 self.subTest(raw=raw),
-                unittest.mock.patch.object(
-                    signoff, "git", side_effect=[f"{sha}\n", f"{sha}\n", ident]
-                ),
+                unittest.mock.patch.object(signoff, "git", side_effect=[ident]),
                 unittest.mock.patch.object(
                     signoff, "_start_log", return_value=FakeLogProcess(raw.encode("utf-8"))
-                ),
-                self.assertRaises(ValueError),
+                ) as start_log,
             ):
-                signoff.check_commits(sha, ZERO, str(self.root))
+                with self.assertRaises(ValueError):
+                    signoff.check_commits(sha, ZERO, str(self.root))
+                start_log.assert_called_once_with([sha], str(self.root))
 
     def test_commit_trailer_key_alias_is_not_counted(self) -> None:
         """Refuse an Approved-by commit aliased to Signed-off-by in repo or env config."""
@@ -1172,19 +1272,29 @@ class DestinationTipsTest(GitFixture):
         )
 
     def test_no_tip_set_means_only_the_head_limits(self) -> None:
-        """With no tips, only the advertised head limits which commits are introduced."""
+        """With no destination listed, only the advertised head limits the introduced commits."""
         unsigned = self.commit("unsigned", signed=False)
         signed_sha = self.commit("signed tip")
-        for label, tip_sets in (("empty tuple", ()), ("one empty set", ((),))):
-            with self.subTest(label=label):
-                commits = signoff.introduced_commits(
-                    signed_sha, ZERO, str(self.root), tip_sets=tip_sets
-                )
-                self.assertEqual(commits, [signed_sha, unsigned])
-                commits_head = signoff.introduced_commits(
-                    signed_sha, unsigned, str(self.root), tip_sets=tip_sets
-                )
-                self.assertEqual(commits_head, [signed_sha])
+        commits = signoff.introduced_commits(signed_sha, ZERO, str(self.root), tip_sets=())
+        self.assertEqual(commits, [signed_sha, unsigned])
+        commits_head = signoff.introduced_commits(signed_sha, unsigned, str(self.root), tip_sets=())
+        self.assertEqual(commits_head, [signed_sha])
+        self.assertEqual(
+            signoff.introduced_commits(signed_sha, unsigned, str(self.root)), commits_head
+        )
+
+    def test_one_empty_destination_does_not_take_the_head(self) -> None:
+        """Walk past the pushed head when the only listed destination advertises no refs."""
+        unsigned = self.commit("unsigned", signed=False)
+        signed_sha = self.commit("signed tip")
+        self.assertEqual(
+            signoff.introduced_commits(signed_sha, unsigned, str(self.root), tip_sets=((),)),
+            [signed_sha, unsigned],
+        )
+        self.assertEqual(
+            signoff.check_commits(signed_sha, unsigned, str(self.root), tip_sets=((),)),
+            f"commit {unsigned}: no Signed-off-by trailer",
+        )
 
     def advertised_unsigned_head(self) -> tuple[str, str, tuple[str, ...]]:
         """Return a signed child, the unsigned head destination A advertises, and A's tips."""
@@ -1340,6 +1450,21 @@ class DestinationTipsTest(GitFixture):
         ):
             signoff.destination_tips(url)
         self.assertEqual(mock_run.call_count, 1)
+
+    def test_insteadof_refusal_withholds_urls(self) -> None:
+        """Refuse an insteadOf rewrite before the tip lookup without printing either URL."""
+        url = "https://user:token-a1@example.invalid/x.git"
+        rewritten = "https://user:token-b2@example.invalid/y.git"
+        with (
+            unittest.mock.patch.object(
+                signoff, "_run_git", side_effect=[rewritten + "\n"]
+            ) as mock_run,
+            self.assertRaisesRegex(ValueError, "insteadOf") as raised,
+        ):
+            signoff.destination_tips(url)
+        self.assertEqual(mock_run.call_count, 1)
+        for secret in ("token-a1", "token-b2", "example.invalid", "x.git", "y.git"):
+            self.assertNotIn(secret, str(raised.exception))
 
     def test_remote_tracking_ref_never_limits_history(self) -> None:
         """Remote-tracking refs never limit history even when a configured remote exists."""

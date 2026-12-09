@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import subprocess  # nosec B404 - fixed Git commands in disposable fixture repositories.
 import tempfile
 import unittest
 import unittest.mock
@@ -12,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from scripts import upstream_lint, upstream_lint_fate_refs
-from tests.helpers import isolated_git_environment
+from tests.helpers import run_git
 
 MAK = "tests/fate/filter-video.mak"
 REF = "tests/ref/fate/filter-find_rect-"
@@ -102,6 +101,60 @@ class AcceptedTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(upstream_lint_fate_refs.accepted(command))
 
+    def test_run_with_shell_text_or_quoted_arguments_is_rejected(self) -> None:
+        """A test program run passes only with plain arguments, no operator or quote."""
+        for command in (
+            "run libavutil/tests/x$(EXESUF) || true",
+            "run libavutil/tests/x$(EXESUF)||true",
+            "run libavutil/tests/x$(EXESUF) a; true",
+            "run libavutil/tests/x$(EXESUF) &",
+            "run libswscale/tests/sws_ops$(EXESUF) | do_md5sum",
+            "run tools/qt-faststart$(EXESUF) a b > /dev/null",
+            'run libavutil/tests/x$(EXESUF) "a b"',
+            "run libavutil/tests/x$(EXESUF) $$(cat f)",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+
+    def test_exit_status_test_must_end_the_command_and_expect_failure(self) -> None:
+        """Only one command then a last `; test $$? -eq N` (N not 0) or `-ne 0` counts."""
+        for command in (
+            "ffprobe -i x; printf '%s' ' test $$? -eq 0' >/dev/null",
+            "ffprobe -i x; printf '%s' ' test $$? -eq 1' >/dev/null",
+            'ffprobe x; echo "; test $$? -eq 1"',
+            "ffprobe x; echo \\; test $$? -eq 1",
+            "ffprobe x; test $$? -eq 1 || true",
+            "ffprobe x; test $$? -eq 1 # note",
+            "ffprobe x # ; test $$? -eq 1",
+            "ffprobe 'x; test $$? -eq 1",
+            "ffprobe x; test $$? -ne 0 \\",
+            "ffprobe x && test $$? -eq 1",
+            "ffprobe x | cat; test $$? -eq 1",
+            "ffprobe x; true; test $$? -eq 1",
+            "; test $$? -ne 0",
+            "ffprobe x; test $$? -eq 0",
+            "ffprobe x; test $$? -ne 1",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+
+    def test_real_exit_status_and_run_shapes_stay_accepted(self) -> None:
+        """FFmpeg master shapes, joined continuations and quoted separators stay accepted."""
+        for command in (
+            "run libswresample/tests/swresample_resample_realloc$(EXESUF)",
+            "run libavutil/tests/x$(EXESUF) -n 3 a=b $(TARGET_SAMPLES)/f.mkv",
+            "run libavutil/tests/x$(EXESUF) a; test $$? -ne 0",
+            "ffmpeg -i $(TARGET_SAMPLES)/mkv/tta.mkv -c:v copy -f null -; test $$? -eq 69",
+            "ffmpeg -threads 1 -c:v libastcenc -f ktx - ;  test $$? -ne 0",
+            'ffmpeg -bsf:v "jpegapp=sidecar=00000000" -f null -;  test $$? -ne 0',
+            'x 489 "\\0177\\0370\\0000" ; test $$? -ne 0',
+            "ffmpeg -i 'a;b' -f null -; test $$? -ne 0",
+            "ffmpeg -metadata title=a\\;b -f null -; test $$? -ne 0",
+            'ffmpeg -metadata "title=a\\"b;c" -f null -; test $$? -ne 0',
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(upstream_lint_fate_refs.accepted(command))
+
 
 class FindingsTest(unittest.TestCase):
     """Report each empty reference whose command variants are not all accepted."""
@@ -141,40 +194,13 @@ class FateRefsStepTest(unittest.TestCase):
     """Run the fate-refs step on disposable Git trees shaped like pull 25724."""
 
     def setUp(self) -> None:
-        """Create an isolated template-less Git repository with the probe command line."""
+        """Create a disposable Git repository holding the probe command line."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name) / "tree"
-        self.root.mkdir()
-        template = Path(directory.name) / "template"
-        template.mkdir()
-        self.git("init", "-q", f"--template={template}")
+        self.root = Path(directory.name)
+        run_git(self.root, "init", "-q")
         self.write(MAK, METADATA)
         self.base = self.commit("fate: initial fixture")
-
-    def git(self, *args: str) -> str:
-        """Run bounded Git commands with isolated environment and disabled signing."""
-        result = subprocess.run(  # nosec B603 B607 - fixed Git, fixture-only arguments.
-            [
-                "git",
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "-c",
-                "core.hooksPath=/dev/null",
-                *args,
-            ],
-            cwd=self.root,
-            env=isolated_git_environment(),
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
-        return result.stdout
 
     def write(self, name: str, source: str) -> None:
         """Write one UTF-8 file inside the disposable repository."""
@@ -184,9 +210,9 @@ class FateRefsStepTest(unittest.TestCase):
 
     def commit(self, subject: str) -> str:
         """Stage and commit all fixture edits and return the head revision."""
-        self.git("add", "-A", ".")
-        self.git("commit", "-qm", subject)
-        return self.git("rev-parse", "HEAD").strip()
+        run_git(self.root, "add", "-A", ".")
+        run_git(self.root, "commit", "-qm", subject)
+        return run_git(self.root, "rev-parse", "HEAD")
 
     def submit(self) -> str:
         """Commit the submitted pull 25724 shape: ffprobe CMDs, discard refs empty."""

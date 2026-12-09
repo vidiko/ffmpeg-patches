@@ -27,8 +27,8 @@ multi-file variables are reported unresolved, and audio PCM decoders are not che
 
 The fate-refs step fails when a commit adds or empties a tests/ref/fate file whose CMD can
 exit 0 after an error (ffprobe, or ffmpeg to the null muxer). It accepts a test program run
-by path and a command with an explicit `test $$? -eq N` or `-ne N`; a test with no direct
-CMD line (template-made) is reported too.
+by path with plain arguments, and one command ending in `; test $$? -eq N` (N not 0) or
+`-ne 0`; a test with no direct CMD line (template-made) is reported too.
 
 The regression-test step fails when a commit whose subject or body, outside its
 Signed-off-by lines, says fix, fixes or fixed or names a defect (bug,

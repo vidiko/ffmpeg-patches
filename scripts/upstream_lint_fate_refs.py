@@ -3,7 +3,8 @@
 """Flag empty FATE references whose test command can exit 0 after an error.
 
 An empty reference compares no output, so only the exit status decides the test. This is an
-allow-list: a test program run by path, or a command with an explicit `test $$? -eq|-ne N`.
+allow-list: a test program run by path with plain arguments, or one command followed by a last
+top-level `; test $$? -eq N` (N not 0) or `; test $$? -ne 0`, which expects a failure.
 Every other form is a finding, ffprobe and bare ffmpeg to the null muxer included.
 """
 
@@ -12,20 +13,69 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
-TEST_PROGRAM = re.compile(r"^(?:\$\(TARGET_PATH\)/)?(?:lib[a-z0-9_]+|tools|tests)/\S+$")
-EXIT_STATUS_TEST = re.compile(r"(?:^|[\s;(])test \$\$\? -(?:eq|ne) \d+(?![\w])")
+TEST_PROGRAM = re.compile(
+    r"(?:\$\(TARGET_PATH\)/)?(?:lib[a-z0-9_]+|tools|tests)/(?:[A-Za-z0-9_./-]|\$\([A-Za-z0-9_]+\))+"
+)
+PLAIN_ARGUMENT = re.compile(r"(?:[A-Za-z0-9_./=:+,@%-]|\$\([A-Za-z0-9_]+\))+")
+EXIT_STATUS_TEST = re.compile(r"\s*test \$\$\? -(?P<op>eq|ne) (?P<code>\d+)\s*")
+SCAN_START = ("", False)
 ADVICE = (
     "compare output the success path must produce, such as framecrc with -xerror, "
     "or test the exit status"
 )
 
 
+def _scan_step(state: tuple[str, bool], char: str) -> tuple[str, bool]:
+    """Advance the (open quote, pending backslash) state of a shell word scan by one character."""
+    quote, escaped = state
+    if escaped or (quote == "'" and char != "'"):
+        return quote, False
+    if char == "\\":
+        return quote, True
+    if char in "'\"" and quote in ("", char):
+        return ("" if quote else char), False
+    return quote, False
+
+
+def _separators(command: str) -> list[tuple[int, str]] | None:
+    """Return each unquoted, unescaped ; | & and its index, or None for an unquoted #."""
+    state = SCAN_START
+    found = []
+    for index, char in enumerate(command):
+        if state == SCAN_START and char in "#;|&":
+            if char == "#":
+                return None
+            found.append((index, char))
+        state = _scan_step(state, char)
+    return found
+
+
+def _test_program_run(tokens: Sequence[str]) -> bool:
+    """Return True for `run <test program path>` followed by plain arguments only."""
+    return (
+        len(tokens) >= 2
+        and tokens[0] == "run"
+        and TEST_PROGRAM.fullmatch(tokens[1]) is not None
+        and all(PLAIN_ARGUMENT.fullmatch(token) for token in tokens[2:])
+    )
+
+
+def _expects_failure(command: str) -> bool:
+    """Return True for one command then a last `; test $$?` that a zero exit status fails."""
+    separators = _separators(command)
+    if separators is None or [char for _, char in separators] != [";"]:
+        return False
+    cut = separators[-1][0]
+    match = EXIT_STATUS_TEST.fullmatch(command, cut + 1)
+    if not command[:cut].strip() or match is None:
+        return False
+    code = int(match["code"])
+    return code != 0 if match["op"] == "eq" else code == 0
+
+
 def accepted(command: str) -> bool:
     """Return True when an empty reference cannot hide an error of this command."""
-    tokens = command.split()
-    if len(tokens) >= 2 and tokens[0] == "run" and TEST_PROGRAM.match(tokens[1]):
-        return True
-    return EXIT_STATUS_TEST.search(command) is not None
+    return _test_program_run(command.split()) or _expects_failure(command)
 
 
 def _label(command: str) -> str:

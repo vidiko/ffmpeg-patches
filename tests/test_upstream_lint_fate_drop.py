@@ -86,6 +86,41 @@ class RecordTest(unittest.TestCase):
             with self.subTest(pts=pts):
                 self.assertFalse(upstream_lint_fate_drop.keeps_after_drop(pts))
 
+    def test_reference_over_the_record_bound_is_an_error(self) -> None:
+        """A reference over MAX_RECORD_LINES lines raises; it is never judged cut short."""
+        bound = upstream_lint_fate_drop.MAX_RECORD_LINES
+        over = probe_ref(*range(bound), bound + 1)
+        for check in (
+            upstream_lint_fate_drop.record_pts,
+            lambda text: upstream_lint_fate_drop.findings(
+                {"a-discard": text}, FindingsTest.COMMANDS
+            ),
+        ):
+            with self.subTest(check=check):
+                with self.assertRaises(ValueError) as caught:
+                    check(over)
+                self.assertIn(f"over the {bound}-line bound", str(caught.exception))
+
+    def test_reference_at_the_record_bound_is_read_whole(self) -> None:
+        """A reference of exactly MAX_RECORD_LINES lines keeps its gap at the last record."""
+        bound = upstream_lint_fate_drop.MAX_RECORD_LINES
+        try:
+            pts = upstream_lint_fate_drop.record_pts(probe_ref(*range(bound - 1), bound))
+        except ValueError as error:
+            self.fail(f"a reference of exactly {bound} lines was refused: {error}")
+        else:
+            self.assertEqual((len(pts), pts[-1]), (bound, bound))
+            self.assertTrue(upstream_lint_fate_drop.keeps_after_drop(pts))
+
+    def test_smallest_step_is_computed_once(self) -> None:
+        """The gap check takes the smallest positive step once, not once per step."""
+        with unittest.mock.patch.object(
+            upstream_lint_fate_drop, "min", side_effect=min, create=True
+        ) as counted:
+            self.assertFalse(upstream_lint_fate_drop.keeps_after_drop(list(range(1000))))
+            self.assertTrue(upstream_lint_fate_drop.keeps_after_drop([*range(1000), 1001]))
+        self.assertEqual(counted.call_count, 2)
+
     def test_drop_mode_reads_discard_and_drop_options(self) -> None:
         """discard or drop set to 1, true, yes or on marks a drop-mode command."""
         for command in ("a,find_rect=discard=1", "x:drop=true", "f=o:discard=yes -c:v", "drop=on"):
@@ -203,6 +238,18 @@ class FateDropStepTest(unittest.TestCase):
         result = self.step(self.base, head)
         self.assertEqual(result.rc, 0, result.output)
         self.assertIn("no drop-mode FATE reference added or changed", result.output)
+
+    def test_reference_over_the_record_bound_is_rc_2(self) -> None:
+        """A drop-mode reference over the bound, gap after the bound, is an rc 2 limit error."""
+        bound = upstream_lint_fate_drop.MAX_RECORD_LINES
+        head = self.pulled(PADDED, probe_ref(*range(bound), bound + 1))
+        try:
+            result = self.step(self.base, head)
+        except ValueError as error:
+            self.fail(f"the limit error escaped the step collector: {error}")
+        else:
+            self.assertEqual(result.rc, 2, result.output)
+            self.assertIn(f"over the {bound}-line bound", result.output)
 
     def test_deleted_drop_reference_is_out_of_scope(self) -> None:
         """Deleting the drop-mode references leaves nothing to check."""

@@ -4,7 +4,8 @@
 
 An empty reference compares no output, so only the exit status decides the test. This is an
 allow-list: a test program run by path with plain arguments, or one command followed by a last
-top-level `; test $$? -eq N` (N not 0) or `; test $$? -ne 0`, which expects a failure.
+top-level `; test $$? -eq N` (N not 0) or `; test $$? -ne 0`, which expects a failure; that
+command starts with a plain command word, so no `!`, grouping or shell reserved word.
 Every other form is a finding, ffprobe and bare ffmpeg to the null muxer included.
 """
 
@@ -17,6 +18,28 @@ TEST_PROGRAM = re.compile(
     r"(?:\$\(TARGET_PATH\)/)?(?:lib[a-z0-9_]+|tools|tests)/(?:[A-Za-z0-9_./-]|\$\([A-Za-z0-9_]+\))+"
 )
 PLAIN_ARGUMENT = re.compile(r"(?:[A-Za-z0-9_./=:+,@%-]|\$\([A-Za-z0-9_]+\))+")
+COMMAND_WORD = re.compile(r"(?:[A-Za-z0-9_./-]|\$\([A-Za-z0-9_]+\))+")
+RESERVED_WORDS = frozenset(
+    (
+        "case",
+        "coproc",
+        "do",
+        "done",
+        "elif",
+        "else",
+        "esac",
+        "fi",
+        "for",
+        "function",
+        "if",
+        "in",
+        "select",
+        "then",
+        "time",
+        "until",
+        "while",
+    )
+)
 EXIT_STATUS_TEST = re.compile(r"\s*test \$\$\? -(?P<op>eq|ne) (?P<code>\d+)\s*")
 SCAN_START = ("", False)
 ADVICE = (
@@ -60,14 +83,20 @@ def _test_program_run(tokens: Sequence[str]) -> bool:
     )
 
 
+def _plain_command_word(word: str) -> bool:
+    """Return True for a command name that cannot negate, group or open a shell construct."""
+    return COMMAND_WORD.fullmatch(word) is not None and word not in RESERVED_WORDS
+
+
 def _expects_failure(command: str) -> bool:
-    """Return True for one command then a last `; test $$?` that a zero exit status fails."""
+    """Return True for one plain command then a last `; test $$?` that a zero exit status fails."""
     separators = _separators(command)
     if separators is None or [char for _, char in separators] != [";"]:
         return False
     cut = separators[-1][0]
+    head = command[:cut].split()
     match = EXIT_STATUS_TEST.fullmatch(command, cut + 1)
-    if not command[:cut].strip() or match is None:
+    if not head or not _plain_command_word(head[0]) or match is None:
         return False
     code = int(match["code"])
     return code != 0 if match["op"] == "eq" else code == 0

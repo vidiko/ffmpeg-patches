@@ -138,6 +138,44 @@ class AcceptedTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(upstream_lint_fate_refs.accepted(command))
 
+    def test_status_negation_before_exit_status_test_is_rejected(self) -> None:
+        """A negated command turns exit 0 after an error into the failure the test expects."""
+        for command in (
+            "! ffprobe -i x; test $$? -ne 0",
+            "  ! ffprobe -i x; test $$? -ne 0",
+            "!ffprobe -i x; test $$? -ne 0",
+            "! ffmpeg -i a.mkv -f null -; test $$? -eq 1",
+            "( ! ffprobe -i x ); test $$? -ne 0",
+            "time ! ffprobe -i x; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+
+    def test_exit_status_head_must_start_with_a_plain_command_word(self) -> None:
+        """Reserved words, assignments and quoted or substituted names cannot start the command."""
+        for command in (
+            "if ffprobe -i x; test $$? -ne 0",
+            "while ffprobe -i x; test $$? -ne 0",
+            "A=1 ffprobe -i x; test $$? -ne 0",
+            '"ffprobe" -i x; test $$? -ne 0',
+            "$$(false) -i x; test $$? -ne 0",
+            "\\! ffprobe -i x; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command))
+
+    def test_plain_command_heads_stay_accepted(self) -> None:
+        """Plain command names, with make references or leading spaces, keep the exit form."""
+        for command in (
+            "ffprobe -i x; test $$? -ne 0",
+            "  ffmpeg -i $(TARGET_SAMPLES)/a.mkv -c:v copy -f null -; test $$? -eq 69",
+            "$(TARGET_PATH)/ffprobe -i x; test $$? -ne 0",
+            'run_with_patched_temp "$(A)" "$(B)" mov; test $$? -ne 0',
+            "ffprobe$(PROGSSUF)$(EXESUF) -i x; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(upstream_lint_fate_refs.accepted(command))
+
     def test_real_exit_status_and_run_shapes_stay_accepted(self) -> None:
         """FFmpeg master shapes, joined continuations and quoted separators stay accepted."""
         for command in (

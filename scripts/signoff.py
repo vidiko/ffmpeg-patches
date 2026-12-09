@@ -15,9 +15,11 @@ control-character comment prefix that starts no message line. The commit-msg pat
 judges the message Git will store the same way: it applies Git's cleanup for
 commit.cleanup (unset: strip with an editor, whitespace without; scissors cuts only
 with an editor) with Git's effective comment prefix (the last core.commentChar, or
-core.commentString on Git 2.45 and later, last set wins). A --cleanup option is
-invisible to the hook: with an editor the default applies, and without one
-(GIT_EDITOR=:) a message passes only when every cleanup mode stores it signed.
+core.commentString on Git 2.45 and later, last set wins). A --cleanup option never
+reaches the hook: with commit.cleanup set it judges that mode, with an editor and no
+setting the default, and without either (GIT_EDITOR=:) a message passes only when
+every cleanup mode stores it signed. A --cleanup overriding commit.cleanup is refused
+by the pre-push check, which reads the stored message.
 
 Introduced commits are reachable from the pushed tip and absent from the branch
 and tag tips the push destination advertises. The caller reads tips with one git

@@ -532,6 +532,18 @@ class MessageTest(GitFixture):
         head = self.git("rev-parse", "HEAD")
         self.assertIsNone(signoff.check_commits(head, base, str(self.root)))
 
+    def test_push_check_refuses_cleanup_option_overriding_configured_cleanup(self) -> None:
+        """--cleanup=verbatim over commit.cleanup=strip passes commit-msg; pre-push refuses it."""
+        base = self.commit("base")
+        result = self._run_file_commit(TRAILING_COMMENT, "verbatim", ("commit.cleanup=strip",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        head = self.git("rev-parse", "HEAD")
+        self.assertIn("# trailing comment", self.git("log", "-1", "--format=%B"))
+        self.assertEqual(
+            signoff.check_commits(head, base, str(self.root)),
+            f"commit {head}: {signoff.REASON_MISSING}",
+        )
+
     def test_file_commit_with_auto_comment_prefix_is_judged(self) -> None:
         """Without an editor, commentChar=auto strips no line, so the hook judges the kept text."""
         base = self.commit("base")

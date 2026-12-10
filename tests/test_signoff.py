@@ -609,6 +609,35 @@ class MessageTest(GitFixture):
                 self.assertEqual(self.git("log", "-1", "--format=%B"), head_text.strip())
                 self.assertIsNone(signoff.check_commits(head, base, str(self.root)))
 
+    def test_editor_commit_refuses_signoff_below_a_literal_scissors_line(self) -> None:
+        """The hook refuses a sign-off below a literal cut that Git would keep."""
+        base = self.commit("base")
+        for mode in ("strip", "default"):
+            with self.subTest(mode=mode):
+                self.git("reset", "-q", "--hard", base)
+                result = self._run_editor_commit("commit.cleanup", mode, SCISSORS_BELOW)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.git("rev-parse", "HEAD"), base)
+                self.git("config", "core.hooksPath", str(self.root / "empty-hooks"))
+                result = self._run_editor_commit("commit.cleanup", mode, SCISSORS_BELOW, hook=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                head = self.git("rev-parse", "HEAD")
+                self.assertIsNone(signoff.check_commits(head, base, str(self.root)))
+
+    def test_push_check_refuses_signoff_above_a_literal_scissors_line(self) -> None:
+        """The push check refuses a sign-off followed by text Git kept below a literal cut."""
+        base = self.commit("base")
+        result = self._run_editor_commit("commit.cleanup", "strip", SCISSORS_ABOVE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        head = self.git("rev-parse", "HEAD")
+        stored = self.git("log", "-1", "--format=%B")
+        self.assertNotIn(SCISSORS, stored)
+        self.assertIn("ordinary closing paragraph", stored)
+        self.assertEqual(
+            signoff.check_commits(head, base, str(self.root)),
+            f"commit {head}: {signoff.REASON_MISSING}",
+        )
+
     def _run_editor_commit(
         self,
         config_key: str,

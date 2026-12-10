@@ -20,6 +20,8 @@ reaches the hook: with commit.cleanup set it judges that mode, with an editor an
 setting the default, and without either (GIT_EDITOR=:) a message passes only when
 every cleanup mode stores it signed. A --cleanup overriding commit.cleanup is refused
 by the pre-push check, which reads the stored message.
+Commit-msg cannot distinguish a literal scissors line typed in the editor from a -v cut,
+so if Git keeps the text below it, commit-msg or pre-push catches a sign-off failure.
 
 Introduced commits are reachable from the pushed tip and absent from the branch
 and tag tips the push destination advertises. The caller reads tips with one git
@@ -310,7 +312,8 @@ def _cut_at_scissors(message: str, prefix: str) -> str:
 
 def _cleaned(message: str, cleanup: str, editor: bool, prefix: str) -> str:
     """Return the message Git stores after one cleanup (sequencer.c cleanup_message)."""
-    # With an editor Git writes the scissors line only where it cuts (scissors mode or verbose).
+    # A literal scissors line looks like Git's -v cut. If Git keeps the text below,
+    # commit-msg or pre-push catches a sign-off failure.
     if editor:
         message = _cut_at_scissors(message, prefix)
     if cleanup == "none":

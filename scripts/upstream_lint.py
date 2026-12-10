@@ -1666,6 +1666,13 @@ def _fate_deps(tree: Path, base: str, head: str) -> Step:
     return _fate_summary(report, rc)
 
 
+def _fate_file_commands(parsed: FateFile) -> dict[str, list[str]]:
+    """Map each parsed target to its CMD texts in entry order."""
+    return {
+        target: [entry.command for entry in entries] for target, entries in parsed.commands.items()
+    }
+
+
 def _fate_commands(tree: Path, head: str) -> dict[str, list[str]]:
     """Map every direct FATE target at head to the CMD texts of its variants."""
     commands: dict[str, list[str]] = {}
@@ -1677,8 +1684,8 @@ def _fate_commands(tree: Path, head: str) -> dict[str, list[str]]:
         if macros is None and parsed.needs_macros:
             macros = _fate_macros(_git(tree, "show", f"{head}:tests/Makefile"))
             parsed = _fate_parse(source, macros)
-        for target, entries in parsed.commands.items():
-            commands.setdefault(target, []).extend(entry.command for entry in entries)
+        for target, variants in _fate_file_commands(parsed).items():
+            commands.setdefault(target, []).extend(variants)
     return commands
 
 

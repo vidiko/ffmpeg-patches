@@ -7,6 +7,8 @@ allow-list: a test program run by path with plain arguments, or one command foll
 top-level `; test $$? -eq N` (N not 0) or `; test $$? -ne 0`, which expects a failure; that
 command starts with a function tests/fate-run.sh defines or a program path, so no `!`,
 grouping or shell builtin such as exec or exit.
+Make references other than harness placeholders must be expanded; any left over, or any whose
+variable is assigned in a form the parser does not read, are findings.
 Every other form is a finding, ffprobe and bare ffmpeg to the null muxer included.
 """
 
@@ -16,11 +18,20 @@ import re
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 
-TEST_PROGRAM = re.compile(
-    r"(?:\$\(TARGET_PATH\)/)?(?:lib[a-z0-9_]+|tools|tests)/(?:[A-Za-z0-9_./-]|\$\([A-Za-z0-9_]+\))+"
+# FATE harness paths and suffixes; tests/Makefile sets FFMPEG.
+HARNESS_VARIABLES = frozenset({"TARGET_PATH", "TARGET_SAMPLES", "EXESUF", "PROGSSUF", "FFMPEG"})
+# Capture a flat name in the lookahead, then consume its exact reference spelling.
+MAKE_DOLLAR = re.compile(
+    r"\$\$|\$(?:(?=[({]?((?<=\()[^()]*(?=\))|(?<=\{)[^{}]*(?=\})|(?<=\$)[^$({]))"
+    r"(?:\(\1\)|\{\1\}|\1)|[({])"
 )
-PLAIN_ARGUMENT = re.compile(r"(?:[A-Za-z0-9_./=:+,@%-]|\$\([A-Za-z0-9_]+\))+")
-COMMAND_WORD = re.compile(r"(?:[A-Za-z0-9_./-]|\$\([A-Za-z0-9_]+\))+")
+MAKE_PLACEHOLDER = r"(?:\$\([A-Za-z0-9_]+\)|\$\{[A-Za-z0-9_]+\})"
+TEST_PROGRAM = re.compile(
+    r"(?:\$(?:\(TARGET_PATH\)|\{TARGET_PATH\})/)?"
+    rf"(?:lib[a-z0-9_]+|tools|tests)/(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})+"
+)
+PLAIN_ARGUMENT = re.compile(rf"(?:[A-Za-z0-9_./=:+,@%-]|{MAKE_PLACEHOLDER})+")
+COMMAND_WORD = re.compile(rf"(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})+")
 FUNCTION_DEFINITION = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)", re.MULTILINE)
 EXIT_STATUS_TEST = re.compile(r"\s*test \$\$\? -(?P<op>eq|ne) (?P<code>\d+)\s*")
 SCAN_START = ("", False)
@@ -91,6 +102,11 @@ def _expects_failure(command: str, functions: AbstractSet[str]) -> bool:
 
 def accepted(command: str, functions: AbstractSet[str]) -> bool:
     """Return True when an empty reference cannot hide an error of this command."""
+    if any(
+        match[0] != "$$" and match[1] not in HARNESS_VARIABLES
+        for match in MAKE_DOLLAR.finditer(command)
+    ):
+        return False
     return _test_program_run(command.split()) or _expects_failure(command, functions)
 
 

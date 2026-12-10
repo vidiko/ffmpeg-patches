@@ -14,10 +14,11 @@ from collections.abc import Callable, Mapping
 from itertools import product
 from pathlib import Path
 
-from scripts import upstream_lint
+from scripts import upstream_lint, upstream_lint_fate_refs
 from scripts.upstream_lint_fate_refs import accepted, findings
 
 FIXTURE = Path(__file__).parent / "fixtures/fate_refs/real_forms.mak"
+EXIT_FIXTURE = FIXTURE.with_name("real_exit_forms.mak")
 FUNCTIONS = frozenset({"run", "ffmpeg", "run_with_patched_temp"})
 STATUSES = (0, 1, 69)
 EQ_69 = "; test $$? -eq 69"
@@ -209,8 +210,20 @@ class FateRefsFormsTest(unittest.TestCase):
                 with self.subTest(target=target, command=command):
                     self.assertIsNone(_unsafe_verdict(command, {}))
 
-    # CodeRabbit finding 4864993698 tracks expansion before the empty-reference check.
-    @unittest.expectedFailure
+    def test_real_exit_status_forms_stay_accepted(self) -> None:
+        """Keep all captured FFmpeg exit-status commands accepted after expansion."""
+        commands = _file_commands(EXIT_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual(sum(map(len, commands.values())), 13)
+        for option in ("skip_threshold", "skip_factor"):
+            target = f"fate-mpeg2-seq-end-{option.replace('_', '-')}"
+            self.assertIn(f"-{option}", commands[target][0].split())
+        for target, variants in commands.items():
+            for command in variants:
+                with self.subTest(target=target, command=command):
+                    self.assertTrue(accepted(command, FUNCTIONS))
+                    names = {name for name in MAKE_TOKEN.findall(command) if name}
+                    self.assertLessEqual(names, upstream_lint_fate_refs.HARNESS_VARIABLES)
+
     def test_variable_values_are_expanded_before_the_check(self) -> None:
         """Require findings for unsafe assignments and preserve the intent of accepted values."""
         fixture = FIXTURE.read_text(encoding="utf-8")
@@ -233,11 +246,15 @@ class FateRefsFormsTest(unittest.TestCase):
             + target_assignment
             + "fate-b: CMD = run tests/api/x$(EXESUF) $(ARGS)\n"
         )
-        unsafe_commands = _file_commands(both_scopes)
+        for reference in ("$(ARGS)", "${ARGS}"):
+            with self.subTest(reference=reference):
+                unsafe_commands = _file_commands(both_scopes.replace("$(ARGS)", reference))
+                self.assertEqual(set(unsafe_commands), {"fate-a", "fate-b"})
+                reports = findings(("a", "b"), unsafe_commands, FUNCTIONS)
+                self.assertEqual([item.split(":", 1)[0] for item in reports], ["fate-a", "fate-b"])
+                self.assertEqual(unsafe_commands["fate-a"], ["run tests/api/x$(EXESUF) ; true"])
+                self.assertEqual(unsafe_commands["fate-b"], ["run tests/api/x$(EXESUF) || true"])
         target_commands = _file_commands(target_assignment)
-        self.assertEqual(set(unsafe_commands), {"fate-a", "fate-b"})
         self.assertEqual(set(target_commands), {"fate-a"})
-        reports = findings(("a", "b"), unsafe_commands, FUNCTIONS)
         target_reports = findings(("a",), target_commands, FUNCTIONS)
-        self.assertEqual([item.split(":", 1)[0] for item in reports], ["fate-a", "fate-b"])
         self.assertEqual([item.split(":", 1)[0] for item in target_reports], ["fate-a"])

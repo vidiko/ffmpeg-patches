@@ -306,6 +306,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.process_group import kill_process_group  # noqa: E402
+from scripts.upstream_lint_fate_refs import HARNESS_VARIABLES, MAKE_DOLLAR  # noqa: E402
 from scripts.upstream_lint_fate_refs import fate_functions as _fate_functions  # noqa: E402
 from scripts.upstream_lint_fate_refs import findings as _fate_ref_findings  # noqa: E402
 
@@ -974,6 +975,9 @@ def _mechanical(tree: Path, base: str, head: str) -> Step:
     return Step("developer.texi", int(findings > 0), "\n".join(reports))
 
 
+FATE_ASSIGN_MODIFIERS = r"(?:(?:override|export|private|unexport)\s+)*"
+FATE_ASSIGNMENT = rf"{FATE_ASSIGN_MODIFIERS}([^\s$:=]+?)\s*(?::{{1,3}}=|[+?!]?=)"
+FATE_ASSIGNMENT_SHAPE = re.compile(rf"^(?:{FATE_ASSIGNMENT}|.+?:(?!=)\s*{FATE_ASSIGNMENT})")
 FATE_PATTERNS = (
     ("variable", re.compile(r"^([A-Z][A-Z0-9_]*)\s*(\+=|:=|=)\s*(.*)$")),
     ("registration", re.compile(r"^([A-Z][A-Z0-9_]*)-(\$\(.+?|yes)\s*\+=\s*(.*)$")),
@@ -981,8 +985,9 @@ FATE_PATTERNS = (
     ("open", re.compile(r"^(?:ifeq|ifneq|ifdef|ifndef)\b.*$")),
     ("else", re.compile(r"^else\b.*$")),
     ("close", re.compile(r"^endif\s*(?:#.*)?$")),
-    ("define", re.compile(r"^define\s+\S+.*$")),
+    ("define", re.compile(rf"^{FATE_ASSIGN_MODIFIERS}define\s+([^\s:=]+).*$")),
     ("endef", re.compile(r"^endef\s*(?:#.*)?$")),
+    ("target-variable", re.compile(r"^(.+?)\s*:\s*([A-Z][A-Z0-9_]*)\s*(\+=|:=|=)\s*(.*)$")),
 )
 FATE_VARIABLE = re.compile(r"\$\(([A-Z][A-Z0-9_]*)\)")
 FATE_TOKEN_BUDGET = 4096
@@ -1023,10 +1028,23 @@ class FateEntry:
 
 
 @dataclass
+class FateTargetValue:
+    """Target-specific tokens, assignment flavor and file-value dependencies."""
+
+    tokens: list[FateToken]
+    simple: bool
+    inherit: bool
+    reads: frozenset[str]
+
+
+@dataclass
 class FateFile:
     """File-local variable state, registrations, commands and unexpanded templates."""
 
     variables: dict[str, list[FateToken]] = field(default_factory=dict)
+    targets: dict[str, dict[str, FateTargetValue]] = field(default_factory=dict)
+    unread: set[str] = field(default_factory=set)
+    variable_reads: dict[str, frozenset[str]] = field(default_factory=dict)
     registrations: dict[str, list[FateEntry]] = field(default_factory=dict)
     commands: dict[str, list[FateEntry]] = field(default_factory=dict)
     templates: list[FateLine] = field(default_factory=list)
@@ -1108,11 +1126,15 @@ def _fate_characters(tokens: list[FateToken]) -> int:
 
 
 def _fate_replace(
-    token: FateToken, variables: dict[str, list[FateToken]], remaining: int, characters: int
+    token: FateToken,
+    variables: dict[str, list[FateToken]],
+    remaining: int,
+    characters: int,
+    embedded: re.Pattern[str],
 ) -> tuple[str, frozenset[int], int] | None:
     """Substitute embedded references only after checking token and character budgets."""
     parts, lines, cursor, cost, size = [], token.lines, 0, 1, 0
-    for match in FATE_VARIABLE.finditer(token.text):
+    for match in embedded.finditer(token.text):
         replacements = variables.get(match[1])
         if replacements is None:
             continue
@@ -1130,16 +1152,20 @@ def _fate_replace(
 
 
 def _fate_expand_token(
-    token: FateToken, variables: dict[str, list[FateToken]], remaining: int, characters: int
+    token: FateToken,
+    variables: dict[str, list[FateToken]],
+    remaining: int,
+    characters: int,
+    embedded: re.Pattern[str],
 ) -> tuple[list[FateToken], int] | None:
     """Expand one token's whole or embedded references within both remaining budgets."""
-    match = FATE_VARIABLE.fullmatch(token.text)
+    match = embedded.fullmatch(token.text)
     replacements = variables.get(match[1]) if match else None
     if replacements is not None:
         if len(replacements) > remaining or _fate_characters(replacements) > characters:
             return None
         return [FateToken(t.text, t.lines | token.lines) for t in replacements], len(replacements)
-    result = _fate_replace(token, variables, remaining, characters)
+    result = _fate_replace(token, variables, remaining, characters, embedded)
     if result is None:
         return None
     text, lines, cost = result
@@ -1152,14 +1178,16 @@ def _fate_expand_token(
 
 
 def _fate_expand_pass(
-    tokens: list[FateToken], variables: dict[str, list[FateToken]]
+    tokens: list[FateToken],
+    variables: dict[str, list[FateToken]],
+    embedded: re.Pattern[str] = FATE_VARIABLE,
 ) -> list[FateToken] | None:
     """Bound each expansion pass by tokens and characters while retaining provenance."""
     expanded: list[FateToken] = []
     spent = characters = 0
     for token in tokens:
         result = _fate_expand_token(
-            token, variables, FATE_TOKEN_BUDGET - spent, FATE_CHAR_BUDGET - characters
+            token, variables, FATE_TOKEN_BUDGET - spent, FATE_CHAR_BUDGET - characters, embedded
         )
         if result is None:
             return None
@@ -1176,10 +1204,17 @@ def _fate_expand(
     tokens: list[FateToken],
     variables: dict[str, list[FateToken]],
     overflows: set[int] | None = None,
+    *,
+    embedded: re.Pattern[str] = FATE_VARIABLE,
+    reads: set[str] | None = None,
 ) -> list[FateToken]:
     """Expand whole and embedded variables within eight passes and both size budgets."""
     for _ in range(8):
-        expanded = _fate_expand_pass(tokens, variables)
+        if reads is not None:
+            reads.update(
+                match[1] for token in tokens for match in embedded.finditer(token.text) if match[1]
+            )
+        expanded = _fate_expand_pass(tokens, variables, embedded)
         if expanded is None or any(t.text == "$(EXPANSION_OVER_BUDGET)" for t in tokens):
             if overflows is not None:
                 overflows.update(number for token in tokens for number in token.lines)
@@ -1294,12 +1329,44 @@ def _fate_branch(conditions: list[list[FateCondition]], kind: str, line: FateLin
             conditions[-1].append(_fate_condition(FateLine(tail, line.first, line.last)))
 
 
-def _fate_freeze(token: FateToken, variables: dict[str, list[FateToken]]) -> FateToken:
+def _fate_freeze(
+    token: FateToken, variables: dict[str, list[FateToken]], embedded: re.Pattern[str]
+) -> FateToken:
     """Freeze undefined references while retaining unresolved target syntax and provenance."""
-    text = FATE_VARIABLE.sub(
-        lambda match: match[0] if match[1] in variables else f"$(:={match[1]})", token.text
+    text = embedded.sub(
+        lambda match: (
+            match[0]
+            if not match[1]
+            or match[1] in variables
+            or (embedded is MAKE_DOLLAR and match[1] in HARNESS_VARIABLES)
+            else f"$(:={match[1]})"
+        ),
+        token.text,
     )
     return FateToken(text, token.lines)
+
+
+def _fate_simple_value(
+    parsed: FateFile, tokens: list[FateToken], embedded: re.Pattern[str] = FATE_VARIABLE
+) -> tuple[list[FateToken], frozenset[str]]:
+    """Expand a simple value now and keep the names that informed it."""
+    reads: set[str] = set()
+    tokens = _fate_expand(
+        tokens, parsed.variables, parsed.overflows, embedded=embedded, reads=reads
+    )
+    dependencies = frozenset(reads).union(*(parsed.variable_reads.get(name, ()) for name in reads))
+    return [_fate_freeze(token, parsed.variables, embedded) for token in tokens], dependencies
+
+
+def _fate_join_value(
+    parsed: FateFile, line: FateLine, name: str, previous: list[FateToken], tokens: list[FateToken]
+) -> list[FateToken]:
+    """Join assignment fragments within both expansion budgets."""
+    characters = _fate_characters(previous) + _fate_characters(tokens) + bool(previous and tokens)
+    if len(previous) + len(tokens) > FATE_TOKEN_BUDGET or characters > FATE_CHAR_BUDGET:
+        parsed.overflows.add(line.first)
+        return [FateToken(f"$({name})", frozenset({line.first}))]
+    return previous + tokens
 
 
 def _fate_assign(parsed: FateFile, line: FateLine, groups: tuple[str, ...]) -> None:
@@ -1311,15 +1378,57 @@ def _fate_assign(parsed: FateFile, line: FateLine, groups: tuple[str, ...]) -> N
         parsed.simple.add(name)
     tokens = _fate_tokens(value, line)
     if name in parsed.simple:
-        tokens = _fate_expand(tokens, parsed.variables, parsed.overflows)
-        tokens = [_fate_freeze(token, parsed.variables) for token in tokens]
+        tokens, reads = _fate_simple_value(parsed, tokens)
+        previous_reads = parsed.variable_reads.get(name, frozenset())
+        parsed.variable_reads[name] = reads | previous_reads if operator == "+=" else reads
+    else:
+        parsed.variable_reads.pop(name, None)
     previous = parsed.variables.get(name, []) if operator == "+=" else []
-    characters = _fate_characters(previous) + _fate_characters(tokens) + bool(previous and tokens)
-    if len(previous) + len(tokens) > FATE_TOKEN_BUDGET or characters > FATE_CHAR_BUDGET:
-        parsed.overflows.add(line.first)
-        tokens = [FateToken(f"$({name})", frozenset({line.first}))]
-        previous = []
-    parsed.variables[name] = previous + tokens
+    parsed.variables[name] = _fate_join_value(parsed, line, name, previous, tokens)
+
+
+def _fate_assign_target(parsed: FateFile, line: FateLine, groups: tuple[str, ...]) -> None:
+    """Record each literal FATE target assignment and flag ambiguous scopes."""
+    targets, name, operator, value = groups
+    tokens = _fate_tokens(value, line)
+    for target in _fate_expand(_fate_tokens(targets, line), parsed.variables, parsed.overflows):
+        if "%" in target.text or "$" in target.text:
+            parsed.unread.add(name)
+            continue
+        if not target.text.startswith("fate-"):
+            continue
+        values = parsed.targets.setdefault(target.text, {})
+        previous = values.get(name) if operator == "+=" else None
+        simple = operator == ":=" or (previous is not None and previous.simple)
+        inherit = operator == "+=" and (previous is None or previous.inherit)
+        assigned, reads = tokens, frozenset()
+        if simple:
+            assigned, reads = _fate_simple_value(parsed, tokens, MAKE_DOLLAR)
+        if previous is not None:
+            assigned = _fate_join_value(parsed, line, name, previous.tokens, assigned)
+            reads |= previous.reads
+        values[name] = FateTargetValue(assigned, simple, inherit, reads)
+
+
+def _fate_note_unread(
+    parsed: FateFile,
+    line: FateLine,
+    statement: tuple[str, tuple[str, ...]],
+    in_body: bool,
+    conditional: bool,
+) -> None:
+    """Flag names whose assignment value or applicability the parser cannot read."""
+    kind, groups = statement
+    if kind == "define":
+        parsed.unread.add(groups[0])
+    elif kind == "registration":
+        return
+    elif in_body or kind not in ("variable", "target-variable", "command"):
+        match = FATE_ASSIGNMENT_SHAPE.match(line.text)
+        if match:
+            parsed.unread.add(match[1] or match[2])
+    elif conditional and kind in ("variable", "target-variable"):
+        parsed.unread.add(groups[1] if kind == "target-variable" else groups[0])
 
 
 def _fate_record(
@@ -1332,6 +1441,8 @@ def _fate_record(
     kind, groups = statement
     if kind == "variable":
         _fate_assign(parsed, line, groups)
+    elif kind == "target-variable":
+        _fate_assign_target(parsed, line, groups)
     elif kind in ("registration", "command"):
         targets = groups[2] if kind == "registration" else groups[0]
         guard = _fate_expand(_fate_tokens(groups[1], line), parsed.variables, parsed.overflows)
@@ -1362,6 +1473,7 @@ def _fate_parse(source: str, macros: frozenset[str] = frozenset()) -> FateFile:
     for line in _fate_lines(source):
         statement = _fate_kind(line)
         kind, groups = statement
+        _fate_note_unread(parsed, line, statement, bool(depth), bool(conditions))
         if kind == "define":
             depth += 1
         elif kind == "endef":
@@ -1666,10 +1778,33 @@ def _fate_deps(tree: Path, base: str, head: str) -> Step:
     return _fate_summary(report, rc)
 
 
+def _fate_expand_command(entry: FateEntry, target: str, parsed: FateFile) -> str:
+    """Expand CMD with target values taking precedence over file values."""
+    unread = parsed.unread
+    target_values = parsed.targets.get(target, {})
+    unavailable = unread | {name for name, value in target_values.items() if value.reads & unread}
+    unread_file = {name for name, reads in parsed.variable_reads.items() if reads & unread}
+    variables = {
+        name: tokens
+        for name, tokens in parsed.variables.items()
+        if name not in HARNESS_VARIABLES and name not in unavailable and name not in unread_file
+    }
+    variables.update(
+        (name, (variables.get(name, []) if value.inherit else []) + value.tokens)
+        for name, value in target_values.items()
+        if name not in HARNESS_VARIABLES
+        and name not in unavailable
+        and not (value.inherit and name in unread_file)
+    )
+    tokens = _fate_expand(_fate_tokens(entry.command, entry.line), variables, embedded=MAKE_DOLLAR)
+    return " ".join(token.text for token in tokens)
+
+
 def _fate_file_commands(parsed: FateFile) -> dict[str, list[str]]:
-    """Map each parsed target to its CMD texts in entry order."""
+    """Map each parsed target to its expanded CMD texts in entry order."""
     return {
-        target: [entry.command for entry in entries] for target, entries in parsed.commands.items()
+        target: [_fate_expand_command(entry, target, parsed) for entry in entries]
+        for target, entries in parsed.commands.items()
     }
 
 

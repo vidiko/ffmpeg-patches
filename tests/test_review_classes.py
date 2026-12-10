@@ -54,10 +54,10 @@ class ReviewClassesTest(unittest.TestCase):
             review_classes.load_classes(self.path)
 
     def test_real_classes_and_check_references(self) -> None:
-        """Load 39 unique classes, confirm question endings, and resolve declared checks."""
+        """Load 40 unique classes, confirm question endings, and resolve declared checks."""
         classes = review_classes.load_classes()
-        self.assertEqual(len(classes), 39)
-        self.assertEqual(len({item["id"] for item in classes}), 39)
+        self.assertEqual(len(classes), 40)
+        self.assertEqual(len({item["id"] for item in classes}), 40)
         tree = ast.parse((ROOT / "scripts/upstream_lint.py").read_text(encoding="utf-8"))
         steps = {
             node.args[0].value

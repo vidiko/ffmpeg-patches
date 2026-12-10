@@ -1,0 +1,285 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Replay the fate-drop step on the FFmpeg pull 25724 discard tests and its record bounds."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+import unittest.mock
+from collections.abc import Callable
+from pathlib import Path
+
+from scripts import upstream_lint, upstream_lint_fate_drop
+from tests.helpers import run_git
+
+MAK = "tests/fate/filter-video.mak"
+REF = "tests/ref/fate/filter-find_rect-"
+METADATA = (
+    "FILTER_METADATA_COMMAND = ffprobe$(PROGSSUF)$(EXESUF) -of compact=p=0 "
+    "-show_entries frame=pts:frame_tags -bitexact -f lavfi\n"
+)
+OBJECT = "find_rect=object='$(TARGET_PATH)/tests/data/fate/find_rect_obj.pgm'"
+PADDED = "color=black:s=4x4:d=2:r=1,pad=8:8:0:0:white,pad=64:64:16:16:black,format=yuv420p"
+TAG = "|tag:lavfi.rect.x=16|tag:lavfi.rect.score=0.000000\n"
+HEADER = "#tb 0: 1/1\n#media_type 0: video\n#codec_id 0: rawvideo\n#dimensions 0: 64x64\n"
+DROPS = ("xmin-discard", "ymin-discard")
+CRC = "0,          {0},          {1},        1,    6144, 0x{2}\n"
+
+
+def probe(name: str, graph: str, options: str) -> str:
+    """Return one ffprobe metadata CMD line of a find_rect test."""
+    return (
+        f"fate-filter-find_rect-{name}: CMD = run $(FILTER_METADATA_COMMAND) "
+        f'"{graph},{OBJECT}{options}"\n'
+    )
+
+
+def framecrc(name: str, options: str) -> str:
+    """Return one framecrc -xerror CMD line of a find_rect test."""
+    return (
+        f"fate-filter-find_rect-{name}: CMD = framecrc -xerror -filter_complex "
+        f'"{PADDED},{OBJECT}{options}" -c:v rawvideo\n'
+    )
+
+
+def pull_head(found_graph: str) -> str:
+    """Return the find_rect block of pull 25724 with a chosen found-discard graph."""
+    return (
+        METADATA
+        + probe("found", PADDED, "")
+        + probe("found-discard", found_graph, ":discard=1")
+        + probe("xmin-nodiscard", PADDED, ":xmin=30:xmax=10:discard=0")
+        + framecrc("xmin-discard", ":xmin=30:xmax=10:discard=1")
+        + framecrc("ymin-discard", ":ymin=30:ymax=10:discard=1")
+    )
+
+
+def probe_ref(*pts: int) -> str:
+    """Return ffprobe compact records with the given pts values."""
+    return "".join(f"pts={value}{TAG}" for value in pts)
+
+
+class RecordTest(unittest.TestCase):
+    """Bound the reference records the step reads and the kept-after-drop rule."""
+
+    def test_probe_and_framecrc_records_are_read(self) -> None:
+        """ffprobe pts= records and framecrc stream 0 records give their pts in order."""
+        self.assertEqual(upstream_lint_fate_drop.record_pts(probe_ref(1, 2)), [1, 2])
+        crc = HEADER + CRC.format(0, 0, 1) + CRC.format(3, 3, 2)
+        self.assertEqual(upstream_lint_fate_drop.record_pts(crc), [0, 3])
+
+    def test_headers_other_streams_and_text_give_no_record(self) -> None:
+        """Header lines, stream 1 records and free text are not frame records."""
+        text = HEADER + "1, 0, 0, 1024, 4096, 0x3\nnpts=4\nframe pts=5 kept\n"
+        self.assertEqual(upstream_lint_fate_drop.record_pts(text), [])
+
+    def test_kept_after_drop_needs_a_late_first_frame_or_a_gap(self) -> None:
+        """A first pts above 0 or a pts gap shows a kept frame after a dropped one."""
+        for pts in ([1, 2], [0, 2, 3], [0, 1024, 3072], [5]):
+            with self.subTest(pts=pts):
+                self.assertTrue(upstream_lint_fate_drop.keeps_after_drop(pts))
+
+    def test_contiguous_or_empty_records_do_not_show_a_drop(self) -> None:
+        """Records from pts 0 without a gap, one frame at 0, and no records show none."""
+        for pts in ([], [0], [0, 1], [0, 512, 1024], [0, 0]):
+            with self.subTest(pts=pts):
+                self.assertFalse(upstream_lint_fate_drop.keeps_after_drop(pts))
+
+    def test_reference_over_the_record_bound_is_an_error(self) -> None:
+        """A reference over MAX_RECORD_LINES lines raises; it is never judged cut short."""
+        bound = upstream_lint_fate_drop.MAX_RECORD_LINES
+        over = probe_ref(*range(bound), bound + 1)
+        for check in (
+            upstream_lint_fate_drop.record_pts,
+            lambda text: upstream_lint_fate_drop.findings(
+                {"a-discard": text}, FindingsTest.COMMANDS
+            ),
+        ):
+            with self.subTest(check=check):
+                with self.assertRaises(ValueError) as caught:
+                    check(over)
+                self.assertIn(f"over the {bound}-line bound", str(caught.exception))
+
+    def test_reference_at_the_record_bound_is_read_whole(self) -> None:
+        """A reference of exactly MAX_RECORD_LINES lines keeps its gap at the last record."""
+        bound = upstream_lint_fate_drop.MAX_RECORD_LINES
+        try:
+            pts = upstream_lint_fate_drop.record_pts(probe_ref(*range(bound - 1), bound))
+        except ValueError as error:
+            self.fail(f"a reference of exactly {bound} lines was refused: {error}")
+        else:
+            self.assertEqual((len(pts), pts[-1]), (bound, bound))
+            self.assertTrue(upstream_lint_fate_drop.keeps_after_drop(pts))
+
+    def test_smallest_step_is_computed_once(self) -> None:
+        """The gap check takes the smallest positive step once, not once per step."""
+        with unittest.mock.patch.object(
+            upstream_lint_fate_drop, "min", side_effect=min, create=True
+        ) as counted:
+            self.assertFalse(upstream_lint_fate_drop.keeps_after_drop(list(range(1000))))
+            self.assertTrue(upstream_lint_fate_drop.keeps_after_drop([*range(1000), 1001]))
+        self.assertEqual(counted.call_count, 2)
+
+    def test_drop_mode_reads_discard_and_drop_options(self) -> None:
+        """discard or drop set to 1, true, yes or on marks a drop-mode command."""
+        for command in ("a,find_rect=discard=1", "x:drop=true", "f=o:discard=yes -c:v", "drop=on"):
+            with self.subTest(command=command):
+                self.assertTrue(upstream_lint_fate_drop.drop_mode([command]))
+        for command in ("discard=0", "nodiscard=1", "discard=10", "drop_frames=1", ""):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
+
+
+class FindingsTest(unittest.TestCase):
+    """Decide the change-level finding from drop-mode references."""
+
+    COMMANDS = {
+        "fate-a-discard": ["run x discard=1"],
+        "fate-b-discard": ["framecrc discard=1"],
+        "fate-c": ["run x discard=0"],
+    }
+
+    def test_no_kept_frame_after_a_drop_is_one_finding(self) -> None:
+        """Drop-mode references without a kept frame after a drop give one finding naming them."""
+        found = upstream_lint_fate_drop.findings(
+            {"b-discard": HEADER, "a-discard": probe_ref(0, 1), "c": probe_ref(3)}, self.COMMANDS
+        )
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0].startswith("fate-a-discard, fate-b-discard: "), found[0])
+
+    def test_one_reference_keeping_a_frame_after_a_drop_passes(self) -> None:
+        """One drop-mode reference with a late first frame clears the change."""
+        refs = {"a-discard": probe_ref(1, 2), "b-discard": HEADER}
+        self.assertEqual(upstream_lint_fate_drop.findings(refs, self.COMMANDS), [])
+
+    def test_no_drop_mode_reference_gives_no_finding(self) -> None:
+        """References of tests without a drop option, or without a command, are out of scope."""
+        refs = {"c": probe_ref(0, 1), "d": probe_ref(0)}
+        self.assertEqual(upstream_lint_fate_drop.findings(refs, self.COMMANDS), [])
+        self.assertEqual(upstream_lint_fate_drop.drop_tests(refs, self.COMMANDS), [])
+
+
+class FateDropStepTest(unittest.TestCase):
+    """Run the fate-drop step on disposable Git trees shaped like pull 25724."""
+
+    def setUp(self) -> None:
+        """Create a disposable Git repository holding the probe command line."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        run_git(self.root, "init", "-q")
+        self.write(MAK, METADATA)
+        self.base = self.commit("fate: initial fixture")
+
+    def write(self, name: str, source: str) -> None:
+        """Write one UTF-8 file inside the disposable repository."""
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+
+    def commit(self, subject: str) -> str:
+        """Stage and commit all fixture edits and return the head revision."""
+        run_git(self.root, "add", "-A", ".")
+        run_git(self.root, "commit", "-qm", subject)
+        return run_git(self.root, "rev-parse", "HEAD")
+
+    def pulled(self, found_graph: str, found_ref: str) -> str:
+        """Commit the pull 25724 find_rect shape with one found-discard variant."""
+        self.write(MAK, pull_head(found_graph))
+        self.write(f"{REF}found", probe_ref(0, 1))
+        self.write(f"{REF}found-discard", found_ref)
+        self.write(f"{REF}xmin-nodiscard", probe_ref(0, 1))
+        for name in DROPS:
+            self.write(f"{REF}{name}", HEADER)
+        return self.commit("fate/filter-video: add find_rect tests")
+
+    def step(self, base: str, head: str) -> upstream_lint.Step:
+        """Run the fate-drop step through the same error collector as the CLI."""
+        return upstream_lint._collect(
+            "fate-drop", lambda: upstream_lint._fate_drop(self.root, base, head)
+        )
+
+    def test_planted_25724_pull_head_fails(self) -> None:
+        """Pull head 7616987f6d: found-discard keeps pts 0 and 1, the other drops keep none."""
+        head = self.pulled(PADDED, probe_ref(0, 1))
+        result = self.step(self.base, head)
+        self.assertEqual(result.rc, 1, result.output)
+        first = result.output.splitlines()[0]
+        self.assertTrue(
+            first.startswith(
+                "fate-filter-find_rect-found-discard, fate-filter-find_rect-xmin-discard, "
+                "fate-filter-find_rect-ymin-discard: "
+            ),
+            first,
+        )
+        self.assertIn("3 drop-mode reference(s) checked, 1 finding(s)", result.output)
+
+    def test_tpad_head_keeping_frames_after_a_drop_passes(self) -> None:
+        """Pushed head 18f4d34efd: tpad=start=1 drops pts 0 and keeps pts 1 and 2."""
+        head = self.pulled(f"{PADDED},tpad=start=1", probe_ref(1, 2))
+        result = self.step(self.base, head)
+        self.assertEqual(result.rc, 0, result.output)
+        self.assertIn("3 drop-mode reference(s) checked, 0 finding(s)", result.output)
+
+    def test_fix_commit_on_the_pull_head_passes(self) -> None:
+        """The follow-up commit that only changes found-discard clears the range it starts."""
+        head = self.pulled(PADDED, probe_ref(0, 1))
+        self.write(MAK, pull_head(f"{PADDED},tpad=start=1"))
+        self.write(f"{REF}found-discard", probe_ref(1, 2))
+        fixed = self.commit("fate/filter-video: keep a frame after a find_rect discard")
+        self.assertEqual(self.step(head, fixed).rc, 0)
+
+    def test_no_changed_drop_reference_passes(self) -> None:
+        """A range without drop-mode reference changes reports that and passes."""
+        self.write(f"{REF}found", probe_ref(0, 1))
+        self.write(MAK, METADATA + probe("found", PADDED, ""))
+        head = self.commit("fate/filter-video: add a find_rect probe test")
+        result = self.step(self.base, head)
+        self.assertEqual(result.rc, 0, result.output)
+        self.assertIn("no drop-mode FATE reference added or changed", result.output)
+
+    def test_reference_over_the_record_bound_is_rc_2(self) -> None:
+        """A drop-mode reference over the bound, gap after the bound, is an rc 2 limit error."""
+        bound = upstream_lint_fate_drop.MAX_RECORD_LINES
+        head = self.pulled(PADDED, probe_ref(*range(bound), bound + 1))
+        try:
+            result = self.step(self.base, head)
+        except ValueError as error:
+            self.fail(f"the limit error escaped the step collector: {error}")
+        else:
+            self.assertEqual(result.rc, 2, result.output)
+            self.assertIn(f"over the {bound}-line bound", result.output)
+
+    def test_deleted_drop_reference_is_out_of_scope(self) -> None:
+        """Deleting the drop-mode references leaves nothing to check."""
+        head = self.pulled(PADDED, probe_ref(0, 1))
+        for name in ("found-discard", *DROPS):
+            (self.root / f"{REF}{name}").unlink()
+        gone = self.commit("fate/filter-video: drop the find_rect discard tests")
+        self.assertEqual(self.step(head, gone).rc, 0)
+
+    def test_checks_run_fate_drop_after_fate_refs(self) -> None:
+        """The upstream checks list runs fate-drop right after fate-refs on the head."""
+        head = self.pulled(PADDED, probe_ref(0, 1))
+        names: list[str] = []
+        collect = upstream_lint._collect
+
+        def only_fate_drop(
+            name: str, action: Callable[[], upstream_lint.Step]
+        ) -> upstream_lint.Step:
+            """Record each step name and run only fate-drop."""
+            names.append(name)
+            if name == "fate-drop":
+                return collect(name, action)
+            return upstream_lint.Step(name, 0, "")
+
+        with unittest.mock.patch.object(upstream_lint, "_collect", side_effect=only_fate_drop):
+            steps = upstream_lint._checks(self.root, self.base, head, upstream_lint.Waivers())
+        self.assertEqual(names[names.index("fate-refs") + 1], "fate-drop")
+        result = next(step for step in steps if step.name == "fate-drop")
+        self.assertEqual(result.rc, 1, result.output)
+
+
+if __name__ == "__main__":
+    unittest.main()

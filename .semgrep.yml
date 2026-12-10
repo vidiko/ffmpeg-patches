@@ -625,3 +625,47 @@ rules:
                   $...AFTER_INIT
               ...
 
+  - id: whole-list-scan-per-item
+    languages: [python]
+    severity: ERROR
+    message: >-
+      For every item of the outer loop, any() or all() scans the whole list $LIST.
+      On ordered position lists, advance one index or bisect.
+      Keep a `# nosemgrep: whole-list-scan-per-item` with a reason only where
+      the list has a small fixed bound.
+    patterns:
+      - pattern-either:
+          - pattern: any($CONDITION for $C in $LIST)
+          - pattern: all($CONDITION for $C in $LIST)
+      - pattern-either:
+          - pattern-inside: |
+              for $ITEM in $ITERABLE:
+                  ...
+          - pattern-inside: '[$BODY for $ITEM in $ITERABLE]'
+          - pattern-inside: '[$BODY for $ITEM in $ITERABLE if $FILTER]'
+          - pattern-inside: '{$BODY for $ITEM in $ITERABLE}'
+          - pattern-inside: '{$BODY for $ITEM in $ITERABLE if $FILTER}'
+          - pattern-inside: '($BODY for $ITEM in $ITERABLE)'
+          - pattern-inside: '($BODY for $ITEM in $ITERABLE if $FILTER)'
+      - pattern-not-inside: $ITERABLE
+      - metavariable-pattern:
+          metavariable: $CONDITION
+          patterns:
+            - pattern: <... $ITEM ...>
+            - pattern: <... $C ...>
+      - metavariable-pattern:
+          metavariable: $CONDITION
+          pattern-either:
+            - pattern: <... $C.start() ...>
+            - pattern: <... $C.end() ...>
+            - pattern: <... $C.span() ...>
+            - pattern: <... $C[0] ...>
+            - pattern: <... $C[1] ...>
+            - pattern: <... $ITEM.start() ...>
+            - pattern: <... $ITEM.end() ...>
+            - pattern: <... $ITEM.span() ...>
+            - pattern: <... $ITEM[0] ...>
+            - pattern: <... $ITEM[1] ...>
+      - metavariable-regex:
+          metavariable: $LIST
+          regex: '(*UCP)^[^\W\d]\w*\z'

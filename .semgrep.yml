@@ -48,6 +48,11 @@ rules:
       - pattern: subprocess.$FUNC(..., shell=True, ...)
       - pattern: subprocess.$FUNC(..., shell=1, ...)
 
+  # Excluded: tests/test_dovi_reshape_rpu.py (subprocess-argv-from-environment; selects the binary under test from the environment by design).
+  # Excluded: tests/test_qsv_editlist.py (subprocess-argv-from-environment; selects the binary under test from the environment by design).
+  # Excluded: tests/test_upstream_lint.py (subprocess-argv-from-environment; selects the FFmpeg checkout from the environment by design).
+  # Excluded: tests/test_nvenc_sei.py (subprocess-argv-from-environment; selects the binary under test from the environment by design).
+  # Category D, 120 days, expires 2027-04-02.
   - id: subprocess-argv-from-environment
     languages: [python]
     severity: ERROR
@@ -55,6 +60,12 @@ rules:
     message: >-
       Environment values must not supply subprocess arguments. Resolve
       executables with shutil.which on PATH or use a fixed allow-list.
+    paths:
+      exclude:
+        - /tests/test_dovi_reshape_rpu.py
+        - /tests/test_qsv_editlist.py
+        - /tests/test_upstream_lint.py
+        - /tests/test_nvenc_sei.py
     pattern-sources:
       - pattern: os.environ[$KEY]
       - pattern: os.environ.get(...)
@@ -68,6 +79,38 @@ rules:
               - pattern: subprocess.check_call($ARGV, ...)
               - pattern: subprocess.check_output($ARGV, ...)
           - focus-metavariable: $ARGV
+
+  # A separate dash-leading value broke the Python 3.13 tests (pull request 399 review, 2026-12-03).
+  # Lowercase short flags and dash-uppercase-digit forms ("-U0", "-O2") and lone capitals ("-D") go unflagged.
+  # Git and compiler argv can have two switches in a row, such as "--no-color", "-U0".
+  - id: argparse-separated-hyphen-value
+    languages: [python]
+    severity: ERROR
+    message: >-
+      argparse reads a separate dash-leading value as an option on every
+      Python version if a letter follows the dash, or before Python 3.14
+      if a digit follows (optionally after a dot), except for plain negative
+      numbers. A space exempts the value. Use the attached form --opt=value.
+    patterns:
+      - pattern-either:
+          - pattern: $CALL(..., "$OPTION", "$VALUE", ...)
+          - pattern: '[..., "$OPTION", "$VALUE", ...]'
+          - pattern: (..., "$OPTION", "$VALUE", ...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      for $ARG in [..., "$VALUE", ...]:
+                          ...
+                  - pattern-inside: |
+                      for $ARG in (..., "$VALUE", ...):
+                          ...
+              - pattern: $CALL(..., "$OPTION", $ARG, ...)
+      - metavariable-regex:
+          metavariable: $OPTION
+          regex: '^--[A-Za-z0-9_][A-Za-z0-9_-]*$'
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: '^-(?![^ ]* )(?:(?!(?:[0-9]+|[0-9]*\.[0-9]+)(?![\s\S]))\.?[0-9]|[A-Za-z][^=]*=|[A-Z][^ 0-9])'
 
   - id: executable-from-environment
     languages: [python]
@@ -543,3 +586,86 @@ rules:
           with (..., self.assertRaisesRegex($P, $Q) as $VAR, ...):
             raise $EXC
 
+  # Pull request 408, CodeQL alert 65, 2026-12-03
+  # Semgrep sees one file at a time, leaving bases from other modules and grandparents to CodeQL.
+  - id: subclass-init-overwrites-base-attribute
+    languages: [python]
+    severity: ERROR
+    message: >-
+      The subclass __init__ overwrites the value set by the base __init__ for
+      self.$ATTR, or the base __init__ overwrites the subclass value. Rename the
+      subclass attribute, pass its value to the base __init__, or make the base
+      attribute a property.
+    patterns:
+      - pattern: |
+          class $BASE(...):
+              ...
+              def __init__(...):
+                  ...
+                  self.$ATTR = $BASE_VALUE
+                  ...
+              ...
+          ...
+          class $SUB(..., $BASE, ...):
+              ...
+              def __init__(...):
+                  ...
+                  self.$ATTR = $SUB_VALUE
+                  ...
+              ...
+      - pattern-inside: |
+          class $BASE(...):
+              ...
+          ...
+          class $SUB(..., $BASE, ...):
+              ...
+              def __init__(...):
+                  $...BEFORE_INIT
+                  $RECEIVER.__init__(...)
+                  $...AFTER_INIT
+              ...
+
+  - id: whole-list-scan-per-item
+    languages: [python]
+    severity: ERROR
+    message: >-
+      For every item of the outer loop, any() or all() scans the whole list $LIST.
+      On ordered position lists, advance one index or bisect.
+      Keep a `# nosemgrep: whole-list-scan-per-item` with a reason only where
+      the list has a small fixed bound.
+    patterns:
+      - pattern-either:
+          - pattern: any($CONDITION for $C in $LIST)
+          - pattern: all($CONDITION for $C in $LIST)
+      - pattern-either:
+          - pattern-inside: |
+              for $ITEM in $ITERABLE:
+                  ...
+          - pattern-inside: '[$BODY for $ITEM in $ITERABLE]'
+          - pattern-inside: '[$BODY for $ITEM in $ITERABLE if $FILTER]'
+          - pattern-inside: '{$BODY for $ITEM in $ITERABLE}'
+          - pattern-inside: '{$BODY for $ITEM in $ITERABLE if $FILTER}'
+          - pattern-inside: '($BODY for $ITEM in $ITERABLE)'
+          - pattern-inside: '($BODY for $ITEM in $ITERABLE if $FILTER)'
+      - pattern-not-inside: $ITERABLE
+      - metavariable-pattern:
+          metavariable: $CONDITION
+          patterns:
+            - pattern: <... $ITEM ...>
+            - pattern: <... $C ...>
+      - metavariable-pattern:
+          metavariable: $CONDITION
+          pattern-either:
+            - pattern: <... $C.start() ...>
+            - pattern: <... $C.end() ...>
+            - pattern: <... $C.span() ...>
+            - pattern: <... $C[0] ...>
+            - pattern: <... $C[1] ...>
+            - pattern: <... $ITEM.start() ...>
+            - pattern: <... $ITEM.end() ...>
+            - pattern: <... $ITEM.span() ...>
+            - pattern: <... $ITEM[0] ...>
+            - pattern: <... $ITEM[1] ...>
+      - metavariable-regex:
+          metavariable: $LIST
+          regex: '(*UCP)^[^\W\d]\w*\z'

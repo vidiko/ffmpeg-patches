@@ -21,7 +21,7 @@ env:
   # The Praetor engine of this repository. No job here runs it: the local hooks
   # and `make verify-all` read this pin through .config/lefthook/engine.sh, so
   # a newer praetorctl on a workstation cannot change what the gates decide.
-  PRAETOR_REF: 14971468f880dadd578f292fed4cd26bd6830bf4
+  PRAETOR_REF: e82a23c15e20d5f361fe06ce2cc7becd849d1b4b
 
 concurrency:
   # In a called run the context is the caller's, so the workflow name keeps a
@@ -103,6 +103,12 @@ jobs:
       - name: Install cosign
         if: github.event.pull_request.draft != true
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The port-parity shader site compiles each shader with glslangValidator and
+      # slices it with spirv-opt, spirv-val and spirv-dis; without these tools the
+      # compiled-slice tests skip and the sweep cannot run on this runner.
+      - name: Install the SPIR-V tools
+        if: github.event.pull_request.draft != true
+        run: sudo apt-get install -y --no-install-recommends glslang-tools spirv-tools
       # make test uses UNIT_JOBS=4 processes, class tasks and singleton forgejo methods.
       # unit_test_budget.py reads this job's timeout-minutes as the sole limit source,
       # reports job elapsed from the first step and unit wall time against its shared budget.

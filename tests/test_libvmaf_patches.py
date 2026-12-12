@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH_NUMBERS = ("0040", "0041", "0042")
+PATCH_NUMBERS = ("0037", "0038", "0039")
 FORMATS = {
     "AV_PIX_FMT_YUV420P",
     "AV_PIX_FMT_YUV422P",

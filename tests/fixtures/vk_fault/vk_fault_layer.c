@@ -1,9 +1,9 @@
 /*
  * vk_fault_layer: Vulkan layer VK_LAYER_VMAFX_fault that injects deterministic
- * execution, submission, image view and fence failures for patch 0023 tests.
+ * begin, submission and image view failures for patch 0021 tests.
  *
  * VMAFX_VK_FAULT accepts a comma-separated list of at most 8 items (at most
- * 127 characters) from begin=N, submit=N, view=N (N in 1..1000) and fence.
+ * 127 characters) from begin=N, submit=N, view=N (N in 1..1000).
  * The layer reads VMAFX_VK_FAULT through secure_getenv, as the Vulkan loader
  * reads its own variables, so a setuid or setgid process sees no fault
  * configuration. Build it with -D_GNU_SOURCE, which declares secure_getenv and
@@ -46,7 +46,7 @@ enum {
     MAX_SUBMITS = 16,
     MAX_CMD_INFOS = 16,
     INSTANCE_HOOK_COUNT = 4,
-    DEVICE_HOOK_COUNT = 6,
+    DEVICE_HOOK_COUNT = 5,
 };
 
 struct dispatch_head {
@@ -57,7 +57,6 @@ struct fault_config {
     int begin;
     int submit;
     int view;
-    int fence;
 };
 
 struct instance_entry {
@@ -74,7 +73,6 @@ struct device_entry {
     PFN_vkQueueSubmit2 next_submit2;
     PFN_vkQueueSubmit2KHR next_submit2_khr;
     PFN_vkCreateImageView next_create_view;
-    PFN_vkCreateFence next_create_fence;
 };
 
 struct fault_state {
@@ -83,8 +81,6 @@ struct fault_state {
     int begin_calls;
     int submit_calls;
     int view_calls;
-    int fence_calls;
-    int injected;
     int dispatch_seen;
     VkCommandBuffer marked_cmds[MAX_MARKED_CMDS];
     int marked_count;
@@ -200,41 +196,33 @@ static int parse_count(const char *s)
     return (int)val;
 }
 
-/* Select the numeric configuration field named by key, or NULL when unknown. */
-static int *config_slot(struct fault_config *cfg, const char *key)
+/* Select the numeric configuration field matching the key span. */
+static int *config_slot(struct fault_config *cfg, const char *key, size_t key_len)
 {
-    if (strcmp(key, "begin") == 0) {
+    if (key_len == sizeof("begin") - 1 && memcmp(key, "begin", key_len) == 0) {
         return &cfg->begin;
     }
-    if (strcmp(key, "submit") == 0) {
+    if (key_len == sizeof("submit") - 1 && memcmp(key, "submit", key_len) == 0) {
         return &cfg->submit;
     }
-    if (strcmp(key, "view") == 0) {
+    if (key_len == sizeof("view") - 1 && memcmp(key, "view", key_len) == 0) {
         return &cfg->view;
     }
     return NULL;
 }
 
 /* Parse one comma-delimited VMAFX_VK_FAULT item into cfg. */
-static int parse_item(char *item, struct fault_config *cfg)
+static int parse_item(const char *item, struct fault_config *cfg)
 {
-    char *eq = NULL;
+    const char *eq = NULL;
     int *slot = NULL;
     int count = 0;
 
-    if (strcmp(item, "fence") == 0) {
-        if (cfg->fence != 0) {
-            return -1;
-        }
-        cfg->fence = 1;
-        return 0;
-    }
     eq = strchr(item, '=');
     if (eq == NULL) {
         return -1;
     }
-    *eq = '\0';
-    slot = config_slot(cfg, item);
+    slot = config_slot(cfg, item, (size_t)(eq - item));
     count = parse_count(eq + 1);
     if (slot == NULL || *slot != 0 || count <= 0) {
         return -1;
@@ -457,8 +445,6 @@ static VkResult store_instance(VkInstance instance, PFN_vkGetInstanceProcAddr ne
         st->begin_calls = 0;
         st->submit_calls = 0;
         st->view_calls = 0;
-        st->fence_calls = 0;
-        st->injected = 0;
         st->dispatch_seen = 0;
         st->marked_count = 0;
         st->instances[st->instance_count] = (struct instance_entry){
@@ -552,7 +538,6 @@ static void init_device_entry(struct device_entry *entry, VkDevice device,
     entry->next_submit2 = (PFN_vkQueueSubmit2)next_gdpa(device, "vkQueueSubmit2");
     entry->next_submit2_khr = (PFN_vkQueueSubmit2KHR)next_gdpa(device, "vkQueueSubmit2KHR");
     entry->next_create_view = (PFN_vkCreateImageView)next_gdpa(device, "vkCreateImageView");
-    entry->next_create_fence = (PFN_vkCreateFence)next_gdpa(device, "vkCreateFence");
 }
 
 /* Advance the device link chain, create a device and store its dispatch table. */
@@ -642,7 +627,6 @@ static VkResult VKAPI_CALL fault_BeginCommandBuffer(VkCommandBuffer commandBuffe
         if (st->cfg.begin > 0 && st->begin_calls == st->cfg.begin) {
             inject = 1;
             call_num = st->begin_calls;
-            st->injected = 1;
         }
     }
     (void)pthread_mutex_unlock(&st->mutex);
@@ -677,7 +661,6 @@ static VkResult handle_queue_submit2(VkQueue queue, uint32_t submit_count,
         if (st->cfg.submit > 0 && st->submit_calls >= st->cfg.submit) {
             inject = 1;
             call_num = st->submit_calls;
-            st->injected = 1;
         }
     }
     (void)pthread_mutex_unlock(&st->mutex);
@@ -727,7 +710,6 @@ static VkResult VKAPI_CALL fault_CreateImageView(VkDevice device,
         if (st->cfg.view > 0 && st->view_calls == st->cfg.view) {
             inject = 1;
             call_num = st->view_calls;
-            st->injected = 1;
         }
     }
     (void)pthread_mutex_unlock(&st->mutex);
@@ -739,41 +721,6 @@ static VkResult VKAPI_CALL fault_CreateImageView(VkDevice device,
         return VK_ERROR_INITIALIZATION_FAILED;
     }
     return next_fn(device, pCreateInfo, pAllocator, pView);
-}
-
-/* Inject vkCreateFence failures on every call once a fault has fired. */
-static VkResult VKAPI_CALL fault_CreateFence(VkDevice device,
-                                             const VkFenceCreateInfo *pCreateInfo,
-                                             const VkAllocationCallbacks *pAllocator,
-                                             VkFence *pFence)
-{
-    struct fault_state *st = fault_state();
-    const struct device_entry *dev = NULL;
-    PFN_vkCreateFence next_fn = NULL;
-    int inject = 0;
-    int call_num = 0;
-
-    (void)pthread_mutex_lock(&st->mutex);
-    dev = find_device(st, dispatch_key(device));
-    if (dev != NULL) {
-        next_fn = dev->next_create_fence;
-    }
-    if (st->injected != 0) {
-        st->fence_calls++;
-        if (st->cfg.fence != 0) {
-            inject = 1;
-            call_num = st->fence_calls;
-        }
-    }
-    (void)pthread_mutex_unlock(&st->mutex);
-    if (inject != 0) {
-        log_injected("vkCreateFence", call_num);
-        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    }
-    if (next_fn == NULL) {
-        return VK_ERROR_INITIALIZATION_FAILED;
-    }
-    return next_fn(device, pCreateInfo, pAllocator, pFence);
 }
 
 /* Return intercepted device hooks when supported downstream, else chain down. */
@@ -817,8 +764,6 @@ static PFN_vkVoidFunction VKAPI_CALL fault_GetDeviceProcAddr(VkDevice device, co
               (PFN_vkVoidFunction)dev.next_submit2_khr, },
             { "vkCreateImageView", (PFN_vkVoidFunction)fault_CreateImageView,
               (PFN_vkVoidFunction)dev.next_create_view, },
-            { "vkCreateFence", (PFN_vkVoidFunction)fault_CreateFence,
-              (PFN_vkVoidFunction)dev.next_create_fence, },
         };
         for (int i = 0; i < DEVICE_HOOK_COUNT; i++) {
             if (strcmp(pName, hooks[i].name) == 0 && hooks[i].next != NULL) {

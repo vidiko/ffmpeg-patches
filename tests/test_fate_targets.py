@@ -7,6 +7,8 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shutil
+import subprocess  # nosec B404 - fixed Bash argv, temporary workflow fixtures, explicit timeout.
 import tempfile
 import unittest
 import unittest.mock
@@ -81,8 +83,10 @@ printf '%s\n' fate-alpha fate-zeta"""
         self.assertEqual((status, out), (1, ""))
         self.assertIn("make fate-list timed out", err)
 
-    def test_workflow_uses_helper(self) -> None:
-        """Require the no-sample FATE step to use the helper without a name filter."""
+    def run_workflow_step(
+        self, root: Path, targets: tuple[str, ...]
+    ) -> subprocess.CompletedProcess[str]:
+        """Run the no-sample FATE step with a stub helper and a stub make."""
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["apply-build"]["steps"]
         step = next(
@@ -91,6 +95,56 @@ printf '%s\n' fate-alpha fate-zeta"""
             if steps[index].get("name") == "Run the FATE tests that need no samples"
         )
         self.assertEqual(step["working-directory"], "build")
-        self.assertIn("mapfile -t targets < <(python3 ../scripts/fate_targets.py .)", step["run"])
-        self.assertNotIn("grep", step["run"])
-        self.assertNotIn("fate-", step["run"])
+
+        scripts = root / "scripts"
+        scripts.mkdir()
+        output = "\n".join(targets) + ("\n" if targets else "")
+        (scripts / "fate_targets.py").write_text(f"print({output!r}, end='')\n", encoding="utf-8")
+        build = root / step["working-directory"]
+        build.mkdir()
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        make = bin_dir / "make"
+        make.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$MAKE_ARGUMENTS"\n', encoding="utf-8")
+        make.chmod(0o700)
+        env = {
+            **os.environ,
+            "PATH": os.pathsep.join((str(bin_dir), os.environ.get("PATH", os.defpath))),
+            "GITHUB_STEP_SUMMARY": str(root / "summary.txt"),
+            "MAKE_ARGUMENTS": str(root / "make-args.txt"),
+        }
+        return subprocess.run(  # nosec B603 B607 - Bash runs the checked-in FATE step in a fixture.
+            ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+            cwd=build,
+            env=env,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=10,
+        )
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is required to run the FATE workflow step")
+    def test_workflow_passes_all_targets_to_make(self) -> None:
+        """Pass every helper target to make in order and report the count."""
+        targets = ("fate-zeta", "fate-filter-scale_cuda-bgra-nv12", "fate-hwdevice", "fate-alpha")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_workflow_step(root, targets)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            make_args = root / "make-args.txt"
+            self.assertTrue(make_args.is_file(), "FATE step did not call make")
+            arguments = make_args.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(arguments[1:], ["-k", *targets])
+            self.assertRegex(arguments[0], r"^-j[0-9]+$")
+            summary = (root / "summary.txt").read_text(encoding="utf-8")
+            self.assertEqual(summary.splitlines(), [f"FATE targets: {len(targets)}"])
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is required to run the FATE workflow step")
+    def test_workflow_rejects_empty_target_list(self) -> None:
+        """Report an empty helper listing before calling make."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.run_workflow_step(root, ())
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("::error::FFmpeg listed no FATE target", result.stdout.splitlines())
+            self.assertFalse((root / "make-args.txt").exists())

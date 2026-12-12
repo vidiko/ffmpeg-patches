@@ -27,21 +27,21 @@ BLOCKED_CALLS = (
 
 
 def _offline_option(node):
-    """Return the first literal option when its name or help promises offline use."""
+    """Read every literal alias to find an option whose name or help promises offline use."""
     if not isinstance(node, ast.Call) or getattr(node.func, "attr", None) != "add_argument":
         return None
-    option = next(
-        (
-            arg.value
-            for arg in node.args
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
-        ),
-        None,
-    )
-    if option is None:
+    aliases = [
+        arg.value
+        for arg in node.args
+        if isinstance(arg, ast.Constant)
+        and isinstance(arg.value, str)
+        and arg.value.startswith("-")
+    ]
+    if not aliases:
         return None
-    if option.startswith(("--from-", "--offline")):
-        return option
+    for alias in aliases:
+        if alias.startswith(("--from-", "--offline")):
+            return alias
     if any(
         keyword.arg == "help"
         and isinstance(keyword.value, ast.Constant)
@@ -49,7 +49,7 @@ def _offline_option(node):
         and "without network" in keyword.value.value.casefold()
         for keyword in node.keywords
     ):
-        return option
+        return next((alias for alias in aliases if alias.startswith("--")), aliases[0])
     return None
 
 
@@ -150,7 +150,7 @@ class OfflineInputTest(unittest.TestCase):
                 self.assertIn(LOGIN, stderr)
 
     def test_discovery_matches_option_names_and_help(self):
-        """Discover a prefixed option and a help-only option while ignoring unrelated options."""
+        """Discover offline options across aliases and ignore unrelated arguments."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             scripts = root / "scripts"
@@ -163,8 +163,25 @@ class OfflineInputTest(unittest.TestCase):
                 'parser.add_argument("--saved", help="Read Without Network access")\n',
                 encoding="utf-8",
             )
+            (scripts / "by_alias.py").write_text(
+                'parser.add_argument("-j", "--from-json", help="Read a saved listing")\n'
+                'parser.add_argument("-s", "--saved", '
+                'help="Use a saved file without network access")\n'
+                'parser.add_argument("-r", "--root")\n'
+                'parser.add_argument("-f", help="Read a file without network access")\n'
+                'parser.add_argument("path")\n'
+                'parser.add_argument("other_path", help="Read a path without network access")\n',
+                encoding="utf-8",
+            )
             self.assertEqual(
-                offline_options(root), [("by_help", "--saved"), ("by_name", "--from-json")]
+                offline_options(root),
+                [
+                    ("by_alias", "--from-json"),
+                    ("by_alias", "--saved"),
+                    ("by_alias", "-f"),
+                    ("by_help", "--saved"),
+                    ("by_name", "--from-json"),
+                ],
             )
 
     def test_discovery_rejects_oversize_source(self):

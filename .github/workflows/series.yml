@@ -215,14 +215,13 @@ jobs:
         working-directory: build
         run: make -j"$(nproc)" build 2>&1 | tee build.log
       - name: Run the FATE tests that need no samples
-        # fate-filter-hqdn3d-vulkan (0021) runs libavfilter/tests/hqdn3d_vulkan,
-        # which needs a Vulkan device and exits nonzero without one; the next
-        # step runs it on lavapipe.
+        # Use upstream's fate set among the no-sample tests, with FATE_HW-yes empty.
+        # The next step runs fate-filter-hqdn3d-vulkan on lavapipe. This also omits
+        # fate-hwcontext-cuda and fate-hwdevice, which passed without a device.
         if: github.event.pull_request.draft != true && env.IN_SCOPE == 'true'
         working-directory: build
         run: |
-          mapfile -t targets < <(make -s fate-list | grep '^fate-' \
-            | grep -vx 'fate-filter-hqdn3d-vulkan')
+          mapfile -t targets < <(python3 ../scripts/fate_targets.py .)
           if [ "${#targets[@]}" -eq 0 ]; then
             echo "::error::FFmpeg listed no FATE target"
             exit 1

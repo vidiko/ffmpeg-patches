@@ -8,7 +8,8 @@
         when that fill changes upstream-contributions.json.
 
 Exit status: 1 when the refresh completes, with or without a patch, and 2 on
-read, input or fill errors. The overlap scan stays red until the patch lands.
+read, input, fill or patch-write errors. The run that found the overlaps stays
+red, and the patch is published only when fill changes the manifest.
 """
 
 from __future__ import annotations
@@ -17,10 +18,11 @@ import argparse
 import contextlib
 import difflib
 import io
+import os
 import sys
-import tempfile
 from datetime import date
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 if not __package__:
     import series
@@ -30,6 +32,8 @@ else:
     from scripts import series, upstream_drift, upstream_links
 
 MAX_CHECK_OUTPUT_BYTES = 1024 * 1024
+# Bound the manifest snapshots used to build the patch in memory.
+MAX_MANIFEST_BYTES = 16 * 1024 * 1024
 # Match the manual overlap refreshes.
 FILL_MAX_AGE_DAYS = 14
 
@@ -42,13 +46,18 @@ class _ArgumentParser(argparse.ArgumentParser):
         raise ValueError(message)
 
 
-def _read_check_output(path: Path) -> str:
-    """Read and decode at most one MiB of saved check output."""
+def _read_bounded(path: Path, limit: int, label: str) -> bytes:
+    """Read a file as bytes and reject content beyond the given limit."""
     with path.open("rb") as stream:
-        data = stream.read(MAX_CHECK_OUTPUT_BYTES + 1)
-    if len(data) > MAX_CHECK_OUTPUT_BYTES:
-        raise ValueError(f"{path}: check output exceeds {MAX_CHECK_OUTPUT_BYTES} bytes")
-    return data.decode("utf-8")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{path}: {label} exceeds {limit} bytes")
+    return data
+
+
+def _positive_ascii_digits(field: str) -> bool:
+    """Check whether the field represents a positive ASCII decimal integer."""
+    return field.isascii() and field.isdigit() and bool(field.lstrip("0"))
 
 
 def _reported_pull(line: str) -> int | None:
@@ -57,29 +66,43 @@ def _reported_pull(line: str) -> int | None:
     if len(fields) != 5 or fields[-1] == "undecided":
         return None
     own, other = fields[:2]
-    if own.isdecimal() and other.isdecimal() and int(other) > 0:
-        return int(own) or None
+    if len(own) <= 9 and _positive_ascii_digits(own) and _positive_ascii_digits(other):
+        return int(own)
     return None
 
 
-def _write_patch(path: Path, before: bytes, after: bytes) -> None:
-    """Write a Git-applicable manifest diff preserving line endings and EOF."""
+def _build_patch(before: bytes, after: bytes) -> bytes:
+    """Build a Git-applicable manifest diff preserving line endings and EOF."""
     name = series.CONTRIBUTIONS.encode("ascii")
-    diff = difflib.diff_bytes(
-        difflib.unified_diff,
-        list(io.BytesIO(before)),
-        list(io.BytesIO(after)),
-        fromfile=b"a/" + name,
-        tofile=b"b/" + name,
+    diff = list(
+        difflib.diff_bytes(
+            difflib.unified_diff,
+            list(io.BytesIO(before)),
+            list(io.BytesIO(after)),
+            fromfile=b"a/" + name,
+            tofile=b"b/" + name,
+        )
     )
-    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
-        staged = Path(directory) / "manifest.patch"
-        with staged.open("wb") as patch:
-            for line in diff:
-                patch.write(line)
-                if not line.endswith(b"\n"):
-                    patch.write(b"\n\\ No newline at end of file\n")
-        staged.replace(path)
+    return b"".join(
+        [
+            line if line.endswith(b"\n") else line + b"\n\\ No newline at end of file\n"
+            for line in diff
+        ]
+    )
+
+
+def _publish_patch(path: Path, data: bytes) -> None:
+    """Replace the destination with a complete patch and clean up on failure."""
+    staged_path = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, delete=False) as staged:
+            staged_path = Path(staged.name)
+            staged.write(data)
+        os.replace(staged_path, path)
+    except BaseException:
+        if staged_path is not None:
+            staged_path.unlink(missing_ok=True)
+        raise
 
 
 def _refresh(
@@ -89,7 +112,9 @@ def _refresh(
     sleep: upstream_links.Sleep | None,
 ) -> int:
     """Fill the selected pulls and publish a patch for changed manifest bytes."""
-    lines = _read_check_output(args.check_output).splitlines()
+    args.patch_out.unlink(missing_ok=True)
+    saved = _read_bounded(args.check_output, MAX_CHECK_OUTPUT_BYTES, "check output")
+    lines = saved.decode("utf-8").splitlines()
     pulls = sorted({pull for line in lines if (pull := _reported_pull(line)) is not None})[
         : upstream_drift.MAX_SERIES_ENTRIES
     ]
@@ -97,7 +122,7 @@ def _refresh(
         print("No reported overlaps can be filled.")
         return 1
     manifest = args.root / series.CONTRIBUTIONS
-    before = manifest.read_bytes()
+    before = _read_bounded(manifest, MAX_MANIFEST_BYTES, "contribution manifest")
     fill_args = ["--root", str(args.root), "fill", "--max-age-days", str(FILL_MAX_AGE_DAYS)]
     for pull in pulls:
         fill_args.extend(("--pull", str(pull)))
@@ -106,14 +131,15 @@ def _refresh(
         status = upstream_links.main(fill_args, fetch=fetch, today=today, sleep=sleep)
     if status != 0:
         raise ValueError(f"fill exited with status {status}")
-    after = manifest.read_bytes()
+    after = _read_bounded(manifest, MAX_MANIFEST_BYTES, "contribution manifest")
     if before == after:
         print("Fill left the contribution manifest unchanged.")
         return 1
-    _write_patch(args.patch_out, before, after)
+    patch = _build_patch(before, after)
     print("Filled own pulls:", *pulls)
     print(output.getvalue(), end="")
-    print(f"Patch: {args.patch_out}")
+    print(f"Patch: {args.patch_out}", flush=True)
+    _publish_patch(args.patch_out, patch)
     return 1
 
 
@@ -134,7 +160,7 @@ def main(
     *,
     sleep: upstream_links.Sleep | None = None,
 ) -> int:
-    """Run the overlap refresh and report input, read or fill errors."""
+    """Run the overlap refresh and report read, input, fill or patch-write errors."""
     try:
         args = _build_parser().parse_args(argv)
         return _refresh(args, fetch, today, sleep)

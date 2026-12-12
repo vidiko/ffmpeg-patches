@@ -8,6 +8,7 @@ import contextlib
 import io
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from scripts import upstream_refresh
@@ -130,6 +131,62 @@ class UpstreamRefreshTest(unittest.TestCase):
         self.assertIn("upstream_refresh: fill exited with status 2", err)
         self.assertEqual(self.manifest.read_bytes(), self.original)
 
+    def test_stale_patch_is_removed_without_new_patch(self) -> None:
+        """Remove a previous patch on both no-fill and fill-error exits."""
+        for case, message, expected_rc in (
+            ("undecided-only", "25805 25950 bcoudurier same-files undecided\n", 1),
+            ("fill-error", RELATION, 2),
+        ):
+            with self.subTest(case=case):
+                self.patch.write_bytes(b"old patch\n")
+                self.check_output.write_text(message, encoding="utf-8")
+                rc, _, _ = self.run_refresh(FakeForge({}))
+                self.assertEqual(rc, expected_rc)
+                self.assertFalse(self.patch.exists())
+
+    def test_publication_failure_leaves_no_patch(self) -> None:
+        """Clean up the staged file when writing or replacing the patch fails."""
+        for case in ("write", "replace"):
+            with self.subTest(case=case):
+                destination = self.root / case
+                destination.mkdir()
+                self.patch = destination / self.patch.name
+                self.manifest.write_bytes(self.original)
+                os_api = unittest.mock.Mock(wraps=upstream_refresh.os)
+                failure = OSError(f"planted {case} failure")
+                with tempfile.NamedTemporaryFile(dir=destination, delete=False) as staged:
+                    target = staged if case == "write" else os_api
+                    with (
+                        unittest.mock.patch.object(
+                            upstream_refresh, "NamedTemporaryFile", return_value=staged
+                        ),
+                        unittest.mock.patch.object(upstream_refresh, "os", os_api),
+                        unittest.mock.patch.object(target, case, side_effect=failure),
+                    ):
+                        rc, _, err = self.run_refresh(planted_forge())
+                self.assertEqual(rc, 2)
+                self.assertIn(f"upstream_refresh: {failure}", err)
+                self.assertFalse(self.patch.exists())
+                self.assertEqual(list(destination.iterdir()), [])
+
+    def test_relation_fields_are_ascii_digits(self) -> None:
+        """Accept a long ASCII other pull and reject a non-ASCII own pull."""
+        for case, own, other, selected in (
+            ("long other", "25805", "1" * 5000, True),
+            ("non-ASCII own", "\u0662\u0665\u0668\u0660\u0665", "25950", False),
+        ):
+            with self.subTest(case=case):
+                self.manifest.write_bytes(self.original)
+                self.patch.unlink(missing_ok=True)
+                self.check_output.write_text(
+                    f"{own} {other} bcoudurier same-files merged\n", encoding="utf-8"
+                )
+                rc, out, err = self.run_refresh(planted_forge())
+                self.assertEqual((rc, err), (1, ""))
+                self.assertEqual("Filled own pulls: 25805\n" in out, selected)
+                self.assertEqual(self.patch.is_file(), selected)
+                self.assertEqual(self.manifest.read_bytes() != self.original, selected)
+
     def test_unchanged_manifest_writes_no_patch(self) -> None:
         """Skip the patch when replaying a refresh on the filled manifest."""
         self.assertEqual(self.run_refresh(planted_forge())[0], 1)
@@ -156,6 +213,17 @@ class UpstreamRefreshTest(unittest.TestCase):
                 self.assertTrue(err.startswith("upstream_refresh:"))
                 self.assertFalse(self.patch.exists())
                 self.assertEqual(self.manifest.read_bytes(), self.original)
+
+    def test_oversized_manifest_exits_two(self) -> None:
+        """Reject an oversized manifest before fill and preserve its bytes."""
+        oversized = self.original + b" " * upstream_refresh.MAX_MANIFEST_BYTES
+        self.manifest.write_bytes(oversized)
+        forge = planted_forge()
+        rc, _, err = self.run_refresh(forge)
+        self.assertEqual((rc, forge.read), (2, []))
+        self.assertIn("contribution manifest exceeds", err)
+        self.assertFalse(self.patch.exists())
+        self.assertEqual(self.manifest.read_bytes(), oversized)
 
 
 if __name__ == "__main__":

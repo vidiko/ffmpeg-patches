@@ -632,10 +632,10 @@ or merged after the own pull was opened, and the daily `upstream.yml` job runs
 this check alongside `upstream_drift.py`.
 
 When the scan finds unrecorded overlaps, the job fills rows for the own pulls
-it reported and uploads the result as the `upstream-overlaps` patch artifact.
+it reported. That run stays red and uploads an `upstream-overlaps` patch artifact
+only when the fill changes the contribution manifest.
 The job summary also shows the diff. A maintainer applies the patch with
-`git apply` on a branch and opens a pull request. The scan stays red until
-the refresh lands.
+`git apply` on a branch and opens a pull request.
 
 By default, `check` scans updates since the manifest's `checked` date minus
 7 days. Use `check --since YYYY-MM-DD` to override that window for a catch-up

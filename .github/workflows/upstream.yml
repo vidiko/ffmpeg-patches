@@ -7,7 +7,7 @@
 # upstream-drift.patch and show the diff in the job summary before
 # failing the run for human review.
 # Unfixed covered_by drift or a tool error also fails, even without a diff.
-# The overlap scan fills reported overlaps into a patch artifact and stays red.
+# A run that finds overlaps stays red and publishes a patch only if fill changes the manifest.
 # No pull request is created; repository permissions remain read-only.
 name: upstream drift
 

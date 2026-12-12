@@ -21,6 +21,8 @@ import yaml
 from scripts import fate_targets
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "series.yml"
+# Exceeds the 3169 n9.1 helper targets, so a passing fixed slice keeps every real target.
+WORKFLOW_TARGET_COUNT = 4000
 
 
 class FateTargetsTest(unittest.TestCase):
@@ -149,6 +151,9 @@ with Path(os.environ["MAKE_ARGUMENTS"]).open("a", encoding="utf-8") as log:
     def test_workflow_passes_all_targets_to_make(self) -> None:
         """Pass every helper target to one make call in order and report the count."""
         targets = ("fate-zeta", "fate-filter-scale_cuda-bgra-nv12", "fate-hwdevice", "fate-alpha")
+        targets += tuple(
+            f"fate-gen-{index:04d}" for index in range(WORKFLOW_TARGET_COUNT - len(targets))
+        )
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             result = self.run_workflow_step(root, targets)
@@ -161,7 +166,7 @@ with Path(os.environ["MAKE_ARGUMENTS"]).open("a", encoding="utf-8") as log:
             self.assertEqual(arguments[1:], ["-k", *targets])
             self.assertRegex(arguments[0], r"^-j[0-9]+$")
             summary = (root / "summary.txt").read_text(encoding="utf-8")
-            self.assertEqual(summary.splitlines(), [f"FATE targets: {len(targets)}"])
+            self.assertEqual(summary.splitlines(), [f"FATE targets: {WORKFLOW_TARGET_COUNT}"])
 
     @unittest.skipUnless(shutil.which("bash"), "bash is required to run the FATE workflow step")
     def test_workflow_rejects_empty_target_list(self) -> None:

@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess  # nosec B404 - fixed Bash argv, temporary workflow fixtures, explicit timeout.
 import sys
@@ -22,9 +23,30 @@ from scripts import fate_targets
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "series.yml"
 WORKFLOW_TARGETS = ("fate-zeta", "fate-filter-scale_cuda-bgra-nv12", "fate-hwdevice", "fate-alpha")
-# A passing prefix slice keeps all 3169 n9.1 targets. The four-target run catches
-# negative offsets large enough to pass the 4000-target run.
+# The four-target run catches a single negative-offset slice that passes the
+# 4000-target run. The step-line test rejects every other change to the step's
+# commands outside the make line.
 WORKFLOW_TARGET_COUNT = 4000
+WORKFLOW_STEP_LINES = (
+    "mapfile -t targets < <(python3 ../scripts/fate_targets.py .)",
+    'if [ "${#targets[@]}" -eq 0 ]; then',
+    'echo "::error::FFmpeg listed no FATE target"',
+    "exit 1",
+    "fi",
+    'echo "FATE targets: ${#targets[@]}" | tee -a "$GITHUB_STEP_SUMMARY"',
+    None,
+)
+
+
+def fate_workflow_step() -> dict[str, str]:
+    """Load the no-sample FATE step from the series workflow."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["apply-build"]["steps"]
+    return next(
+        steps[index]
+        for index in range(len(steps))
+        if steps[index].get("name") == "Run the FATE tests that need no samples"
+    )
 
 
 class FateTargetsTest(unittest.TestCase):
@@ -93,13 +115,7 @@ printf '%s\n' fate-alpha fate-zeta"""
         self, root: Path, targets: tuple[str, ...], *, make_exit_status: int = 0
     ) -> subprocess.CompletedProcess[str]:
         """Run the no-sample FATE step with a strict helper stub and log make calls."""
-        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-        steps = workflow["jobs"]["apply-build"]["steps"]
-        step = next(
-            steps[index]
-            for index in range(len(steps))
-            if steps[index].get("name") == "Run the FATE tests that need no samples"
-        )
+        step = fate_workflow_step()
         self.assertEqual(step["working-directory"], "build")
         scripts = root / "scripts"
         scripts.mkdir()
@@ -128,7 +144,10 @@ from pathlib import Path
 
 with Path(os.environ["MAKE_ARGUMENTS"]).open("a", encoding="utf-8") as log:
     print(json.dumps(sys.argv[1:]), file=log)
-raise SystemExit(int(os.environ["MAKE_EXIT_STATUS"]))
+status = int(os.environ["MAKE_EXIT_STATUS"])
+if status:
+    print("make: *** [fate-zeta] Error", status)
+raise SystemExit(status)
 """,
             encoding="utf-8",
         )
@@ -150,6 +169,30 @@ raise SystemExit(int(os.environ["MAKE_EXIT_STATUS"]))
             timeout=10,
         )
 
+    def test_workflow_make_line_passes_whole_target_array(self) -> None:
+        """Require one whole-array argument directly after make's -k option."""
+        run = fate_workflow_step()["run"]
+        make_calls = list(
+            re.finditer(r"^[ \t]*make[ \t]+.*?(?<!\S)-k(?=[ \t]|$)(.*)$", run, re.MULTILINE)
+        )
+        self.assertEqual(len(make_calls), 1)
+        make_call = make_calls[0]
+        whole_array = '"${targets[@]}"'
+        self.assertRegex(make_call[1], rf"^[ \t]+{re.escape(whole_array)}(?=[ \t]|$)")
+        make_line = make_call[0]
+        self.assertEqual(make_line.count(whole_array), 1)
+        self.assertNotRegex(make_line.replace(whole_array, "", 1), r"\btargets\b")
+
+    def test_workflow_step_runs_only_known_lines(self) -> None:
+        """Require the known FATE commands in order, with a placeholder for make."""
+        run_lines = fate_workflow_step()["run"].splitlines()
+        lines: list[str | None] = []
+        for index in range(len(run_lines)):
+            line = run_lines[index].strip()
+            if line:
+                lines.append(None if line.split(maxsplit=1)[0] == "make" else line)
+        self.assertEqual(tuple(lines), WORKFLOW_STEP_LINES)
+
     @unittest.skipUnless(shutil.which("bash"), "bash is required to run the FATE workflow step")
     def test_workflow_passes_all_targets_to_make(self) -> None:
         """Pass every helper target to one make call in order and report the count."""
@@ -166,6 +209,8 @@ raise SystemExit(int(os.environ["MAKE_EXIT_STATUS"]))
                 calls = make_args.read_text(encoding="utf-8").splitlines()
                 self.assertEqual(len(calls), 1)
                 arguments = json.loads(calls[0])
+                if arguments[:1] == ["-j"]:
+                    arguments[:2] = ["".join(arguments[:2])]
                 self.assertEqual(arguments[1:], ["-k", *targets])
                 self.assertRegex(arguments[0], r"^-j[0-9]+$")
                 summary = (root / "summary.txt").read_text(encoding="utf-8")

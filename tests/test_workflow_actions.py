@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
-import subprocess  # nosec B404 - only the local grep action runs against fixtures.
+import shlex
+import subprocess  # nosec B404 - local workflow shells run against fixtures.
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,6 +79,86 @@ class WorkflowActionsTest(unittest.TestCase):
     def assert_base_loading_is_shared(self, text: str) -> None:
         """Reject inline base exports outside the shared action."""
         self.assertNotIn('base.env >> "$GITHUB_ENV"', text)
+
+    def assert_upstream_permissions_are_read_only(self, workflow: dict) -> None:
+        """Reject write scopes at workflow or job level."""
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        for name, job in workflow["jobs"].items():
+            permissions = job.get("permissions", {})
+            if permissions != "read-all":
+                self.assertIsInstance(permissions, dict, name)
+                self.assertNotIn("write", permissions.values(), name)
+
+    def assert_links_shell_reports_status(self, setup: str, scan: dict) -> None:
+        """Check that the scan shell saves stdout and preserves each scan exit status."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "scan.sh"
+            script.write_text('printf "scan output\\n"\nexit "$SCAN_RC"\n', encoding="utf-8")
+            output = root / "github-output"
+            subprocess.run(  # nosec B603 B607 - local workflow setup writes the fixture shell.
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", setup],
+                cwd=root,
+                timeout=10,
+                check=True,
+            )
+            shell = shlex.split(scan["shell"].format(script.name))
+            for rc in (0, 1, 2):
+                with self.subTest(scan_rc=rc):
+                    output.write_text("", encoding="utf-8")
+                    env = dict(os.environ, GITHUB_OUTPUT=str(output), RUNNER_TEMP=directory)
+                    result = subprocess.run(  # nosec B603 - workflow shell and local fixture script.
+                        shell,
+                        cwd=root,
+                        env=dict(env, SCAN_RC=str(rc)),
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    self.assertEqual((result.returncode, result.stdout), (rc, "scan output\n"))
+                    self.assertEqual(output.read_text(encoding="utf-8"), f"rc={rc}\n")
+                    self.assertEqual(
+                        (root / "links-check.txt").read_text(encoding="utf-8"), result.stdout
+                    )
+
+    def test_links_job_saves_check_and_uploads_refresh_patch(self) -> None:
+        """Refresh only after overlaps and publish the patch with read-only permissions."""
+        workflow = yaml.safe_load(
+            (ROOT / ".github/workflows/upstream.yml").read_text(encoding="utf-8")
+        )
+        self.assert_upstream_permissions_are_read_only(workflow)
+        steps = workflow["jobs"]["links"]["steps"]
+        capture, scan, refresh, upload = steps[-4:]
+        self.assertEqual(scan["id"], "links")
+        self.assertEqual(scan["run"], "python3 scripts/upstream_links.py check")
+        self.assert_links_shell_reports_status(capture["run"], scan)
+        self.assertEqual(refresh["id"], "refresh")
+        self.assertEqual(refresh["if"], "failure() && steps.links.outputs.rc == '1'")
+        self.assertIn("python3 scripts/upstream_refresh.py run", refresh["run"])
+        self.assertIn('--check-output "$RUNNER_TEMP/links-check.txt"', refresh["run"])
+        self.assertIn("--patch-out upstream-overlaps.patch", refresh["run"])
+        self.assertIn('"$GITHUB_STEP_SUMMARY"', refresh["run"])
+        self.assertIn("!cancelled() && hashFiles('upstream-overlaps.patch') != ''", upload["if"])
+        drift_upload = next(
+            step
+            for step in workflow["jobs"]["drift"]["steps"]
+            if step.get("with", {}).get("name") == "upstream-drift"
+        )
+        self.assertEqual(upload["uses"], drift_upload["uses"])
+        self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
+        self.assertEqual(
+            upload["with"],
+            {
+                "name": "upstream-overlaps",
+                "path": "upstream-overlaps.patch",
+                "if-no-files-found": "error",
+            },
+        )
+        planted = copy.deepcopy(workflow)
+        planted["jobs"]["links"]["permissions"] = {"pull-requests": "write"}
+        with self.assertRaisesRegex(AssertionError, "links"):
+            self.assert_upstream_permissions_are_read_only(planted)
 
     def test_overlap_job_timeout_tracks_scan_budget(self) -> None:
         """Give overlap scans their own job and a timeout derived from their budget."""

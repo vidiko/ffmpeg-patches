@@ -7,6 +7,7 @@
 # upstream-drift.patch and show the diff in the job summary before
 # failing the run for human review.
 # Unfixed covered_by drift or a tool error also fails, even without a diff.
+# The overlap scan fills reported overlaps into a patch artifact and stays red.
 # No pull request is created; repository permissions remain read-only.
 name: upstream drift
 
@@ -72,6 +73,40 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-python
+      - name: Prepare the overlap scan shell
+        run: |
+          cat > .upstream-links-shell.sh <<'BASH'
+          statuses=(0 0)
+          bash --noprofile --norc -e -o pipefail "$1" | tee "$RUNNER_TEMP/links-check.txt" || statuses=("${PIPESTATUS[@]}")
+          rc=${statuses[0]}
+          if (( statuses[1] != 0 )); then
+            rc=2
+          fi
+          printf 'rc=%s\n' "$rc" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+          BASH
       - name: Check open pull requests for upstream overlaps
         id: links
+        shell: bash --noprofile --norc -e -o pipefail ./.upstream-links-shell.sh {0}
         run: python3 scripts/upstream_links.py check
+      - name: Fill reported overlaps and summarize the patch
+        id: refresh
+        if: failure() && steps.links.outputs.rc == '1'
+        run: |
+          rc=0
+          python3 scripts/upstream_refresh.py run --check-output "$RUNNER_TEMP/links-check.txt" --patch-out upstream-overlaps.patch || rc=$?
+          if [[ -f upstream-overlaps.patch ]]; then
+            {
+              printf '### Upstream overlap patch\n\n```diff\n'
+              cat upstream-overlaps.patch
+              printf '```\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+      - name: Upload the overlap patch
+        if: ${{ !cancelled() && hashFiles('upstream-overlaps.patch') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-overlaps
+          path: upstream-overlaps.patch
+          if-no-files-found: error

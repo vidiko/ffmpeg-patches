@@ -21,7 +21,9 @@ import yaml
 from scripts import fate_targets
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "series.yml"
-# Exceeds the 3169 n9.1 helper targets, so a passing fixed slice keeps every real target.
+WORKFLOW_TARGETS = ("fate-zeta", "fate-filter-scale_cuda-bgra-nv12", "fate-hwdevice", "fate-alpha")
+# A passing prefix slice keeps all 3169 n9.1 targets. The four-target run catches
+# negative offsets large enough to pass the 4000-target run.
 WORKFLOW_TARGET_COUNT = 4000
 
 
@@ -88,7 +90,7 @@ printf '%s\n' fate-alpha fate-zeta"""
         self.assertIn("make fate-list timed out", err)
 
     def run_workflow_step(
-        self, root: Path, targets: tuple[str, ...]
+        self, root: Path, targets: tuple[str, ...], *, make_exit_status: int = 0
     ) -> subprocess.CompletedProcess[str]:
         """Run the no-sample FATE step with a strict helper stub and log make calls."""
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
@@ -99,7 +101,6 @@ printf '%s\n' fate-alpha fate-zeta"""
             if steps[index].get("name") == "Run the FATE tests that need no samples"
         )
         self.assertEqual(step["working-directory"], "build")
-
         scripts = root / "scripts"
         scripts.mkdir()
         output = "\n".join(targets) + ("\n" if targets else "")
@@ -127,6 +128,7 @@ from pathlib import Path
 
 with Path(os.environ["MAKE_ARGUMENTS"]).open("a", encoding="utf-8") as log:
     print(json.dumps(sys.argv[1:]), file=log)
+raise SystemExit(int(os.environ["MAKE_EXIT_STATUS"]))
 """,
             encoding="utf-8",
         )
@@ -136,6 +138,7 @@ with Path(os.environ["MAKE_ARGUMENTS"]).open("a", encoding="utf-8") as log:
             "PATH": os.pathsep.join((str(bin_dir), os.environ.get("PATH", os.defpath))),
             "GITHUB_STEP_SUMMARY": str(root / "summary.txt"),
             "MAKE_ARGUMENTS": str(root / "make-args.txt"),
+            "MAKE_EXIT_STATUS": str(make_exit_status),
         }
         return subprocess.run(  # nosec B603 B607 - Bash runs the checked-in FATE step in a fixture.
             ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
@@ -150,23 +153,35 @@ with Path(os.environ["MAKE_ARGUMENTS"]).open("a", encoding="utf-8") as log:
     @unittest.skipUnless(shutil.which("bash"), "bash is required to run the FATE workflow step")
     def test_workflow_passes_all_targets_to_make(self) -> None:
         """Pass every helper target to one make call in order and report the count."""
-        targets = ("fate-zeta", "fate-filter-scale_cuda-bgra-nv12", "fate-hwdevice", "fate-alpha")
-        targets += tuple(
-            f"fate-gen-{index:04d}" for index in range(WORKFLOW_TARGET_COUNT - len(targets))
-        )
+        for count in (len(WORKFLOW_TARGETS), WORKFLOW_TARGET_COUNT):
+            targets = WORKFLOW_TARGETS + tuple(
+                f"fate-gen-{index:04d}" for index in range(count - len(WORKFLOW_TARGETS))
+            )
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result = self.run_workflow_step(root, targets)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                make_args = root / "make-args.txt"
+                self.assertTrue(make_args.is_file(), "FATE step did not call make")
+                calls = make_args.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(len(calls), 1)
+                arguments = json.loads(calls[0])
+                self.assertEqual(arguments[1:], ["-k", *targets])
+                self.assertRegex(arguments[0], r"^-j[0-9]+$")
+                summary = (root / "summary.txt").read_text(encoding="utf-8")
+                self.assertEqual(summary.splitlines(), [f"FATE targets: {count}"])
+
+    @unittest.skipUnless(shutil.which("bash"), "bash is required to run the FATE workflow step")
+    def test_workflow_fails_when_make_fails(self) -> None:
+        """Return a failure after one unsuccessful make call."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            result = self.run_workflow_step(root, targets)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = self.run_workflow_step(root, WORKFLOW_TARGETS, make_exit_status=2)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             make_args = root / "make-args.txt"
             self.assertTrue(make_args.is_file(), "FATE step did not call make")
             calls = make_args.read_text(encoding="utf-8").splitlines()
             self.assertEqual(len(calls), 1)
-            arguments = json.loads(calls[0])
-            self.assertEqual(arguments[1:], ["-k", *targets])
-            self.assertRegex(arguments[0], r"^-j[0-9]+$")
-            summary = (root / "summary.txt").read_text(encoding="utf-8")
-            self.assertEqual(summary.splitlines(), [f"FATE targets: {WORKFLOW_TARGET_COUNT}"])
 
     @unittest.skipUnless(shutil.which("bash"), "bash is required to run the FATE workflow step")
     def test_workflow_rejects_empty_target_list(self) -> None:

@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess  # nosec B404 - fixed Bash argv, temporary workflow fixtures, explicit timeout.
+import sys
 import tempfile
 import unittest
 import unittest.mock
@@ -86,7 +88,7 @@ printf '%s\n' fate-alpha fate-zeta"""
     def run_workflow_step(
         self, root: Path, targets: tuple[str, ...]
     ) -> subprocess.CompletedProcess[str]:
-        """Run the no-sample FATE step with a stub helper and a stub make."""
+        """Run the no-sample FATE step with a strict helper stub and log make calls."""
         workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["apply-build"]["steps"]
         step = next(
@@ -99,13 +101,33 @@ printf '%s\n' fate-alpha fate-zeta"""
         scripts = root / "scripts"
         scripts.mkdir()
         output = "\n".join(targets) + ("\n" if targets else "")
-        (scripts / "fate_targets.py").write_text(f"print({output!r}, end='')\n", encoding="utf-8")
+        (scripts / "fate_targets.py").write_text(
+            f"""import sys
+
+if sys.argv[1:] != ["."]:
+    print("expected build directory .", file=sys.stderr)
+    raise SystemExit(2)
+print({output!r}, end="")
+""",
+            encoding="utf-8",
+        )
         build = root / step["working-directory"]
         build.mkdir()
         bin_dir = root / "bin"
         bin_dir.mkdir()
         make = bin_dir / "make"
-        make.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$MAKE_ARGUMENTS"\n', encoding="utf-8")
+        make.write_text(
+            f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+with Path(os.environ["MAKE_ARGUMENTS"]).open("a", encoding="utf-8") as log:
+    print(json.dumps(sys.argv[1:]), file=log)
+""",
+            encoding="utf-8",
+        )
         make.chmod(0o700)
         env = {
             **os.environ,
@@ -125,7 +147,7 @@ printf '%s\n' fate-alpha fate-zeta"""
 
     @unittest.skipUnless(shutil.which("bash"), "bash is required to run the FATE workflow step")
     def test_workflow_passes_all_targets_to_make(self) -> None:
-        """Pass every helper target to make in order and report the count."""
+        """Pass every helper target to one make call in order and report the count."""
         targets = ("fate-zeta", "fate-filter-scale_cuda-bgra-nv12", "fate-hwdevice", "fate-alpha")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -133,7 +155,9 @@ printf '%s\n' fate-alpha fate-zeta"""
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             make_args = root / "make-args.txt"
             self.assertTrue(make_args.is_file(), "FATE step did not call make")
-            arguments = make_args.read_text(encoding="utf-8").splitlines()
+            calls = make_args.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 1)
+            arguments = json.loads(calls[0])
             self.assertEqual(arguments[1:], ["-k", *targets])
             self.assertRegex(arguments[0], r"^-j[0-9]+$")
             summary = (root / "summary.txt").read_text(encoding="utf-8")

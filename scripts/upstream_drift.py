@@ -249,9 +249,13 @@ def open_url(request: urllib.request.Request, timeout: float) -> http.client.HTT
 
 
 def fetch_json(
-    url: str, *, allow_list: bool = False, response_headers: dict[str, str] | None = None
-) -> dict | list:
-    """Fetch HTTPS JSON as an object, or a list when allow_list is set."""
+    url: str,
+    *,
+    allow_list: bool = False,
+    allow_null: bool = False,
+    response_headers: dict[str, str] | None = None,
+) -> dict | list | None:
+    """Fetch HTTPS JSON as an object, or a list when allow_list is set, or None when allow_null."""
     if urllib.parse.urlsplit(url).scheme != "https":
         raise DriftError(f"{url}: URL scheme must be https")
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
@@ -275,6 +279,8 @@ def fetch_json(
         raise DriftError(f"{url}: {exc}") from exc
     if allow_list and isinstance(data, list):
         return data
+    if allow_null and data is None:
+        return None
     if not isinstance(data, dict):
         raise DriftError(f"{url}: the answer is not a JSON object")
     return data

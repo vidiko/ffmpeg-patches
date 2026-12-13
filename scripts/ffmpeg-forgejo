@@ -1685,7 +1685,7 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     usage='reply (--tested-head <sha> --evidence <file> | --no-test-claims) <number> <review-id> <comment-id> <body-file>'
     parse_claim_option "$usage" "$@"
     shift "$claim_args"
-    [ $# -eq 4 ] || usage_error "$usage"
+    [ $# -eq 4 ] || { usage_error "$usage"; }
     [[ "$1" =~ ^[0-9]+$ ]] || die "not a PR number: $1"
     [[ "$2" =~ ^[0-9]+$ ]] || die "not a review id: $2"
     [[ "$3" =~ ^[0-9]+$ ]] || die "not a comment id: $3"

@@ -19,6 +19,7 @@ except ModuleNotFoundError:
     from scripts import forge_settings
 
 PAGE_CACHE = {}
+REQUEST_TIMEOUT_S = 30
 
 
 def api_url():
@@ -83,7 +84,7 @@ def get(path):
     """Decode an API GET with a deadline and allow-listed initial and redirect URLs."""
     url = path if urllib.parse.urlsplit(path).scheme else api_url() + path
     check_url(url)
-    with OPENER.open(url, timeout=30) as r:
+    with OPENER.open(url, timeout=REQUEST_TIMEOUT_S) as r:
         return json.load(r)
 
 

@@ -27,7 +27,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  1 file changed, 2 insertions(+)
 
 diff --git a/libavutil/hwcontext_vaapi.c b/libavutil/hwcontext_vaapi.c
-index 98130f9fb1f230ee369393fcee1024b89b7466f3..d80e1409e29d5f0e48f4ee704a1cec8b7c037f25 100644
+index b04bf243ca98e9fb9652ae71bb56a67478e6cc21..259235114837d8b94a303e6a30ee902ccfc47c3e 100644
 --- a/libavutil/hwcontext_vaapi.c
 +++ b/libavutil/hwcontext_vaapi.c
 @@ -1065,9 +1065,11 @@ static const struct {

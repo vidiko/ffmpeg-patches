@@ -29,10 +29,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  2 files changed, 38 insertions(+), 2 deletions(-)
 
 diff --git a/libavcodec/nvenc.c b/libavcodec/nvenc.c
-index 9203fb65c05f8261de396ca02ebca411329e4dce..d30b8645d3b37280be1d4bd757376835b1008f68 100644
+index 6e7331405f379f754d4897755a7e3f697744a873..9a4e84f870b27ebe7d6e7462cedc8e7c6ceb4d25 100644
 --- a/libavcodec/nvenc.c
 +++ b/libavcodec/nvenc.c
-@@ -2675,6 +2675,41 @@ static int output_ready(AVCodecContext *avctx, int flush)
+@@ -2726,6 +2726,41 @@ static int output_ready(AVCodecContext *avctx, int flush)
      return (nb_ready > 0) && (nb_ready + nb_pending >= ctx->async_depth);
  }
  
@@ -74,7 +74,7 @@ index 9203fb65c05f8261de396ca02ebca411329e4dce..d30b8645d3b37280be1d4bd757376835
  static int prepare_sei_data_array(AVCodecContext *avctx, const AVFrame *frame)
  {
      NvencContext *ctx = avctx->priv_data;
-@@ -2750,7 +2785,7 @@ static int prepare_sei_data_array(AVCodecContext *avctx, const AVFrame *frame)
+@@ -2801,7 +2836,7 @@ static int prepare_sei_data_array(AVCodecContext *avctx, const AVFrame *frame)
      }
  
      if (!ctx->udu_sei)
@@ -83,7 +83,7 @@ index 9203fb65c05f8261de396ca02ebca411329e4dce..d30b8645d3b37280be1d4bd757376835
  
      for (i = 0; i < frame->nb_side_data; i++) {
          AVFrameSideData *side_data = frame->side_data[i];
-@@ -2780,7 +2815,7 @@ static int prepare_sei_data_array(AVCodecContext *avctx, const AVFrame *frame)
+@@ -2831,7 +2866,7 @@ static int prepare_sei_data_array(AVCodecContext *avctx, const AVFrame *frame)
          }
      }
  
@@ -93,10 +93,10 @@ index 9203fb65c05f8261de396ca02ebca411329e4dce..d30b8645d3b37280be1d4bd757376835
  error:
      for (i = 0; i < sei_count; i++)
 diff --git a/libavcodec/nvenc.h b/libavcodec/nvenc.h
-index ad6ddaa4347a03e8b319ac57c6ce4a55b06224ee..738fc0e8c99d9fd52ac56ad42fc9273fbfa5f126 100644
+index acde2a42c149f6bba66fe650f125a6bb0e50f693..7bb74a17a980963410da1f3cd42a18052b1231ef 100644
 --- a/libavcodec/nvenc.h
 +++ b/libavcodec/nvenc.h
-@@ -197,6 +197,7 @@ typedef struct NvencContext
+@@ -198,6 +198,7 @@ typedef struct NvencContext
  
      NV_ENC_SEI_PAYLOAD *sei_data;
      int sei_data_size;

@@ -7,6 +7,7 @@
 # upstream-drift.patch and show the diff in the job summary before
 # failing the run for human review.
 # Unfixed covered_by drift or a tool error also fails, even without a diff.
+# A run that finds overlaps stays red and publishes a patch only if fill changes the manifest.
 # No pull request is created; repository permissions remain read-only.
 name: upstream drift
 
@@ -65,13 +66,47 @@ jobs:
   links:
     name: upstream overlap scan
     runs-on: ubuntu-26.04
-    # Twice SCAN_BUDGET_SECONDS; test_workflow_actions checks the relationship.
-    timeout-minutes: 60
+    # Two SCAN_BUDGET_SECONDS budgets (check, then fill) plus 10 minutes; test_workflow_actions checks it.
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-python
+      - name: Prepare the overlap scan shell
+        run: |
+          cat > .upstream-links-shell.sh <<'BASH'
+          statuses=(0 0)
+          bash --noprofile --norc -e -o pipefail "$1" | tee "$RUNNER_TEMP/links-check.txt" || statuses=("${PIPESTATUS[@]}")
+          rc=${statuses[0]}
+          if (( statuses[1] != 0 )); then
+            rc=2
+          fi
+          printf 'rc=%s\n' "$rc" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+          BASH
       - name: Check open pull requests for upstream overlaps
         id: links
+        shell: bash --noprofile --norc -e -o pipefail ./.upstream-links-shell.sh {0}
         run: python3 scripts/upstream_links.py check
+      - name: Fill reported overlaps and summarize the patch
+        id: refresh
+        if: failure() && steps.links.outputs.rc == '1'
+        run: |
+          rc=0
+          python3 scripts/upstream_refresh.py run --check-output "$RUNNER_TEMP/links-check.txt" --patch-out upstream-overlaps.patch || rc=$?
+          if [[ -f upstream-overlaps.patch ]]; then
+            {
+              printf '### Upstream overlap patch\n\n```diff\n'
+              cat upstream-overlaps.patch
+              printf '```\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+      - name: Upload the overlap patch
+        if: ${{ !cancelled() && hashFiles('upstream-overlaps.patch') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-overlaps
+          path: upstream-overlaps.patch
+          if-no-files-found: error

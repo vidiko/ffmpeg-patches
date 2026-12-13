@@ -1379,7 +1379,7 @@ class MeasuredWindowTest(unittest.TestCase):
         self.assertEqual((rc, errors.getvalue()), (1, ""))
         expected = (
             "window 2026-11-05T00:00:00+00:00: candidates 556, file candidates 503; "
-            "expected requests 519 (one page per file listing), at most 10114; cap 20062; "
+            "expected requests 519 (one page per file listing), at most 15164; cap 30082; "
             "same-patch-id not checked live\n"
         )
         self.assertEqual(at_files[0], expected)
@@ -1535,7 +1535,7 @@ class FillAgeWindowTest(unittest.TestCase):
             self.assertEqual(
                 out.splitlines()[0],
                 "window 2026-10-29T00:00:00+00:00: candidates 2, file candidates 2; "
-                "expected requests 8 (one page per file listing), at most 84; cap 20062; "
+                "expected requests 8 (one page per file listing), at most 124; cap 30082; "
                 "same-patch-id not checked live",
             )
             self.assertEqual(
@@ -1594,7 +1594,7 @@ class FillAgeWindowTest(unittest.TestCase):
             rc, out, err = run_cli(self.root, forge, "fill", "--pull", "10", keep_progress=True)
         self.assertEqual((rc, err), (0, ""))
         self.assertEqual(len(forge.read), 6)
-        self.assertIn("expected requests 6 (one page per file listing), at most 63; cap 20041", out)
+        self.assertIn("expected requests 6 (one page per file listing), at most 93; cap 30051", out)
         self.assertEqual(out.count("not read"), 1)
         self.assertNotIn(f"{API}/pulls/20", forge.read)
         rows = json.loads(self.path.read_text(encoding="utf-8"))["contributions"]
@@ -1665,7 +1665,7 @@ class FillAgeWindowTest(unittest.TestCase):
         self.assertEqual((rc, err), (0, ""))
         self.assertEqual(len(forge.read), 9)
         self.assertIn(
-            "expected requests 9 (one page per file listing), at most 104; cap 20062", out
+            "expected requests 9 (one page per file listing), at most 154; cap 30082", out
         )
         self.assertIn("10: candidates updated before 2026-10-13T00:00:00+00:00 not read", out)
         rows = json.loads(self.path.read_text(encoding="utf-8"))["contributions"]
@@ -1736,7 +1736,7 @@ class FillAgeWindowTest(unittest.TestCase):
         self.assertEqual(
             out.splitlines()[0],
             "window 2026-06-24T00:00:00+00:00: candidates 1, file candidates 1; "
-            "expected requests 6 (one page per file listing), at most 63; cap 20062; "
+            "expected requests 6 (one page per file listing), at most 93; cap 30082; "
             "same-patch-id not checked live",
         )
         self.assertEqual(len(forge.read), 6)
@@ -2017,6 +2017,195 @@ class ForgeFileCountTest(unittest.TestCase):
         self.assertIn("inconsistent", err)
 
 
+class NullFileListingTest(unittest.TestCase):
+    """Read a JSON null file listing as empty only beside a changed_files count of 0."""
+
+    URL = f"{API}/pulls/25879/files?limit=50&page=1"
+    MERGED = {"merged": True, "state": "closed", "merged_at": "2026-11-10T00:00:00Z"}
+
+    def setUp(self) -> None:
+        """Create one scratch root holding a manifest for own pull 10."""
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        write_manifest(self.root, [manifest_entry(10)])
+        self.page = f"{API}/pulls?state=all&sort=recentupdate&limit=50&page=1"
+
+    def answers(self, *, candidate: bool, count: int | None) -> dict:
+        """Serve pull 25879 with a null listing, as candidate beside pull 10 or as own pull."""
+        pull = {key: value for key, value in COUNT_PULL.items() if key != "changed_files"}
+        if count is not None:
+            pull["changed_files"] = count
+        if not candidate:
+            write_manifest(self.root, [manifest_entry(25879)])
+            return {f"{API}/pulls/25879": pull, self.URL: "null", self.page: []}
+        write_manifest(self.root, [manifest_entry(10)])
+        return {
+            f"{API}/pulls/10": forge_pull(10),
+            f"{API}/pulls/10/files?limit=50&page=1": [{"filename": "file-0.c"}],
+            self.page: [pull | self.MERGED],
+            self.URL: "null",
+        }
+
+    def test_null_listing_of_merged_candidate_at_zero_count_reads_as_empty(self) -> None:
+        """A merged candidate at changed_files 0 answering null reads once and finishes clean."""
+        forge = FakeForge(self.answers(candidate=True, count=0))
+        self.assertEqual(run_cli(self.root, forge, "check"), (0, "", ""))
+        self.assertEqual(forge.read.count(self.URL), 1)
+
+    def test_null_listing_of_own_pull_at_zero_count_reads_as_empty(self) -> None:
+        """An own pull at changed_files 0 answering null finishes check and fill dry-run."""
+        for args in (("check",), ("fill", "--dry-run")):
+            with self.subTest(args=args):
+                forge = FakeForge(self.answers(candidate=False, count=0))
+                rc, _, err = run_cli(self.root, forge, *args)
+                self.assertEqual((rc, err), (0, ""))
+                self.assertEqual(forge.read.count(self.URL), 1)
+
+    def test_null_listing_beside_nonzero_count_fails(self) -> None:
+        """A null answer beside changed_files 1 stops with the URL and null named."""
+        for candidate in (False, True):
+            with self.subTest(candidate=candidate):
+                forge = FakeForge(self.answers(candidate=candidate, count=1))
+                rc, out, err = run_cli(self.root, forge, "check")
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn(self.URL, err)
+                self.assertIn("null", err)
+                self.assertIn("changed_files is 1", err)
+
+    def test_null_listing_without_count_fails(self) -> None:
+        """A null answer for a pull answer lacking changed_files stops with the same names."""
+        for candidate in (False, True):
+            with self.subTest(candidate=candidate):
+                forge = FakeForge(self.answers(candidate=candidate, count=None))
+                rc, out, err = run_cli(self.root, forge, "check")
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn(self.URL, err)
+                self.assertIn("null", err)
+                self.assertIn("changed_files is None", err)
+
+    def test_null_listing_after_a_full_first_page_fails(self) -> None:
+        """A null page 2 after a full page 1 fails even at changed_files 0."""
+        base = f"{API}/pulls/10/files?limit=50"
+        full = [{"filename": f"file-{n}.c"} for n in range(upstream_forge.PAGE_SIZE)]
+        forge = FakeForge({f"{base}&page=1": full, f"{base}&page=2": "null"})
+        with self.assertRaisesRegex(upstream_parse.DriftError, "page=2.*JSON null on page 2"):
+            upstream_forge.read_pull_files(f"{API}/pulls/10", forge, changed_files=0)
+        self.assertEqual(len(forge.read), 2)
+
+    def test_null_listing_refuses_a_zero_count_that_is_not_an_integer(self) -> None:
+        """A null page 1 beside changed_files False, 0.0 or "0" fails; only the integer 0 passes."""
+        listing = f"{API}/pulls/10/files?limit=50&page=1"
+        for value in (False, 0.0, "0"):
+            with self.subTest(value=value):
+                forge = FakeForge({listing: "null"})
+                pattern = (
+                    re.escape(listing)
+                    + ".*JSON null on page 1.*"
+                    + re.escape(f"changed_files is {value!r}")
+                )
+                with self.assertRaisesRegex(upstream_parse.DriftError, pattern):
+                    upstream_forge.read_pull_files(f"{API}/pulls/10", forge, changed_files=value)
+                self.assertEqual(forge.read, [listing])
+
+    def test_null_bytes_reach_the_file_reader_only_through_the_opt_in(self) -> None:
+        """Body null reads as None for a file listing and stays refused without the opt-in."""
+        drift = upstream_links.upstream_drift
+        listing = f"{API}/pulls/10/files?limit=50&page=1"
+        with unittest.mock.patch.object(drift, "open_url", return_value=io.BytesIO(b"null\n")):
+            self.assertIsNone(upstream_forge.fetch_forge(listing))
+        for fetch in (drift.fetch_json, upstream_forge.fetch_forge):
+            for url in (f"{API}/pulls/10", f"{API}/pulls?state=all&limit=50&page=1"):
+                with (
+                    self.subTest(fetch=fetch.__name__, url=url),
+                    unittest.mock.patch.object(
+                        drift, "open_url", return_value=io.BytesIO(b"null\n")
+                    ),
+                    self.assertRaisesRegex(drift.DriftError, "the answer is not a JSON object"),
+                ):
+                    fetch(url)
+        with (
+            unittest.mock.patch.object(drift, "open_url", return_value=io.BytesIO(b"null\n")),
+            self.assertRaisesRegex(drift.DriftError, "the answer is not a JSON object"),
+        ):
+            drift.fetch_json(listing, allow_list=True)
+
+    def test_null_listing_needs_a_zero_or_absent_total_count_header(self) -> None:
+        """A null file listing reads as None only without X-Total-Count or with a count of 0."""
+        drift = upstream_links.upstream_drift
+        listing = f"{API}/pulls/10/files?limit=50&page=1"
+        for headers in (None, {}, {"X-Total-Count": "0"}):
+            with self.subTest(headers=headers):
+                answer = io.BytesIO(b"null\n")
+                if headers is not None:
+                    answer.headers = headers
+                with unittest.mock.patch.object(drift, "open_url", return_value=answer):
+                    self.assertIsNone(upstream_forge.fetch_forge(listing))
+        for total in ("2", "abc", ""):
+            with self.subTest(total=total):
+                answer = io.BytesIO(b"null\n")
+                answer.headers = {"X-Total-Count": total}
+                with (
+                    unittest.mock.patch.object(drift, "open_url", return_value=answer),
+                    self.assertRaises(upstream_parse.DriftError) as caught,
+                ):
+                    upstream_forge.fetch_forge(listing)
+                message = str(caught.exception)
+                self.assertIn(listing, message)
+                self.assertIn("JSON null", message)
+                self.assertIn(f"X-Total-Count {total!r}", message)
+
+    def test_memoized_empty_listing_refuses_a_later_positive_count(self) -> None:
+        """A memoized empty listing serves changed_files 0 again and fails at a positive integer."""
+        files: dict = {}
+        read: list[str] = []
+
+        def fetch(url: str) -> None:
+            """Record url and answer JSON null."""
+            read.append(url)
+
+        item = {
+            "number": 10,
+            "inline_files": False,
+            "revision": ("a" * 40, "master"),
+            "changed_files": 0,
+        }
+        self.assertEqual(upstream_forge._resolved_files(item, fetch, files), [])
+        self.assertEqual(len(read), 1)
+        self.assertEqual(upstream_forge._resolved_files(dict(item), fetch, files), [])
+        self.assertEqual(len(read), 1)
+        with self.assertRaises(upstream_parse.DriftError) as caught:
+            upstream_forge._resolved_files(item | {"changed_files": 3}, fetch, files)
+        message = str(caught.exception)
+        self.assertIn(upstream_forge.pull_api_url(10), message)
+        self.assertIn("memoized file list is empty", message)
+        self.assertIn("3", message)
+        self.assertEqual(
+            upstream_forge._resolved_files(item | {"changed_files": True}, fetch, files), []
+        )
+        self.assertEqual(read, [f"{API}/pulls/10/files?limit=50&page=1"])
+
+    def test_memoized_ordinary_empty_listing_serves_a_repeat_positive_count(self) -> None:
+        """An empty list answer memoized beside changed_files 3 serves the same pull again."""
+        files: dict = {}
+        read: list[str] = []
+
+        def fetch(url: str) -> list:
+            """Record url and answer an empty JSON list."""
+            read.append(url)
+            return []
+
+        item = {
+            "number": 10,
+            "inline_files": False,
+            "revision": ("a" * 40, "master"),
+            "changed_files": 3,
+        }
+        self.assertEqual(upstream_forge._resolved_files(item, fetch, files), [])
+        self.assertEqual(upstream_forge._resolved_files(dict(item), fetch, files), [])
+        self.assertEqual(read, [f"{API}/pulls/10/files?limit=50&page=1"])
+
+
 class OversizedCandidateTest(unittest.TestCase):
     """Keep partial external file evidence without hiding other candidates or errors."""
 
@@ -2072,17 +2261,45 @@ class OversizedCandidateTest(unittest.TestCase):
     def test_oversized_candidate_is_undecided_and_keeps_other_overlap(self) -> None:
         """An unread possible overlap stays visible and does not hide later candidates."""
         forge = self.forge_with_files(upstream_forge.MAX_FILE_ROWS + 1)
-        last_page = f"{API}/pulls/101/files?limit=50&page=21"
+        last_page = f"{API}/pulls/101/files?limit=50&page={upstream_forge.MAX_FILE_PAGES + 1}"
         forge.answers[last_page] = [{"filename": "shared.c"}]
         rc, out, err = run_cli(self.root, forge, "check")
         self.assertEqual((rc, err), (1, ""))
         line = next(line for line in out.splitlines()[:3] if "undecided" in line)
         self.assertIn("10 101", line)
-        self.assertIn("1000 files read", line)
+        self.assertIn(f"{upstream_forge.MAX_FILE_ROWS} files read", line)
         self.assertIn("same-files", line)
         self.assertIn("10 102 bob same-files open", out)
         self.assertNotIn("10 101 bob same-files open", out)
         self.assertNotIn(last_page, forge.read)
+
+    def test_1065_name_listing_reads_complete(self) -> None:
+        """A 1065-name paged listing is read to its short last page and decided either way."""
+        last_page = f"{API}/pulls/101/files?limit=50&page={1065 // 50 + 1}"
+        for shared in (False, True):
+            with self.subTest(shared=shared):
+                forge = self.forge_with_files(1065)
+                if shared:
+                    forge.answers[last_page][-1] = {"filename": "shared.c"}
+                rc, out, err = run_cli(self.root, forge, "check")
+                self.assertEqual((rc, err), (1, ""))
+                self.assertIn(last_page, forge.read)
+                self.assertNotIn("undecided", out)
+                self.assertNotIn("incomplete", out)
+                self.assertEqual("10 101 bob same-files open" in out, shared)
+                self.assertIn("10 102 bob same-files open", out)
+
+    def test_1501_name_listing_stays_undecided_at_the_1500_name_cap(self) -> None:
+        """Pin the 1500-name cap: 1500 names are read, a 1501st leaves the pull undecided."""
+        forge = self.forge_with_files(1501)
+        rc, out, err = run_cli(self.root, forge, "check")
+        self.assertEqual((rc, err), (1, ""))
+        lines = [line for line in out.splitlines() if "undecided" in line]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("10 101", lines[0])
+        self.assertIn("1500 files read", lines[0])
+        self.assertIn("10 102 bob same-files open", out)
+        self.assertNotIn(f"{API}/pulls/101/files?limit=50&page=31", forge.read)
 
     def test_inline_nonmatch_is_undecided_without_extra_pages(self) -> None:
         """An oversized inline list is bounded and cannot become a silent nonmatch."""
@@ -2090,10 +2307,10 @@ class OversizedCandidateTest(unittest.TestCase):
         rc, out, err = run_cli(self.root, forge, "check")
         self.assertEqual((rc, err), (1, ""))
         self.assertIn("10 101", out)
-        self.assertIn("1000 files read", out)
+        self.assertIn(f"{upstream_forge.MAX_FILE_ROWS} files read", out)
         self.assertIn("undecided", out)
         self.assertIn("10 102 bob same-files open", out)
-        self.assertFalse(any("/pulls/101/files?" in url for url in forge.read[:24]))
+        self.assertFalse(any("/pulls/101/files?" in url for url in forge.read))
 
     def test_undecided_alone_stays_loud_on_repeated_checks(self) -> None:
         """An undecided candidate cannot pass check or disappear on the next sighting."""
@@ -2115,7 +2332,7 @@ class OversizedCandidateTest(unittest.TestCase):
             rc, out, err = run_cli(self.root, forge, "fill", *flags)
             self.assertEqual((rc, err), (0, ""))
             self.assertIn("10 101", out)
-            self.assertIn("1000 files read", out)
+            self.assertIn(f"{upstream_forge.MAX_FILE_ROWS} files read", out)
             self.assertIn("undecided", out)
             self.assertIn('"number": 102', out)
             if flags:
@@ -2167,9 +2384,15 @@ class OversizedCandidateTest(unittest.TestCase):
             rc, out, err = run_cli(self.root, forge, "fill")
             self.assertEqual((rc, out), (2, ""))
             self.assertIn(f"{API}/pulls/10/files" if not inline else f"{API}/pulls/10:", err)
-            self.assertIn("at most 1000" if inline else "exceeds 20 pages", err)
+            self.assertIn(
+                f"at most {upstream_forge.MAX_FILE_ROWS}"
+                if inline
+                else f"exceeds {upstream_forge.MAX_FILE_PAGES} pages",
+                err,
+            )
             if not inline:
-                self.assertIn(f"{API}/pulls/10/files?limit=50&page=20", forge.read)
+                last = f"{API}/pulls/10/files?limit=50&page={upstream_forge.MAX_FILE_PAGES}"
+                self.assertIn(last, forge.read)
             self.assertNotIn("404", err)
             self.assertEqual(self.path.read_bytes(), before)
 
@@ -2191,18 +2414,20 @@ class OversizedCandidateTest(unittest.TestCase):
 
     def test_oversized_requests_are_bounded_paced_and_budgeted(self) -> None:
         """Every retained candidate page consumes a paced request from the run budget."""
-        for budget, expected in ((24, 1), (23, 2)):
+        # Three own and list reads, every permitted page of pull 101, then pull 102.
+        reads = upstream_forge.MAX_FILE_PAGES + 4
+        for budget, expected in ((reads, 1), (reads - 1, 2)):
             forge, pauses = self.forge_with_files(upstream_forge.MAX_FILE_ROWS + 1), []
             with unittest.mock.patch.object(upstream_links, "request_cap", return_value=budget):
                 rc, out, err = run_cli(self.root, forge, "check", sleep=pauses.append)
             self.assertEqual(rc, expected)
             self.assertEqual(len(forge.read), budget)
             self.assertEqual(pauses, [upstream_forge.REQUEST_PAUSE_SECONDS] * budget)
-            file_pages = [url for url in forge.read[:24] if "/pulls/101/files?" in url]
+            file_pages = [url for url in forge.read[:reads] if "/pulls/101/files?" in url]
             self.assertEqual(len(file_pages), upstream_forge.MAX_FILE_PAGES)
             if expected == 2:
                 self.assertEqual(out, "")
-                self.assertIn("count 24, cap 23", err)
+                self.assertIn(f"count {reads}, cap {reads - 1}", err)
 
     def test_malformed_candidate_listings_stay_identified_hard_errors(self) -> None:
         """Malformed inline strings and file rows remain fatal with a source identifier."""
@@ -3002,15 +3227,17 @@ class FailClosedForgeTest(unittest.TestCase):
 
     def test_inline_file_row_ceiling_rejects_overflow(self) -> None:
         """An oversized inline envelope fails rather than allocate an unlimited prefix copy."""
-        self.candidate["files"] = ["a.c"] * 2001
+        self.candidate["files"] = ["a.c"] * (upstream_forge.MAX_INLINE_FILE_ROWS + 1)
         self.assert_rejected("files")
 
     def test_inline_file_row_ceiling_accepts_boundary_with_notice(self) -> None:
-        """A 2000-row inline listing retains and discloses only its 1000-name prefix."""
-        self.candidate["files"] = ["shared.c"] * 2000
+        """An inline listing at the row ceiling retains and discloses only its name-cap prefix."""
+        self.candidate["files"] = ["shared.c"] * upstream_forge.MAX_INLINE_FILE_ROWS
         rc, out, err = run_cli(self.root, FakeForge(self.answers), "check")
         self.assertEqual((rc, err), (1, ""))
-        self.assertIn("files incomplete: 1000 names read; same-files proven from prefix", out)
+        rows = upstream_forge.MAX_FILE_ROWS
+        notice = f"files incomplete: {rows} names read; same-files proven from prefix"
+        self.assertIn(notice, out)
 
     def test_malformed_inline_tail_is_not_hidden_by_prefix(self) -> None:
         """A malformed inline name after the retained prefix still aborts the run."""

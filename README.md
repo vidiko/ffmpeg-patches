@@ -133,6 +133,7 @@ classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
 | `scripts/upstream_links_forge.py` | Fetches forge pages within request and scan limits |
 | `scripts/upstream_links_scan.py` | Plans requests and inspects pull overlap candidates |
 | `scripts/upstream_links_manifest.py` | Fills and atomically publishes contribution manifests |
+| `scripts/upstream_refresh.py` | Fills reported overlaps and writes a contribution manifest patch |
 | `scripts/consumer_stacks.py` | Applies each consumer's patch stack on top of the applied series |
 | `scripts/graph_check.py` | Reports conversion filters FFmpeg inserted on its own into a filtergraph |
 | `scripts/vulkan_validate_run.py` | Runs FFmpeg under Vulkan validation with the open-file limit it needs |
@@ -628,9 +629,20 @@ empty page, no `Link` header with relations but no `next`, no reached
 the manifest) to list newly discovered potential overlaps;
 it exits 1 when at least one unrecorded related pull by another author is open
 or merged after the own pull was opened, and the daily `upstream.yml` job runs
-this check alongside `upstream_drift.py`. By default, `check` scans updates
-since the manifest's `checked` date minus 7 days; `check --since YYYY-MM-DD`
-overrides that window for a catch-up run. Recorded related rows do not trigger
+this check alongside `upstream_drift.py`.
+
+When the scan finds unrecorded overlaps, the job fills rows for the own pulls
+it reported. The refresh (`scripts/upstream_refresh.py`) reads the same window
+as the scan (the manifest `checked` date minus 7 days), and exit 3 means fill
+published the manifest and the patch was written, but fill left its lock cleanup
+incomplete. That run stays red and uploads an `upstream-overlaps` patch artifact
+only when the fill changes the contribution manifest.
+The job summary also shows the diff. A maintainer applies the patch with
+`git apply` on a branch and opens a pull request.
+
+By default, `check` scans updates since the manifest's `checked` date minus
+7 days. Use `check --since YYYY-MM-DD` to override that window for a catch-up
+run. Recorded related rows do not trigger
 candidate file reads. A candidate recorded for one own pull can still need
 files for another. Same-author candidates, closed unmerged candidates and
 candidates merged at or before the own pull opened are skipped before file
@@ -709,7 +721,8 @@ Local CPU work and local file operations are not interrupted, so the budget is
 not a hard whole-run time limit. On detected expiry no further fetch is
 admitted; the process can exit while the outstanding read finishes. Overlaps run
 in a separate workflow job, independent of drift, with a timeout of twice that
-budget (60 minutes); a workflow test pins this relationship.
+budget plus 10 minutes (70 minutes), because fill runs with a second budget
+after a scan that reports overlaps; a workflow test pins this relationship.
 The maximum 4096 own pulls admit 106036 requests:
 53018 seconds of pacing, or 3234098 seconds including one 30-second blocking
 operation per request, so the request cap alone cannot bound job time.

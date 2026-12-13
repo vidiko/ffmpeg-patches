@@ -721,7 +721,8 @@ Local CPU work and local file operations are not interrupted, so the budget is
 not a hard whole-run time limit. On detected expiry no further fetch is
 admitted; the process can exit while the outstanding read finishes. Overlaps run
 in a separate workflow job, independent of drift, with a timeout of twice that
-budget (60 minutes); a workflow test pins this relationship.
+budget plus 10 minutes (70 minutes), because fill runs with a second budget
+after a scan that reports overlaps; a workflow test pins this relationship.
 The maximum 4096 own pulls admit 106036 requests:
 53018 seconds of pacing, or 3234098 seconds including one 30-second blocking
 operation per request, so the request cap alone cannot bound job time.

@@ -66,8 +66,8 @@ jobs:
   links:
     name: upstream overlap scan
     runs-on: ubuntu-26.04
-    # Twice SCAN_BUDGET_SECONDS; test_workflow_actions checks the relationship.
-    timeout-minutes: 60
+    # Two SCAN_BUDGET_SECONDS budgets (check, then fill) plus 10 minutes; test_workflow_actions checks it.
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

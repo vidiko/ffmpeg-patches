@@ -26,6 +26,8 @@ BASH_STEP = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"]
 CI_PRE_PLAN_SECONDS = 3.6
 CI_FILE_LISTING_SECONDS = 1.08
 BUDGET_HEADROOM = 1.2
+# Overhead beyond check and fill budgets for setup, patch generation and upload.
+OVERLAP_JOB_OVERHEAD_SECONDS = 600
 
 
 def github_yaml_files() -> list[Path]:
@@ -204,13 +206,16 @@ class WorkflowActionsTest(unittest.TestCase):
                     self.assertEqual(summary.read_bytes(), expected.encode("ascii"))
 
     def test_overlap_job_timeout_tracks_scan_budget(self) -> None:
-        """Give overlap scans their own job and a timeout derived from their budget."""
+        """Give overlap scans their own job and a timeout for check and fill budgets."""
         workflow = load_upstream_workflow()
         job = workflow["jobs"]["links"]
         self.assertNotIn("needs", job)
-        self.assertEqual(job["timeout-minutes"] * 60, 2 * upstream_forge.SCAN_BUDGET_SECONDS)
-        self.assertLess(
-            upstream_forge.SCAN_BUDGET_SECONDS + upstream_forge.REQUEST_TIMEOUT,
+        self.assertEqual(
+            job["timeout-minutes"] * 60,
+            2 * upstream_forge.SCAN_BUDGET_SECONDS + OVERLAP_JOB_OVERHEAD_SECONDS,
+        )
+        self.assertLessEqual(
+            2 * (upstream_forge.SCAN_BUDGET_SECONDS + upstream_forge.REQUEST_TIMEOUT) + 300,
             job["timeout-minutes"] * 60,
         )
 

@@ -4,22 +4,63 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess  # nosec B404 - subprocess run for semgrep CLI tool.
+import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
 from scripts import upstream_lint
+from tests.helpers import isolated_git_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 # Semgrep prints a rule configuration warning on stderr and still exits 0.
 RULE_WARNING_RE = re.compile(r"^Rule \S+ contains .*$", re.MULTILINE)
+
+# CPython Lib/argparse.py: 3.13.15 lines 1427, 2391 and 3.14.8 lines 1465, 2473.
+# argparse reads -U0, -U3, -O2, -v, and -I. as options
+# on Python 3.9 through 3.15 (measured 2026-12-03).
+# Value, rule match, argparse rejection before 3.14, argparse rejection from 3.14.
+ARGPARSE_VALUE_CASES = (
+    ("-DFOO=1", True, True, True),
+    ("-DFOO", True, True, True),
+    ("-Wall", True, True, True),
+    ("-I/usr/include", True, True, True),
+    ("-I.", True, True, True),
+    ("-x=1", True, True, True),
+    ("-D\t", True, True, True),
+    ("-1x", True, True, False),
+    ("-1=file", True, True, False),
+    ("-12suffix", True, True, False),
+    ("-.5x", True, True, False),
+    ("-1.5x", True, True, False),
+    ("-5", False, False, False),
+    ("-12", False, False, False),
+    ("-0.5", False, False, False),
+    ("-1.5", False, False, False),
+    ("-.5", False, False, False),
+    ("-", False, False, False),
+    ("-DFOO=1 -DBAR=2", False, False, False),
+    ("-x y", False, False, False),
+    ("-DFOO=1 ", False, False, False),
+    ("-1=a b", False, False, False),
+    # These shapes can also appear as a following switch.
+    ("-z", False, True, True),
+    ("-rf", False, True, True),
+    ("-v", False, True, True),
+    ("-D", False, True, True),
+    ("-U0", False, True, True),
+    ("-U3", False, True, True),
+    ("-O2", False, True, True),
+)
 
 FIXTURE_SOURCE = """# SPDX-License-Identifier: EUPL-1.2
 \"\"\"Fixture functions for semgrep rule testing.\"\"\"
@@ -582,6 +623,257 @@ def case_ok_if_before_raise(self):
             raise RuntimeError("planted")
 """
 
+INHERITED_ATTRIBUTE_FIXTURE = """# SPDX-License-Identifier: EUPL-1.2
+\"\"\"Fixture functions for subclass-init-overwrites-base-attribute testing.\"\"\"
+
+from contextlib import nullcontext
+from io import BytesIO
+
+
+def case_flagged_assignment_after_super():
+    \"\"\"Flag an assignment after calling super().__init__.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+
+
+def case_flagged_assignment_before_super():
+    \"\"\"Flag an assignment before calling super().__init__.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            self.value = 1
+            super().__init__()
+
+
+def case_flagged_explicit_base_init():
+    \"\"\"Flag an assignment after an explicit base initializer call.\"\"\"
+    class Base:
+        def __init__(self, value):
+            self.value = value
+
+    class Sub(Base):
+        def __init__(self):
+            Base.__init__(self, 0)
+            self.value = 1
+
+
+def case_flagged_annotated_assignment():
+    \"\"\"Flag annotated assignments in both initializers.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value: int = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.value: int = 1
+
+
+def case_flagged_assignment_in_if():
+    \"\"\"Flag an assignment in an if after the initializer call.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self, replace):
+            super().__init__()
+            if replace:
+                self.value = 1
+
+
+def case_flagged_assignment_in_for():
+    \"\"\"Flag an assignment in a for loop before the initializer call.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            for value in (1,):
+                self.value = value
+            super().__init__()
+
+
+def case_flagged_assignment_in_with():
+    \"\"\"Flag an assignment in a with block after the initializer call.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            with nullcontext():
+                self.value = 1
+
+
+def case_flagged_assignment_in_try():
+    \"\"\"Flag an assignment in a try block after the initializer call.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            try:
+                self.value = 1
+            finally:
+                self.finished = True
+
+
+def case_flagged_nested_base_assignment():
+    \"\"\"Flag an overwrite of an attribute assigned inside a base initializer block.\"\"\"
+    class Base:
+        def __init__(self, initial):
+            if initial:
+                self.value = initial
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__(1)
+            self.value = 2
+
+
+def case_flagged_base_second():
+    \"\"\"Flag an overwrite when the assigning base is second in the base list.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Mixin:
+        pass
+
+    class Sub(Mixin, Base):
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+
+
+def case_flagged_blocking_log_process():
+    \"\"\"Flag the stdout overwrite from pull request 408.\"\"\"
+    class _BlockingStream(BytesIO):
+        pass
+
+    class FakeLogProcess:
+        def __init__(self, raw: bytes, returncode: int = 0) -> None:
+            \"\"\"Store the fake process output and return code.\"\"\"
+            self.stdout = BytesIO(raw)
+            self.status = returncode
+            self.returncode: int | None = None
+
+    class BlockingLogProcess(FakeLogProcess):
+        def __init__(self) -> None:
+            \"\"\"Provide a blocking stdout stream.\"\"\"
+            super().__init__(b"")
+            self.stdout = _BlockingStream()
+
+
+def case_clean_different_attribute():
+    \"\"\"Allow the subclass initializer to set a different attribute.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.other = 1
+
+
+def case_clean_without_init_call():
+    \"\"\"Allow the same attribute when the subclass calls no initializer.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            self.value = 1
+
+
+def case_clean_nested_init_call():
+    \"\"\"Require a top-level initializer call in the subclass initializer.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self, initialize):
+            if initialize:
+                super().__init__()
+            self.value = 1
+
+
+def case_clean_base_assignment_in_other_method():
+    \"\"\"Allow the same attribute when the base sets it outside its initializer.\"\"\"
+    class Base:
+        def __init__(self):
+            self.other = 0
+
+        def update(self):
+            \"\"\"Set the base attribute outside its initializer.\"\"\"
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+
+
+def case_clean_unrelated_class():
+    \"\"\"Allow two unrelated classes to set the same attribute.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub:
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+
+
+def case_clean_attribute_read():
+    \"\"\"Allow the subclass initializer to read the base attribute.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.other = self.value
+
+
+def _base_in_other_function():
+    \"\"\"Return a base class declared in a separate function.\"\"\"
+    class Base:
+        def __init__(self):
+            self.value = 0
+
+    return Base
+
+
+def case_clean_classes_in_different_functions():
+    \"\"\"Keep classes declared in different functions out of the same match.\"\"\"
+    Base = _base_in_other_function()
+
+    class Sub(Base):
+        def __init__(self):
+            super().__init__()
+            self.value = 1
+"""
+
 NEGATED_STATUS_FIXTURE = (
     "#!/usr/bin/env bash\n"
     "# SPDX-"
@@ -629,6 +921,275 @@ NEGATED_STATUS_FIXTURE = (
     "  fi\n"
     "}\n"
 )
+
+
+WHOLE_LIST_SCAN_FIXTURE = """# SPDX-License-Identifier: EUPL-1.2
+\"\"\"Fixture functions for whole-list-scan-per-item testing.\"\"\"
+
+import re
+from bisect import bisect_right
+
+P = re.compile(r"`[^`]+`")
+Q = re.compile(r"Never run[^.;]*")
+
+
+def case_flagged_prefix_comprehension(text):
+    \"\"\"Flag the pre-fix containment filter from pull request 417.\"\"\"
+    clauses = list(Q.finditer(text))
+    return [
+        match
+        for match in P.finditer(text)
+        if not any(
+            clause.start() <= match.start() and match.end() <= clause.end() for clause in clauses
+        )
+    ]
+
+
+def case_flagged_for_loop_any(text):
+    \"\"\"Flag a containment scan in a for statement.\"\"\"
+    clauses = list(Q.finditer(text))
+    outside = []
+    for m in P.finditer(text):
+        if any(c.start() <= m.start() and m.end() <= c.end() for c in clauses):
+            continue
+        outside.append(m)
+    return outside
+
+
+def case_flagged_all_with_spans(text):
+    \"\"\"Flag an all scan over position pairs.\"\"\"
+    spans = [m.span() for m in Q.finditer(text)]
+    return [m for m in P.finditer(text) if all(not (s[0] <= m.start() < s[1]) for s in spans)]
+
+
+def case_flagged_set_comprehension(text):
+    \"\"\"Flag a containment scan in a set comprehension filter.\"\"\"
+    clauses = list(Q.finditer(text))
+    return {
+        m for m in P.finditer(text)
+        if not any(c.start() <= m.start() and m.end() <= c.end() for c in clauses)
+    }
+
+
+def case_flagged_generator_body(text):
+    \"\"\"Flag a scan in the yielded expression of a generator.\"\"\"
+    clauses = list(Q.finditer(text))
+    return (any(c.span() == m.span() for c in clauses) for m in P.finditer(text))
+
+
+def case_flagged_position_pairs(offsets, spans):
+    \"\"\"Flag positional subscripts without requiring a match object.\"\"\"
+    return [any(s[0] <= offset < s[1] for s in spans) for offset in offsets]
+
+
+def case_clean_bisect(text):
+    \"\"\"Use sorted clause ends to find the candidate containment interval.\"\"\"
+    clauses = [m.span() for m in Q.finditer(text)]
+    spans = list(P.finditer(text))
+    if not clauses:
+        return spans
+    clause_ends = [end for _start, end in clauses]
+    outside = []
+    for m in spans:
+        index = bisect_right(clause_ends, m.start())
+        inside = (
+            index < len(clauses)
+            and clauses[index][0] <= m.start()
+            and m.end() <= clauses[index][1]
+        )
+        if not inside:
+            outside.append(m)
+    return outside
+
+
+def case_clean_ordered_pass(text):
+    \"\"\"Advance one clause index as match positions increase.\"\"\"
+    clauses = [m.span() for m in Q.finditer(text)]
+    index = 0
+    outside = []
+    for m in P.finditer(text):
+        while index < len(clauses) and clauses[index][1] <= m.start():
+            index += 1
+        inside = (
+            index < len(clauses)
+            and clauses[index][0] <= m.start()
+            and m.end() <= clauses[index][1]
+        )
+        if not inside:
+            outside.append(m)
+    return outside
+
+
+def case_clean_literal_words(text):
+    \"\"\"Allow a small literal tuple of words.\"\"\"
+    return [m for m in P.finditer(text) if any(m.group(0) == w for w in ("a", "b"))]
+
+
+def case_clean_literal_positions(text):
+    \"\"\"Allow a fixed-size literal position list.\"\"\"
+    return [m for m in P.finditer(text) if any(m.start() == pos for pos in [0, 1])]
+
+
+def case_clean_no_positions(items):
+    \"\"\"Allow comparisons with no position access.\"\"\"
+    names = ["a", "b"]
+    return [x for x in items if any(x == y for y in names)]
+
+
+def case_clean_no_outer_read(text):
+    \"\"\"Allow an inner predicate that does not read the outer target.\"\"\"
+    clauses = list(Q.finditer(text))
+    for m in P.finditer(text):
+        if any(c.start() > 0 for c in clauses):
+            yield m
+
+
+def case_clean_no_inner_read(matches, clauses):
+    \"\"\"Allow a predicate that never reads the scanned item.\"\"\"
+    return {m for m in matches if any(m.start() > 0 for c in clauses)}
+
+
+def case_clean_shadowed_outer_target(matches, clauses):
+    \"\"\"Allow a scan whose generator shadows the outer target.\"\"\"
+    return [m for m in matches if any(m.start() > 0 for m in clauses)]
+
+
+def case_clean_scan_in_outer_iterable(m, clauses, matches):
+    \"\"\"Allow a scan evaluated once to choose the outer iterable.\"\"\"
+    return [m for m in (matches if any(c.start() == m.start() for c in clauses) else ())]
+"""
+
+ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE = '''\
+def case_flagged_call():
+    """A separate dash-leading value is a positional call argument."""
+    run("before", "--dependency-json", "-1=file", "after")
+
+
+def case_flagged_define():
+    """An uppercase define can look like an option without an equals sign."""
+    run("--cflags", "-DFOO")
+
+
+def case_flagged_include():
+    """An attached include path looks like a separate option."""
+    run("--cflags", "-I/usr/include")
+
+
+def case_flagged_include_current_directory():
+    """A dot after an uppercase letter can also look like an option."""
+    run("--include", "-I.")
+
+
+def case_flagged_list():
+    """A dash-letter assignment is a separate list element."""
+    return ["before", "--opt", "-DFOO=1", "after"]
+
+
+def case_flagged_tuple():
+    """A numeric prefix has a non-digit suffix in a tuple element."""
+    return ("--opt", "-12suffix")
+
+
+def case_flagged_leading_dot():
+    """A leading-dot decimal prefix has a suffix in a list element."""
+    return ["--opt", "-.5x"]
+
+
+def case_flagged_decimal_suffix():
+    """A decimal prefix has a suffix in a tuple element."""
+    return ("--opt", "-1.5x")
+
+
+def case_flagged_list_loop():
+    """A list iteration passes the dash-leading value to a call."""
+    for value in ["file", "-DFOO=1", "other"]:
+        run("--opt", value)
+
+
+def case_flagged_tuple_loop():
+    """A tuple iteration passes the dash-leading value to a call."""
+    for value in ("file", "-1=file"):
+        run("--opt", value)
+
+
+def case_clean_attached():
+    """An attached dash-leading value occupies one argument."""
+    run("--opt=-1=file")
+
+
+def case_clean_negative_numbers():
+    """Plain negative integers and decimals can be separate values."""
+    run("--opt", "-1")
+    run("--opt", "-12")
+    run("--opt", "-1.5")
+
+
+def case_clean_leading_dot():
+    """A plain decimal can start with a dot."""
+    run("--opt", "-.5")
+
+
+def case_clean_define_with_space():
+    """A space keeps multiple defines in one value."""
+    run("--cflags", "-DFOO=1 -DBAR=2")
+
+
+def case_clean_numeric_value_with_space():
+    """A space keeps a numeric-prefixed list element a value."""
+    return ["--opt", "-1=a b"]
+
+
+def case_clean_short_flag():
+    """A short flag can follow a long flag."""
+    run("--name-only", "-z")
+
+
+def case_clean_lowercase_switch():
+    """A group of lowercase short switches can follow a long switch."""
+    run("--quiet", "-rf")
+
+
+def case_clean_uppercase_switch():
+    """A lone uppercase letter can also be a short switch."""
+    run("--opt", "-D")
+
+
+def case_clean_git_switch_list():
+    """A git diff context switch can follow a long switch in a list."""
+    return ["--no-color", "-U0"]
+
+
+def case_clean_git_switch_tuple():
+    """Git diff context switches can appear in a tuple of tokens."""
+    return ("--stat", "-U0", "-U3")
+
+
+def case_clean_compiler_switch_call():
+    """A compiler optimization switch can follow a long switch in a call."""
+    run("--opt", "-O2")
+
+
+def case_clean_single_dash():
+    """A single dash can stand for standard input."""
+    run("--input", "-")
+
+
+def case_clean_loop_values():
+    """Literal loop values without a dash can be separate arguments."""
+    for value in ("file", "other"):
+        run("--opt", value)
+
+
+def case_clean_nonadjacent():
+    """The dash-leading argument does not immediately follow the option."""
+    run("--opt", "file", "-1=file")
+
+
+def case_clean_unused_loop_value(inline):
+    """The call does not receive the dash-leading loop variable."""
+    for value in ("file", "-1=file"):
+        run("--opt", inline)
+'''
 
 
 def _negated_status_expected_lines() -> set[int]:
@@ -760,8 +1321,53 @@ def _should_run_semgrep_fixtures() -> bool:
     return os.environ.get("SEMGREP_FIXTURES_REQUIRED") == "1" or shutil.which("semgrep") is not None
 
 
+def _pyyaml_available() -> bool:
+    """Return whether PyYAML is available to this interpreter."""
+    try:
+        return importlib.util.find_spec("yaml") is not None
+    except ValueError:
+        return False
+
+
+def _argparse_value_regex() -> str:
+    """Read the value regex directly from the Semgrep rule."""
+    yaml = importlib.import_module("yaml")
+    config = yaml.safe_load((ROOT / ".semgrep.yml").read_text(encoding="utf-8"))
+    rule = next(rule for rule in config["rules"] if rule["id"] == "argparse-separated-hyphen-value")
+    filters = (
+        pattern["metavariable-regex"]
+        for pattern in rule["patterns"]
+        if "metavariable-regex" in pattern
+    )
+    return next(entry["regex"] for entry in filters if entry["metavariable"] == "$VALUE")
+
+
+def _argparse_accepts_value(parser: argparse.ArgumentParser, value: str) -> bool:
+    """Check whether argparse consumes the separate argument as the option value."""
+    try:
+        return parser.parse_args(["--cflags", value]).cflags == value
+    except (argparse.ArgumentError, SystemExit):
+        return False
+
+
 class SemgrepFixtureAvailabilityTest(unittest.TestCase):
     """Verify when the semgrep fixture classes run."""
+
+    def test_pyyaml_available_when_spec_found(self) -> None:
+        """Report PyYAML available when import discovery finds its spec."""
+        spec = importlib.util.spec_from_loader("yaml", loader=None)
+        with unittest.mock.patch.object(importlib.util, "find_spec", return_value=spec):
+            self.assertTrue(_pyyaml_available())
+
+    def test_pyyaml_unavailable_when_import_blocked(self) -> None:
+        """Report PyYAML unavailable when its module cache entry blocks import."""
+        with unittest.mock.patch.dict(sys.modules, {"yaml": None}):
+            self.assertFalse(_pyyaml_available())
+
+    def test_pyyaml_unavailable_when_spec_missing(self) -> None:
+        """Report PyYAML unavailable when import discovery finds no spec."""
+        with unittest.mock.patch.object(importlib.util, "find_spec", return_value=None):
+            self.assertFalse(_pyyaml_available())
 
     def test_unset_switch_skips_when_semgrep_is_missing(self) -> None:
         """Skip fixtures when the switch is unset and semgrep is missing."""
@@ -804,9 +1410,14 @@ class SemgrepFixtureAvailabilityTest(unittest.TestCase):
             self.assertTrue(_should_run_semgrep_fixtures())
 
 
-@unittest.skipUnless(_should_run_semgrep_fixtures(), "semgrep not installed; make semgrep needs it")
 class SemgrepRulesTest(unittest.TestCase):
     """Verify repository semgrep rule behavior against test fixtures."""
+
+    def setUp(self) -> None:
+        """Require Semgrep for the scan fixtures."""
+        standalone_test = self.test_argparse_value_regex_matches_argparse.__name__
+        if not self.id().endswith(f".{standalone_test}") and not _should_run_semgrep_fixtures():
+            self.skipTest("semgrep not installed; make semgrep needs it")
 
     def test_oserror_swallowed_as_empty_rule(self) -> None:
         """Rule oserror-swallowed-as-empty flags swallowed errors unless reported."""
@@ -940,6 +1551,97 @@ class SemgrepRulesTest(unittest.TestCase):
             _flagged_in_fixture(ASSERT_RAISES_BODY_FIXTURE, "assert-raises-body-bare-raise"),
             _expected_flagged(ASSERT_RAISES_BODY_FIXTURE),
         )
+
+    def test_subclass_init_overwrites_base_attribute_rule(self) -> None:
+        """Flag subclass initializer writes that collide with base initializer writes."""
+        self.assertEqual(
+            _flagged_in_fixture(
+                INHERITED_ATTRIBUTE_FIXTURE, "subclass-init-overwrites-base-attribute"
+            ),
+            _expected_flagged(INHERITED_ATTRIBUTE_FIXTURE),
+        )
+
+    def test_whole_list_scan_per_item_rule(self) -> None:
+        """Flag whole-list position scans repeated for each outer item."""
+        self.assertEqual(
+            _flagged_in_fixture(WHOLE_LIST_SCAN_FIXTURE, "whole-list-scan-per-item"),
+            _expected_flagged(WHOLE_LIST_SCAN_FIXTURE),
+        )
+
+    def test_argparse_separated_hyphen_value_rule(self) -> None:
+        """Flag adjacent dash-leading values that argparse can mistake for options."""
+        self.assertEqual(
+            _flagged_in_fixture(
+                ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE, "argparse-separated-hyphen-value"
+            ),
+            _expected_flagged(ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE),
+        )
+
+    def test_argparse_value_regex_matches_argparse(self) -> None:
+        """Compare rule matches and argparse rejection on this Python version."""
+        if not _pyyaml_available():
+            self.skipTest(
+                "PyYAML not installed; the series job installs it from requirements-dev.txt "
+                "and runs this test"
+            )
+        regex = _argparse_value_regex()
+        parser = argparse.ArgumentParser(exit_on_error=False)
+        parser.add_argument("--cflags")
+        for value, flagged, rejected_before_314, rejected_from_314 in ARGPARSE_VALUE_CASES:
+            with self.subTest(value=value):
+                self.assertEqual(re.search(regex, value) is not None, flagged)
+                rejected = rejected_before_314 if sys.version_info < (3, 14) else rejected_from_314
+                self.assertEqual(not _argparse_accepts_value(parser, value), rejected)
+
+    def test_gate_scan_reaches_tests_folder(self) -> None:
+        """The gate finds a planted dash-leading value in its default scan of tests/."""
+        ignore_file = ROOT / ".semgrepignore"
+        self.assertTrue(ignore_file.is_file(), f"Missing {ignore_file.name}")
+        semgrep_bin = shutil.which("semgrep")
+        self.assertIsNotNone(semgrep_bin, "semgrep executable not found on PATH")
+        with tempfile.TemporaryDirectory() as scratch_name:
+            scratch = Path(scratch_name)
+            env = {
+                key: value
+                for key, value in isolated_git_environment().items()
+                if not key.startswith("GIT_")
+            }
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            init = subprocess.run(  # nosec B603 B607 - fixed git init in a temporary directory.
+                ["git", "init"], cwd=scratch, env=env, timeout=30, capture_output=True, check=False
+            )
+            self.assertEqual(init.returncode, 0, init.stderr)
+
+            script = Path("scripts/semgrep_scan.sh")
+            (scratch / script.parent).mkdir()
+            planted_path = scratch / "tests/test_planted.py"
+            planted_path.parent.mkdir()
+            for relative in (Path(".semgrep.yml"), Path(ignore_file.name), script):
+                shutil.copyfile(ROOT / relative, scratch / relative)
+            planted_path.write_text('run("--dependency-json", "-1=file")\n', encoding="utf-8")
+
+            env.update(SEMGREP=str(semgrep_bin), TMPDIR=str(scratch), XDG_CONFIG_HOME=str(scratch))
+            proc = subprocess.run(  # nosec B603 B607 - fixed scan script argv, bounded timeout.
+                ["sh", str(script), "--json"],
+                cwd=scratch,
+                env=env,
+                timeout=300,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertFalse(RULE_WARNING_RE.search(proc.stderr), proc.stderr)
+            data = json.loads(proc.stdout)
+            flagged = {
+                scratch / item["path"]
+                for item in data.get("results", [])
+                if item["check_id"].endswith("argparse-separated-hyphen-value")
+            }
+            self.assertIn(planted_path, flagged, proc.stdout)
+            self.assertIn(
+                planted_path, {scratch / path for path in data.get("paths", {}).get("scanned", [])}
+            )
 
     def test_os_open_create_mode_wider_than_owner_rule(self) -> None:
         """Creation defaults and wide literal modes flag exactly the unsafe cases."""

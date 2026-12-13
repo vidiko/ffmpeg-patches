@@ -38,6 +38,7 @@ must match the script's `PYLINT_VERSION`. The script
 uses that exact version from the active interpreter (`-m pylint`), then on PATH, and falls back to `uvx` to fetch the pinned version.
 
 `make semgrep` (part of `make verify-all`) runs the repository rules in `.semgrep.yml` through `scripts/semgrep_scan.sh`, the script the scanners workflow runs, which also fails on a rule configuration warning that semgrep prints with exit code 0; semgrep is not in requirements-dev.txt because CI runs it from the pinned container image, so install semgrep 1.178.0 yourself (for example with `pipx install --python python3.14 semgrep==1.178.0`, because 1.178.0 ships wheels up to Python 3.14; on 3.15 pipx builds the sdist, which lacks semgrep-core).
+The repository `.semgrepignore` replaces Semgrep's built-in ignore list so the gate scans `tests/` too, and the fixture tests alone cannot verify that coverage because they pass the fixture file as an explicit target.
 
 ### Modernized NASA JPL Power-of-10 Rules
 

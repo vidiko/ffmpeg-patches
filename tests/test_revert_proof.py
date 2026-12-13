@@ -672,12 +672,14 @@ class RevertProofTest(RevertProofFixture):
                     self.commit("avfilter: add inactive command")
                 path.chmod(0o755)
                 fix = self.commit("avfilter: fix command availability")
-                rc, _, error = self.run_cli(fix, ["./libavfilter/command.c"])
-                self.assertEqual(rc, 3, error)
-                self.assertIn("launch-error", error)
-                self.assertFalse(self.record_path.exists())
-                path.unlink()
-                self.commit("avfilter: remove command fixture")
+                try:
+                    rc, _, error = self.run_cli(fix, ["./libavfilter/command.c"])
+                    self.assertEqual(rc, 3, error)
+                    self.assertIn("launch-error", error)
+                    self.assertFalse(self.record_path.exists())
+                finally:
+                    path.unlink()
+                    self.commit("avfilter: remove command fixture")
 
     def test_reader_rejects_launch_error_as_no_verdict(self) -> None:
         """A forged launch-error result is rejected with the same clarity as timeout."""

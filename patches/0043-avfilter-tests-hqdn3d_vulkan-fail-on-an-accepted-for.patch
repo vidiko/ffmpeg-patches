@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lusoris <lusoris@proton.me>
+Date: Tue, 1 Dec 2026 13:17:36 +0100
+Subject: [PATCH] avfilter/tests/hqdn3d_vulkan: fail on an accepted format
+ change
+
+Return AVERROR_BUG from run_format_step and run_f1_step when the filter
+accepts a frame whose pixel format differs from the link format, and
+return any refusal code other than AVERROR(EINVAL) as an error. Because
+an accepted yuv420p10 change now aborts the run before the yuv444p
+step, drop the skipped branch in main.
+
+In run_f4_step, return AVERROR_BUG unless frame 0 spans 0 to 0xFFF0,
+frames 1 and 2 are 0xFFF0 throughout, and no low 4-bit sample bit is
+set.
+
+Signed-off-by: lusoris <lusoris@proton.me>
+---
+ libavfilter/tests/hqdn3d_vulkan.c | 35 +++++++++++++++++--------------
+ 1 file changed, 19 insertions(+), 16 deletions(-)
+
+diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
+index cac3eb50dedd80923bd695dd434eba639973d632..b60c8c3967d54d18c7c906a61f609daf2246c53b 100644
+--- a/libavfilter/tests/hqdn3d_vulkan.c
++++ b/libavfilter/tests/hqdn3d_vulkan.c
+@@ -581,7 +581,8 @@ static const char *err_to_name(int err)
+     return "other";
+ }
+ 
+-/* Filter must reject in-stream format change with AVERROR(EINVAL); return any other error. */
++/* The filter must refuse this in-stream format change with AVERROR(EINVAL).
++ * An accepted change returns AVERROR_BUG; another refusal error is returned. */
+ static int run_format_step(ResetTest *t, int n, enum AVPixelFormat fmt,
+                            AVBufferRef *frames_ref, int *refused)
+ {
+@@ -647,7 +648,9 @@ static int run_format_step(ResetTest *t, int n, enum AVPixelFormat fmt,
+     else
+         printf("%d 160 96 %s accepted\n", n, format_name);
+     fflush(stdout);
+-    return 0;
++    if (!*refused)
++        return AVERROR_BUG;
++    return refused_err == AVERROR(EINVAL) ? 0 : refused_err;
+ }
+ 
+ /* Run a first frame larger than the link through fresh CPU/GPU graphs, verifying parity. */
+@@ -767,7 +770,7 @@ static int run_cuda_change_step(ResetTest *t, int n, uint32_t *seed)
+     return err;
+ }
+ 
+-/* Test whether a first frame with format mismatch against link format is refused. */
++/* A first frame whose format differs from the link format must be refused with AVERROR(EINVAL). */
+ static int run_f1_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx_444)
+ {
+     AVFilterGraph *graph = NULL;
+@@ -835,7 +838,8 @@ static int run_f1_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx_444)
+         printf("f1 160 96 yuv444p accepted\n");
+     fflush(stdout);
+ 
+-    err = 0;
++    err = !refused ? AVERROR_BUG :
++          refused_err == AVERROR(EINVAL) ? 0 : refused_err;
+ 
+ end:
+     av_frame_free(&sw_f);
+@@ -849,14 +853,16 @@ end:
+ /* Frame 0 has a black first column and frames 1 and 2 are at the p012 maximum.
+  * On this input hqdn3d on yuv420p12le computes 4096 in frames 1 and 2, which
+  * p012 cannot hold. Print the smallest and largest sample and the OR of the
+- * low 4 bits of each output frame. */
++ * low 4 bits of each output frame, and return AVERROR_BUG unless frame 0
++ * spans 0 to 0xFFF0, frames 1 and 2 are 0xFFF0 throughout and no low bit
++ * is set. */
+ static int run_f4_step(AVBufferRef *vk_device_ref)
+ {
+     AVBufferRef *frames_ref = NULL;
+     AVFilterGraph *graph = NULL;
+     AVFilterContext *gpu_src = NULL, *gpu_sink = NULL;
+     AVFrame *sw_f = NULL, *gpu_in_vk = NULL, *gpu_out_vk = NULL, *sw_out = NULL;
+-    int err;
++    int err, bad = 0;
+ 
+     err = create_gpu_frames_ctx(vk_device_ref, 160, 96, AV_PIX_FMT_P012,
+                                 AV_HWDEVICE_TYPE_VULKAN, &frames_ref);
+@@ -951,10 +957,11 @@ static int run_f4_step(AVBufferRef *vk_device_ref)
+ 
+         printf("p012 %d min %u max %u low %u\n", n, min_val, max_val, low_or);
+         fflush(stdout);
++        bad |= min_val != (n ? 0xFFF0u : 0) || max_val != 0xFFF0u || low_or;
+         av_frame_unref(sw_out);
+     }
+ 
+-    err = 0;
++    err = bad ? AVERROR_BUG : 0;
+ 
+ end:
+     av_frame_free(&sw_f);
+@@ -1267,18 +1274,14 @@ int main(int argc, char **argv)
+     /* The format, f1, f4 and edge steps build Vulkan-only graphs. */
+     if (t.hw_type != AV_HWDEVICE_TYPE_VULKAN)
+         goto end;
+-    /* Test yuv420p10 first and abort if accepted, avoiding chroma buffer overflow from yuv444p on unpatched filters. */
++    /* Run yuv420p10 first: an accepted change ends the run before the yuv444p step,
++     * which would overflow chroma buffers on a filter that accepts it. */
+     err = run_format_step(&t, 12, AV_PIX_FMT_YUV420P10, t.upload_ctxs[3], &refused_10);
+     if (err < 0)
+         goto end;
+-    if (!refused_10) {
+-        printf("13 160 96 yuv444p skipped\n");
+-        fflush(stdout);
+-    } else {
+-        err = run_format_step(&t, 13, AV_PIX_FMT_YUV444P, t.upload_ctxs[4], &refused_444);
+-        if (err < 0)
+-            goto end;
+-    }
++    err = run_format_step(&t, 13, AV_PIX_FMT_YUV444P, t.upload_ctxs[4], &refused_444);
++    if (err < 0)
++        goto end;
+     err = run_f1_step(t.vk_device_ref, t.upload_ctxs[4]);
+     if (err < 0)
+         goto end;

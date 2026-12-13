@@ -6,4 +6,14 @@ origin = "vidiko/pelorus 7a496107c9a2 ffmpeg-patches/0021-vulkan-frame-barrier-q
 notes = """
 The pull request targets FFmpeg master, where the same change applies with \
 different context (master a50d8c7c58 reworked the barrier's source access). \
-This patch is its n9.0.2 form with the pull request's commit message."""
+This patch is its n9.1 form with the pull request's commit message."""
+
+[[exceptions]]
+rule = "HISS-04"
+path = "libavutil/vulkan.c"
+function = "ff_vk_frame_barrier"
+lines = 61
+category = "D"
+entered = "2026-12-02"
+expires = "2027-04-01"
+reason = "the n9.1 upstream function is 45 lines before the patch; the pull request adds queue-family selection inside it, and splitting the function would change the submitted form; category D, revisit when pull request 24970 lands or at the expiry"

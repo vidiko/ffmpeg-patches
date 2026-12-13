@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Regression tests for patch 0025 (hqdn3d_opencl).
+"""Regression tests for patch 0023 (hqdn3d_opencl).
 
-0025: the new hqdn3d_opencl filter runs the integer hqdn3d filter in two
+0023: the new hqdn3d_opencl filter runs the integer hqdn3d filter in two
 OpenCL kernels and must give the same output samples as the CPU hqdn3d
 filter (ADR-0004), by the comparison rule of tests/test_hqdn3d_vulkan.py.
 The OpenCL frames context keeps no LSB-aligned 10- or 12-bit planar format,
@@ -54,7 +54,7 @@ chains = runner.chains
 
 @unittest.skipUnless(FFMPEG and DEVICE, "set OCL_FFMPEG and OCL_DEVICE")
 class Hqdn3dOpenCLTest(helpers.Hqdn3dSizedRebuildMixin, unittest.TestCase):
-    """0025: the OpenCL hqdn3d path must match the CPU path."""
+    """0023: the OpenCL hqdn3d path must match the CPU path."""
 
     runner = runner
     reset_device = f"ocl:{DEVICE}"

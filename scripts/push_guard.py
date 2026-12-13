@@ -1,35 +1,51 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Refuse pushes that revive a closed pull request or skip a bot review body.
+"""Refuse invalid sign-offs, revived closed pull requests and unanswered bot review bodies.
 
 At most 256 pull request lookups may start within a 120-second check deadline,
-and review reads end by that deadline. Remote configuration queries share a
+and review reads end by that deadline. Reading pre-push updates from stdin,
+proving remote history attribution and checking local commit sign-offs all share
+one prior 120-second sign-off deadline (with the stdin wait bounded by the
+smaller of 10 seconds and the sign-off time left), before the pull request check
+deadline starts. Remote configuration queries for repository discovery share a
 30-second deadline.
 
     push_guard.py REMOTE_NAME REMOTE_URL
         Read Git pre-push ref updates from stdin. For each branch update,
-        query its GitHub pull requests through gh, newest first (fewer than
-        100). Non-GitHub remotes, tags and branch deletions pass without
-        querying GitHub. For each open pull request, read its reviews and
-        issue comments in the pull request's base repository (at most 10
-        pages of 100 each) and refuse while a bot review with a body has no
-        later human review or comment.
+        validate introduced commits (including merges) against the configured
+        sign-off identity using Git's config-isolated literal trailer parser
+        before any GitHub query. Commits behind a branch or tag tip that REMOTE_URL
+        advertises (one git ls-remote, prompts disabled) or behind the advertised
+        head are not introduced; remote-tracking refs never limit history, because
+        a remote's URL can change after its refs were fetched. Refusal advice
+        recommends --amend only when the pushed local ref is HEAD or the checked-out
+        branch and the rejected commit is its tip; other advice names the local
+        history to rewrite, not the destination. Then query its pull requests
+        through gh, newest first (fewer than 100). Non-GitHub remotes still require
+        valid sign-offs; tags and branch deletions skip sign-off checks.
+        These updates pass without querying GitHub. For each open pull request,
+        read its reviews and issue comments in the pull request's base repository
+        (at most 10 pages of 100 each) and refuse while a bot review with a body
+        has no later human review or comment.
 
     push_guard.py --from-config
         Check each update against every GitHub repository in configured remote
         expanded push URLs because lefthook cannot safely pass the pushed remote.
-        A matching closed PR head in another repository also refuses the push
-        (fail closed); rename the branch to proceed.
+        Sign-off checks union introduced commits across every distinct configured
+        push URL, each judged against the branch and tag tips that URL advertises;
+        remote-tracking refs never limit history. A matching closed PR head in
+        another repository also refuses the push (fail closed); rename the branch
+        to proceed.
         Known gap: a push to a bare URL absent from all configured remotes
         is not seen in this mode.
         The guard reads PR state and reviews once before Git updates the ref,
         so it narrows but cannot close a race with a merge or a bot review
         that lands during the push.
 
-Exit status: 0 when allowed, 1 for a closed pull request's absent or unchanged
-head branch or an open pull request with an unanswered bot review body, 2 when
-the guard cannot determine whether the push is safe.
+Exit status: 0 when allowed, 1 for an invalid sign-off, a closed pull request's
+absent or unchanged head branch, or an unanswered bot review body on an open
+pull request; 2 when the guard cannot determine whether the push is safe.
 """
 
 from __future__ import annotations
@@ -42,11 +58,18 @@ import subprocess  # nosec B404 - fixed git/gh argv, no shell, explicit timeout.
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TextIO
 from urllib.parse import quote, urlsplit
+
+# Choose by how this file was loaded, never by which import succeeds: with the scripts
+# directory on sys.path the plain import would bind a second module next to scripts.signoff.
+if __package__ == "scripts":
+    from scripts import signoff
+else:  # Run as a script by the pre-push hook: only the sibling file is importable.
+    import signoff
 
 MAX_UPDATES = 1000
 MAX_REPOSITORIES = 32
@@ -183,9 +206,8 @@ def validated_repository(url: str) -> str | None:
     return repository
 
 
-def config_repositories(reader: ConfigReader) -> list[str]:
-    """Collect distinct repositories from bounded, expanded remote push URLs."""
-    remotes = reader()
+def config_push_urls(remotes: dict[str, list[str]]) -> list[str]:
+    """Flatten bounded, expanded remote push URLs in configuration order."""
     if len(remotes) > MAX_REMOTES:
         raise ValueError(f"more than {MAX_REMOTES} remotes")
     urls: list[str] = []
@@ -197,6 +219,11 @@ def config_repositories(reader: ConfigReader) -> list[str]:
         if len(urls) + len(remote_urls) > MAX_CONFIG_ENTRIES:
             raise ValueError(f"more than {MAX_CONFIG_ENTRIES} remote push URLs")
         urls.extend(remote_urls)
+    return urls
+
+
+def url_repositories(urls: list[str]) -> list[str]:
+    """Collect distinct GitHub repositories from bounded push URLs."""
     repositories: list[str] = []
     seen: set[str] = set()
     for index in range(MAX_CONFIG_ENTRIES):
@@ -209,6 +236,11 @@ def config_repositories(reader: ConfigReader) -> list[str]:
             seen.add(repository.casefold())
             repositories.append(repository)
     return repositories
+
+
+def config_repositories(reader: ConfigReader) -> list[str]:
+    """Collect distinct repositories from bounded, expanded remote push URLs."""
+    return url_repositories(config_push_urls(reader()))
 
 
 def _gh_api(endpoint: str, timeout: float = 20.0) -> str:
@@ -469,19 +501,91 @@ def check_branch(
     return 0
 
 
+def branch_update(line: str) -> tuple[str, str, str, str] | None:
+    """Validate one update and select branch creations or updates, excluding deletions."""
+    fields = line.removesuffix("\n").split(" ")
+    if len(fields) != 4:
+        raise ValueError("pre-push record must hold exactly four fields")
+    local_ref, local_sha, remote_ref, remote_sha = fields
+    if not SHA.fullmatch(local_sha) or not SHA.fullmatch(remote_sha):
+        raise ValueError("invalid pre-push SHA")
+    if set(local_sha) == {"0"} or not remote_ref.startswith("refs/heads/"):
+        return None
+    return remote_ref.removeprefix("refs/heads/"), local_sha, remote_sha, local_ref
+
+
+def rewrite_target(local_ref: str, head_ref: str | None) -> str:
+    """Name the local history a rewrite must change for the given local ref."""
+    if local_ref.startswith("refs/heads/"):
+        return f"branch {local_ref.removeprefix('refs/heads/')}"
+    if local_ref == "HEAD":
+        if head_ref and head_ref.startswith("refs/heads/"):
+            return f"branch {head_ref.removeprefix('refs/heads/')}"
+        return "detached HEAD"
+    return f"local source {local_ref}"
+
+
+def destination_tip_sets(urls: Sequence[str]) -> tuple[tuple[str, ...], ...]:
+    """List the advertised branch and tag tips of each distinct destination URL, in order."""
+    distinct: list[str] = []
+    seen: set[str] = set()
+    for url in urls:
+        if url not in seen:
+            seen.add(url)
+            distinct.append(url)
+    if len(distinct) > signoff.MAX_REMOTES:
+        raise ValueError(f"more than {signoff.MAX_REMOTES} destinations")
+    tip_sets: list[tuple[str, ...]] = []
+    for url in distinct:
+        tip_sets.append(signoff.destination_tips(url))
+    return tuple(tip_sets)
+
+
+def _resolve_parents(sha: str, head_sha: str | None) -> tuple[tuple[str, ...] | None, str]:
+    """Read commit parents for repair advice, returning (parents, note)."""
+    if not sha or sha == head_sha:
+        return None, ""
+    try:
+        return signoff.commit_parents(sha), ""
+    except ValueError as exc:
+        return None, f" (commit shape could not be read: {exc})"
+
+
+def check_signoff_update(line: str, tip_sets: Sequence[Sequence[str]] = ((),)) -> int:
+    """Check sign-offs once per branch update, independently of remote hosting."""
+    update = branch_update(line)
+    if update is None:
+        return 0
+    branch, local_sha, remote_sha, local_ref = update
+    reason = signoff.check_commits(local_sha, remote_sha, tip_sets=tip_sets)
+    if reason:
+        head_ref = signoff.checked_out_ref()
+        amend_reaches = local_ref in ("HEAD", head_ref)
+        head_sha = signoff.checked_out_head() if amend_reaches else None
+        target = rewrite_target(local_ref, head_ref)
+        sha = signoff.rejected_commit_sha(reason)
+        parents, note = _resolve_parents(sha, head_sha)
+        repair = signoff.repair_text(
+            reason, rewrite_target=target, head_sha=head_sha, parents=parents
+        )
+        if note:
+            repair += note
+        print(f"push_guard: refusing branch {branch}: {reason}; {repair}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def check_update(
     repository: str,
     line: str,
     reader: APIReader,
     activity: ActivityReader = read_review_activity,
 ) -> int:
-    """Check one pre-push update line, skipping deletions and non-branch refs."""
-    _, local_sha, remote_ref, remote_sha = line.split()
-    if not SHA.fullmatch(local_sha) or not SHA.fullmatch(remote_sha):
-        raise ValueError("invalid pre-push SHA")
-    if set(local_sha) == {"0"} or not remote_ref.startswith("refs/heads/"):
+    """Check pull requests for one validated branch update in one repository."""
+    update = branch_update(line)
+    if update is None:
         return 0
-    branch = remote_ref.removeprefix("refs/heads/")
+    branch, _, remote_sha, _ = update
     return check_branch(repository, branch, remote_sha, reader, activity)
 
 
@@ -503,16 +607,19 @@ def _collect_stdin(stream: TextIO, chunks: list[str], errors: list[Exception]) -
 
 
 def read_stdin() -> io.StringIO:
-    """Collect text stdin with a portable deadline and a UTF-8 byte cap."""
+    """Collect text stdin within STDIN_DEADLINE and any active sign-off deadline."""
+    timeout = signoff.call_timeout(STDIN_DEADLINE)
     chunks: list[str] = []
     errors: list[Exception] = []
     worker = threading.Thread(target=_collect_stdin, args=(sys.stdin, chunks, errors), daemon=True)
     worker.start()
-    worker.join(timeout=STDIN_DEADLINE)
+    worker.join(timeout=timeout)
     if worker.is_alive():
-        raise ValueError(f"stdin deadline exceeded ({STDIN_DEADLINE} seconds)")
+        signoff.call_timeout(STDIN_DEADLINE)
+        raise ValueError(f"stdin deadline exceeded ({timeout} seconds)")
     if errors:
         raise errors[0]
+    signoff.call_timeout(STDIN_DEADLINE)
     return io.StringIO("".join(chunks))
 
 
@@ -548,10 +655,7 @@ def bounded_api_reader(reader: APIReader, clock: Callable[[], float], start: flo
 
 def _check_deadline(clock: Callable[[], float], start: float) -> float:
     """Raise once the shared check deadline has passed; return the seconds left."""
-    left = CHECK_DEADLINE - (clock() - start)
-    if left < 0:
-        raise ValueError(f"check deadline of {CHECK_DEADLINE} s passed")
-    return left
+    return signoff.seconds_left(clock, start, CHECK_DEADLINE, "check", zero_ok=True)
 
 
 def bounded_activity_reader(
@@ -566,26 +670,61 @@ def bounded_activity_reader(
     return bounded_reader
 
 
+def read_update_lines(updates: TextIO) -> list[str]:
+    """Read at most MAX_UPDATES pre-push lines, refusing one more."""
+    lines: list[str] = []
+    for index in range(MAX_UPDATES + 1):
+        line = updates.readline()
+        if not line:
+            break
+        if index == MAX_UPDATES:
+            raise ValueError(f"more than {MAX_UPDATES} pre-push updates")
+        lines.append(line)
+    return lines
+
+
+def check_signoffs(lines: list[str], urls: Sequence[str] = ()) -> int:
+    """Check every update's sign-offs under one sign-off deadline; the first refusal wins."""
+    with signoff.deadline_scope():
+        signoff.call_timeout()
+        branch_lines = [line for line in lines if branch_update(line) is not None]
+        if not branch_lines:
+            return 0
+        try:
+            tip_sets = destination_tip_sets(urls)
+        except ValueError as exc:
+            print(
+                f"push_guard: cannot list destination tips: {exc}; refusing (fail closed)",
+                file=sys.stderr,
+            )
+            return 2
+        for line in branch_lines:
+            status = check_signoff_update(line, tip_sets)
+            if status:
+                return status
+    return 0
+
+
 def check_updates(
     repositories: list[str],
     reader: APIReader,
     clock: Callable[[], float] = time.monotonic,
     activity: ActivityReader = read_review_activity,
+    urls: Sequence[str] = (),
 ) -> int:
     """Check at most MAX_UPDATES ref updates, failing closed on input or API errors."""
-    start = clock()
-    bounded_reader = bounded_api_reader(reader, clock, start)
-    bounded_activity = bounded_activity_reader(activity, clock, start)
     try:
         if len(repositories) > MAX_REPOSITORIES:
             raise ValueError(f"more than {MAX_REPOSITORIES} GitHub repositories")
-        updates = read_stdin()
-        for index in range(MAX_UPDATES + 1):
-            line = updates.readline()
-            if not line:
-                return 0
-            if index == MAX_UPDATES:
-                raise ValueError(f"more than {MAX_UPDATES} pre-push updates")
+        with signoff.deadline_scope():
+            lines = read_update_lines(read_stdin())
+            status = check_signoffs(lines, urls)
+        if status:
+            return status
+        start = clock()
+        bounded_reader = bounded_api_reader(reader, clock, start)
+        bounded_activity = bounded_activity_reader(activity, clock, start)
+        for line in lines:
             for repository_index in range(MAX_REPOSITORIES):
                 if repository_index == len(repositories):
                     break
@@ -594,6 +733,7 @@ def check_updates(
                 )
                 if status:
                     return status
+        return 0
     except (OSError, ValueError) as exc:
         print(f"push_guard: invalid ref updates: {exc}; refusing (fail closed)", file=sys.stderr)
     return 2
@@ -609,8 +749,10 @@ def main(
     args = parse_arguments(argv)
     try:
         if args.from_config:
-            repositories = config_repositories(config_reader)
+            urls = config_push_urls(config_reader())
+            repositories = url_repositories(urls)
         else:
+            urls = [args.remote_url]
             repository = validated_repository(args.remote_url)
             repositories = [repository] if repository is not None else []
     except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
@@ -618,9 +760,13 @@ def main(
         print(f"push_guard: {reason}{exc}; refusing (fail closed)", file=sys.stderr)
         return 2
     if not repositories:
-        print("push_guard: non-GitHub remote; skipping", file=sys.stderr)
-        return 0
-    return check_updates(repositories, reader, activity=activity_reader)
+        print("push_guard: non-GitHub remote; skipping pull request checks", file=sys.stderr)
+    return check_updates(
+        repositories,
+        reader,
+        activity=activity_reader,
+        urls=urls,
+    )
 
 
 if __name__ == "__main__":

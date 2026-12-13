@@ -42,6 +42,7 @@ REPORT_TABLES = {
     "doc-claims": "| file:line | claim text | library | oldest | newest | disposition |",
     "vulkan-features": "| file:line | feature | shader evidence | direction | disposition |",
     "port-parity": "| file:line | normalization | shader site | slice state | disposition |",
+    "sibling-site": "| file:line | changed site | window line | disposition |",
 }
 REVIEW_TABLE = "| class | question | disposition |"
 REVIEW_SEPARATOR = "| --- | --- | --- |"
@@ -845,13 +846,13 @@ def sweep_class(name: str, directory: str, base: str, head: str, deadline: float
 
 
 def sweep_all(directory: str, base: str, head: str) -> str:
-    """Run the three sweeps and append required review questions within the shared budget."""
+    """Run every sweep class and append required review questions within the shared budget."""
     deadline = time.monotonic() + MAX_SWEEP_SECONDS
     report = sweep(directory, base, head, deadline=deadline)
     metadata = report.splitlines()
     base = metadata[1].removeprefix("base: ")
     head = metadata[2].removeprefix("head: ")
-    for name in ("state_advance", "doc_claims", "vulkan_features", "port_parity"):
+    for name in ("state_advance", "doc_claims", "vulkan_features", "port_parity", "sibling_site"):
         try:
             report += "\n" + sweep_class(name, directory, base, head, deadline)
         except SweepPrerequisiteError as error:

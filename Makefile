@@ -2,7 +2,7 @@
 # Praetor ships one binary under two names; resolve whichever is installed.
 -include .config/praetor/engine.mk
 PRAETORCTL ?= $(shell command -v praetorctl 2>/dev/null || command -v standardsctl 2>/dev/null || echo praetorctl)
-.PHONY: all dev-deps verify-all compile-context compile-context-verify caveman-sources audit docstrings semgrep build test lint lint-mutable-defaults apply filter-deps lengths lengths-local upstream-lint dist doctor
+.PHONY: all dev-deps verify-all compile-context compile-context-verify caveman-sources audit docstrings comment-blocks semgrep build test lint lint-mutable-defaults apply filter-deps lengths lengths-local upstream-lint dist doctor
 .PHONY: fairy-requests test-budgeted
 
 DOCSTRING_BASE ?= origin/main
@@ -23,7 +23,7 @@ fairy-requests:
 dev-deps:
 	@sh .config/lefthook/python.sh -B scripts/check_dev_deps.py
 
-verify-all: dev-deps compile-context-verify caveman-sources audit docstrings semgrep test lengths-local upstream-lint
+verify-all: dev-deps compile-context-verify caveman-sources audit docstrings comment-blocks semgrep test lengths-local upstream-lint
 
 compile-context:
 	@$(PRAETORCTL) compile-context
@@ -39,6 +39,10 @@ audit:
 
 docstrings:
 	@sh .config/lefthook/python.sh -B scripts/docstring_diff.py --base "$(DOCSTRING_BASE)"
+
+# Fail added comment blocks in upstream-bound patches: plain over 3 lines, doxygen over 6.
+comment-blocks:
+	@sh .config/lefthook/python.sh -B scripts/comment_blocks.py patches --base "$(DOCSTRING_BASE)"
 
 # Same script as the scanners workflow (.github/workflows/scanners.yml), so a
 # rule finding or a rule configuration warning fails the local gate before CI.
@@ -124,10 +128,22 @@ lengths-local:
 # Pre-POST checks using the upstream base's own policy and developer.texi rules:
 # Only allow-listed patcheck categories block; other added-line hints need review.
 #   make upstream-lint UPSTREAM_TREE=/path/to/ffmpeg UPSTREAM_BASE=<revision>
+# UPSTREAM_REVERT_PROOF: whitespace-separated record files; whitespace in filenames unsupported.
+# UPSTREAM_NO_REVERT_PROOF_REASON: nonblank waiver, forwarded without changing its bytes.
+#   make upstream-lint UPSTREAM_TREE=/path/to/ffmpeg UPSTREAM_BASE=main UPSTREAM_REVERT_PROOF='one.json two.json' UPSTREAM_NO_REVERT_PROOF_REASON='manual verification'
 # This optional checkout is distinct from the applied-series length checkout.
+UPSTREAM_REVERT_PROOF ?=
+UPSTREAM_NO_REVERT_PROOF_REASON ?=
+upstream-lint: override export UPSTREAM_REVERT_PROOF := $(value UPSTREAM_REVERT_PROOF)
+upstream-lint: override export UPSTREAM_NO_REVERT_PROOF_REASON := $(value UPSTREAM_NO_REVERT_PROOF_REASON)
 upstream-lint:
 	@if [ -n "$(UPSTREAM_TREE)" ] && [ -n "$(UPSTREAM_BASE)" ]; then \
-		sh .config/lefthook/python.sh scripts/upstream_lint.py --tree "$(UPSTREAM_TREE)" --base "$(UPSTREAM_BASE)"; \
+		set -f; set -- scripts/upstream_lint.py "--tree=$(UPSTREAM_TREE)" "--base=$(UPSTREAM_BASE)"; \
+		for record in $$UPSTREAM_REVERT_PROOF; do set -- "$$@" "--revert-proof=$$record"; done; \
+		if [ -n "$$(printf '%s' "$$UPSTREAM_NO_REVERT_PROOF_REASON" | tr -d '[:space:]')" ]; then \
+			set -- "$$@" "--no-revert-proof-reason=$$UPSTREAM_NO_REVERT_PROOF_REASON"; \
+		fi; \
+		sh .config/lefthook/python.sh "$$@"; \
 	else \
 		{ \
 		  echo 'upstream-lint: SKIPPED - both UPSTREAM_TREE and UPSTREAM_BASE required.'; \

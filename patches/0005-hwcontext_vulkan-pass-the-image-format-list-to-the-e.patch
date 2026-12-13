@@ -23,10 +23,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  1 file changed, 15 insertions(+)
 
 diff --git a/libavutil/hwcontext_vulkan.c b/libavutil/hwcontext_vulkan.c
-index 90d3d14dbb6ce2fec3fe081e57a884a10f04c0aa..dd2117f8ede8217c8969c3840990f9387e85603d 100644
+index 023b11224ea06c94d9d422840f047bb7c1d31867..1f850d9d9c52e49a6b98224a861ce44ea8a71cfd 100644
 --- a/libavutil/hwcontext_vulkan.c
 +++ b/libavutil/hwcontext_vulkan.c
-@@ -2777,6 +2777,10 @@ static void try_export_flags(AVHWFramesContext *hwfc,
+@@ -2896,6 +2896,10 @@ static void try_export_flags(AVHWFramesContext *hwfc,
      const VkImageDrmFormatModifierListCreateInfoEXT *drm_mod_info =
          ff_vk_find_struct(hwctx->create_pnext,
                            VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT);
@@ -37,8 +37,8 @@ index 90d3d14dbb6ce2fec3fe081e57a884a10f04c0aa..dd2117f8ede8217c8969c3840990f938
      int has_mods = hwctx->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT && drm_mod_info;
      int nb_mods;
  
-@@ -2811,6 +2815,17 @@ static void try_export_flags(AVHWFramesContext *hwfc,
-                   (hwctx->img_flags) : (VkImageCreateFlags)(VK_IMAGE_CREATE_ALIAS_BIT),
+@@ -2930,6 +2934,17 @@ static void try_export_flags(AVHWFramesContext *hwfc,
+                   (hwctx->img_flags) : hwctx->img_flags ? hwctx->img_flags : (VkImageCreateFlags)(VK_IMAGE_CREATE_ALIAS_BIT),
      };
  
 +    /* The query must describe the image as it will be created: a

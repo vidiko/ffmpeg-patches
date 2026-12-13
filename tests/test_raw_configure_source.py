@@ -614,6 +614,46 @@ class TestRawConfigureSource(RawConfigureGuardBase):
             parsed = wrapper.parse(b"a b c d\n")
             self.assertEqual(body_module._unrepaired_merge_hit(parsed, b"a b c d\n"), want)
 
+    def test_repair_work_at_script_limit_has_absolute_bound(self) -> None:
+        """Count bytes submitted to the Bash parser at and near the script size limit."""
+        # The 10 s hook deadline was sized for five full-size parses.
+        max_parser_bytes = 1310720
+        stub_raw = b"# header\na=1 b=2 c=3 d=4 e=5 f=6 g=7 h=8 i=9\nx\n"
+        with self.subTest(leg="stub-never-converges"):
+            raw = stub_raw.ljust(body_module.MAX_SCRIPT_BYTES, b"\n")
+            calls: list[bytes] = []
+            parsed = body_module._BashParser(self._stub_gap_parser(calls)).parse(raw)
+            self.assertLessEqual(sum(map(len, calls)), max_parser_bytes)
+            self.assertEqual(parsed.refusal, body_module.REPAIR_BUDGET_REFUSAL)
+
+        with self.subTest(leg="stub-round-cap"):
+            raw = stub_raw.ljust(body_module.MAX_SCRIPT_BYTES // 4, b"\n")
+            calls = []
+            parsed = body_module._BashParser(self._stub_gap_parser(calls)).parse(raw)
+            self.assertEqual(len(calls), 9)
+            self.assertLessEqual(sum(map(len, calls)), max_parser_bytes)
+            self.assertIsNotNone(body_module._unrepaired_merge_hit(parsed, raw))
+            self.assertIsNone(parsed.refusal)
+
+        with self.subTest(leg="real-parser-converges"):
+            cached = bash_parser()
+            self.assertIsInstance(cached, body_module._BashParser)
+            calls = []
+
+            def spy_parse(buf: bytes) -> object:
+                """Record each buffer sent to the cached Bash parser."""
+                calls.append(buf)
+                return cached._parser.parse(buf)
+
+            # The next command makes tree-sitter merge across assignment newlines.
+            stanza = b"a=1 b=2\n:\n"
+            raw = stanza * (body_module.MAX_SCRIPT_BYTES // len(stanza))
+            parsed = body_module._BashParser(SimpleNamespace(parse=spy_parse)).parse(raw)
+            self.assertIsNone(body_module._unrepaired_merge_hit(parsed, raw))
+            self.assertLessEqual(len(calls), 2)
+            self.assertLessEqual(sum(map(len, calls)), max_parser_bytes)
+            self.assertNotEqual(calls[-1], raw)
+
     def test_scan_body_resets_repair_budget_per_inspection(self) -> None:
         """Reset repair bytes and gap-walk nodes on the cached wrapper per scan_body call."""
         cached = bash_parser()

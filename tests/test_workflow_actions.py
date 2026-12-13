@@ -188,7 +188,7 @@ class WorkflowActionsTest(unittest.TestCase):
                 RUNNER_TEMP=directory,
                 STUB_PATCH_TEXT=patch_text,
             )
-            for patch, rc in ((1, 1), (0, 1), (0, 2)):
+            for patch, rc in ((1, 1), (1, 3), (0, 1), (0, 2)):
                 with self.subTest(patch=patch, rc=rc):
                     summary.write_bytes(b"")
                     patch_path.unlink(missing_ok=True)

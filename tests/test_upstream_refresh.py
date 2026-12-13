@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 import unittest.mock
+from datetime import timedelta
 from pathlib import Path
 
-from scripts import upstream_refresh
+from scripts import upstream_links, upstream_links_manifest, upstream_refresh
 from tests.helpers import run_git
 from tests.test_upstream_links import (
     API,
@@ -81,6 +83,33 @@ class UpstreamRefreshTest(unittest.TestCase):
         (root / self.manifest.name).write_bytes(self.original)
         return root
 
+    def set_manifest(self, data: dict[str, object]) -> None:
+        """Overwrite the fixture manifest and saved baseline with custom JSON data."""
+        self.original = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        self.manifest.write_bytes(self.original)
+
+    def run_stubbed_fill(self, status: int = 0) -> tuple[int, str, str, unittest.mock.MagicMock]:
+        """Run refresh with upstream_links.main mocked to return status."""
+        with unittest.mock.patch.object(
+            upstream_refresh.upstream_links, "main", return_value=status
+        ) as stub_fill:
+            rc, output, err = self.run_refresh(FakeForge({}))
+        return rc, output, err, stub_fill
+
+    def assert_patch_applies(self) -> Path:
+        """Verify the patch header and apply the diff in a fresh Git repository."""
+        self.assertTrue(self.patch.is_file())
+        self.assertTrue(
+            self.patch.read_bytes().startswith(
+                b"--- a/upstream-contributions.json\n+++ b/upstream-contributions.json\n@@ "
+            )
+        )
+        patched = self.fresh_root("patched")
+        run_git(patched, "init")
+        run_git(patched, "apply", str(self.patch))
+        self.assertEqual((patched / self.manifest.name).read_bytes(), self.manifest.read_bytes())
+        return patched
+
     def test_planted_pair_yields_one_applicable_patch(self) -> None:
         """Apply the refresh in a fresh repository and compare both scan outcomes."""
         self.original = self.original.removesuffix(b"\n")
@@ -93,16 +122,7 @@ class UpstreamRefreshTest(unittest.TestCase):
         self.assertIn("Filled own pulls: 25805\n", output)
         self.assertIn(f"Patch: {self.patch}\n", output)
         self.assertGreaterEqual(len(output.splitlines()), 3)
-        self.assertTrue(self.patch.is_file())
-        self.assertTrue(
-            self.patch.read_bytes().startswith(
-                b"--- a/upstream-contributions.json\n+++ b/upstream-contributions.json\n@@ "
-            )
-        )
-        patched = self.fresh_root("patched")
-        run_git(patched, "init")
-        run_git(patched, "apply", str(self.patch))
-        self.assertEqual((patched / self.manifest.name).read_bytes(), self.manifest.read_bytes())
+        patched = self.assert_patch_applies()
         self.assertEqual(run_cli(patched, planted_forge(), "check"), (0, "", ""))
         control = self.fresh_root("control")
         self.assertEqual(run_cli(control, planted_forge(), "check"), (1, RELATION, ""))
@@ -224,6 +244,103 @@ class UpstreamRefreshTest(unittest.TestCase):
         self.assertIn("contribution manifest exceeds", err)
         self.assertFalse(self.patch.exists())
         self.assertEqual(self.manifest.read_bytes(), oversized)
+
+    def test_fill_cleanup_failure_still_publishes_patch(self) -> None:
+        """Keep the published patch and exit 3 when fill reports incomplete cleanup."""
+        real_main = upstream_refresh.upstream_links.main
+        status_three = upstream_links_manifest.PUBLISHED_WITH_LEFTOVERS
+        cleanup_line = f"published {self.manifest}; cleanup incomplete; exit {status_three}"
+
+        def stub_fill(argv: list[str], **kwargs: object) -> int:
+            """Rewrite the manifest via fill, emit the cleanup line and return 3."""
+            self.assertEqual(real_main(argv, **kwargs), 0)
+            print(cleanup_line)
+            return status_three
+
+        with unittest.mock.patch.object(upstream_refresh.upstream_links, "main", stub_fill):
+            rc, output, err = self.run_refresh(planted_forge())
+        self.assertEqual(rc, status_three)
+        self.assertIn("Filled own pulls: 25805\n", output)
+        self.assertIn(f"{cleanup_line}\n", output)
+        self.assertIn(f"Patch: {self.patch}\n", output)
+        self.assertEqual(
+            err,
+            "upstream_refresh: fill published the manifest "
+            "but left cleanup incomplete (status 3)\n",
+        )
+        patched = self.assert_patch_applies()
+        self.assertEqual(run_cli(patched, planted_forge(), "check"), (0, "", ""))
+
+    def test_fill_status_three_without_change_exits_two(self) -> None:
+        """Exit 2 without a patch when fill returns status 3 on unchanged bytes."""
+        rc, output, err, _ = self.run_stubbed_fill(upstream_links_manifest.PUBLISHED_WITH_LEFTOVERS)
+        self.assertEqual((rc, output), (2, ""))
+        self.assertFalse(self.patch.exists())
+        self.assertIn("status 3", err)
+        self.assertEqual(self.manifest.read_bytes(), self.original)
+
+    def test_fill_reads_the_scan_window(self) -> None:
+        """Pass the smallest bounded fill age that covers the overlap scan window."""
+        min_days = upstream_links_manifest.MIN_FILL_MAX_AGE_DAYS
+        entries = [manifest_entry(25805, state="open")]
+        calls: list[list[str]] = []
+
+        def record_fill(argv: list[str], **_kwargs: object) -> int:
+            """Capture fill CLI arguments without mutating the manifest."""
+            calls.append(list(argv))
+            return 0
+
+        cases = (
+            ("today", TODAY.isoformat(), 7),
+            ("20 days before", (TODAY - timedelta(days=20)).isoformat(), 27),
+            ("after today", (TODAY + timedelta(days=10)).isoformat(), min_days),
+        )
+        for case, checked, expected in cases:
+            with self.subTest(case=case):
+                calls.clear()
+                self.set_manifest({"checked": checked, "contributions": entries})
+                with unittest.mock.patch.object(
+                    upstream_refresh.upstream_links, "main", record_fill
+                ):
+                    rc, _, err = self.run_refresh(FakeForge({}))
+                self.assertEqual((rc, err, len(calls)), (1, "", 1))
+                argv = calls[0]
+                age_days = int(argv[argv.index("--max-age-days") + 1])
+                self.assertEqual(age_days, expected)
+                window = upstream_links.check_window(checked, None)
+                self.assertLessEqual(upstream_links_manifest.fill_window(age_days, TODAY), window)
+                if age_days > min_days:
+                    self.assertGreater(
+                        upstream_links_manifest.fill_window(age_days - 1, TODAY), window
+                    )
+
+    def test_checked_date_beyond_fill_limit_exits_two(self) -> None:
+        """Reject a checked date whose scan window exceeds the 365-day fill ceiling."""
+        checked = (TODAY - timedelta(days=400)).isoformat()
+        self.set_manifest(
+            {"checked": checked, "contributions": [manifest_entry(25805, state="open")]}
+        )
+        rc, output, err, stub_fill = self.run_stubbed_fill()
+        self.assertEqual((rc, output), (2, ""))
+        self.assertFalse(self.patch.exists())
+        self.assertIn("beyond the 365-day fill limit", err)
+        stub_fill.assert_not_called()
+
+    def test_invalid_checked_date_exits_two(self) -> None:
+        """Reject an impossible, missing or non-string manifest checked date."""
+        entries = [manifest_entry(25805, state="open")]
+        for case, data in (
+            ("impossible date", {"checked": "2026-02-30", "contributions": entries}),
+            ("missing checked", {"contributions": entries}),
+            ("non-string checked", {"checked": 20261112, "contributions": entries}),
+        ):
+            with self.subTest(case=case):
+                self.set_manifest(data)
+                rc, output, err, stub_fill = self.run_stubbed_fill()
+                self.assertEqual((rc, output), (2, ""))
+                self.assertTrue(err.startswith("upstream_refresh:"))
+                self.assertFalse(self.patch.exists())
+                stub_fill.assert_not_called()
 
 
 if __name__ == "__main__":

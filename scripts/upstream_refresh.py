@@ -7,9 +7,12 @@
         Fill the own pulls named in the saved check output and write a patch
         when that fill changes upstream-contributions.json.
 
-Exit status: 1 when the refresh completes, with or without a patch, and 2 on
-read, input, fill or patch-write errors. The run that found the overlaps stays
-red, and the patch is published only when fill changes the manifest.
+Exit status: 1 when the refresh completes, with or without a patch, 2 on read,
+input, fill or patch-write errors, and 3 when fill published the manifest and
+the patch was written, but fill left its lock cleanup incomplete. Fill reads
+the same window as the scan (the manifest checked date minus 7 days). The run
+that found the overlaps stays red, and the patch is published only when fill
+changes the manifest.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import argparse
 import contextlib
 import difflib
 import io
+import json
 import os
 import sys
 from datetime import date
@@ -28,14 +32,20 @@ if not __package__:
     import series
     import upstream_drift
     import upstream_links
+    import upstream_links_manifest
+    import upstream_links_parse
 else:
-    from scripts import series, upstream_drift, upstream_links
+    from scripts import (
+        series,
+        upstream_drift,
+        upstream_links,
+        upstream_links_manifest,
+        upstream_links_parse,
+    )
 
 MAX_CHECK_OUTPUT_BYTES = 1024 * 1024
 # Bound the manifest snapshots used to build the patch in memory.
 MAX_MANIFEST_BYTES = 16 * 1024 * 1024
-# Match the manual overlap refreshes.
-FILL_MAX_AGE_DAYS = 14
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -105,6 +115,34 @@ def _publish_patch(path: Path, data: bytes) -> None:
         raise
 
 
+def _selected_pulls(check_output: Path) -> list[int]:
+    """Read saved check output and return bounded sorted decided own pull numbers."""
+    saved = _read_bounded(check_output, MAX_CHECK_OUTPUT_BYTES, "check output")
+    lines = saved.decode("utf-8").splitlines()
+    return sorted({pull for line in lines if (pull := _reported_pull(line)) is not None})[
+        : upstream_drift.MAX_SERIES_ENTRIES
+    ]
+
+
+def _fill_max_age_days(before: bytes, run_day: date) -> int:
+    """Derive the bounded fill age covering the manifest's overlap scan window."""
+    raw = json.loads(before.decode("utf-8"))
+    if not isinstance(raw, dict) or not isinstance(raw.get("checked"), str):
+        raise ValueError("contribution manifest is missing a string checked date")
+    checked = raw["checked"]
+    try:
+        window = upstream_links.check_window(checked, None)
+    except upstream_links_parse.DriftError as exc:
+        raise ValueError(exc) from exc
+    days = max(upstream_links_manifest.MIN_FILL_MAX_AGE_DAYS, (run_day - window.date()).days)
+    limit = upstream_links_manifest.MAX_FILL_MAX_AGE_DAYS
+    if days > limit:
+        raise ValueError(
+            f"checked date {checked} puts the scan window beyond the {limit}-day fill limit"
+        )
+    return days
+
+
 def _refresh(
     args: argparse.Namespace,
     fetch: upstream_links.Fetch,
@@ -113,26 +151,29 @@ def _refresh(
 ) -> int:
     """Fill the selected pulls and publish a patch for changed manifest bytes."""
     args.patch_out.unlink(missing_ok=True)
-    saved = _read_bounded(args.check_output, MAX_CHECK_OUTPUT_BYTES, "check output")
-    lines = saved.decode("utf-8").splitlines()
-    pulls = sorted({pull for line in lines if (pull := _reported_pull(line)) is not None})[
-        : upstream_drift.MAX_SERIES_ENTRIES
-    ]
+    pulls = _selected_pulls(args.check_output)
     if not pulls:
         print("No reported overlaps can be filled.")
         return 1
     manifest = args.root / series.CONTRIBUTIONS
     before = _read_bounded(manifest, MAX_MANIFEST_BYTES, "contribution manifest")
-    fill_args = ["--root", str(args.root), "fill", "--max-age-days", str(FILL_MAX_AGE_DAYS)]
+    run_day = upstream_links_parse._run_day(today)
+    max_age_days = _fill_max_age_days(before, run_day)
+    fill_args = ["--root", str(args.root), "fill", "--max-age-days", str(max_age_days)]
     for pull in pulls:
         fill_args.extend(("--pull", str(pull)))
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
-        status = upstream_links.main(fill_args, fetch=fetch, today=today, sleep=sleep)
-    if status != 0:
+        status = upstream_links.main(fill_args, fetch=fetch, today=run_day, sleep=sleep)
+    leftovers = upstream_links_manifest.PUBLISHED_WITH_LEFTOVERS
+    if status not in (0, leftovers):
         raise ValueError(f"fill exited with status {status}")
     after = _read_bounded(manifest, MAX_MANIFEST_BYTES, "contribution manifest")
     if before == after:
+        if status == leftovers:
+            raise ValueError(
+                f"fill exited with status {status} without changing the contribution manifest"
+            )
         print("Fill left the contribution manifest unchanged.")
         return 1
     patch = _build_patch(before, after)
@@ -140,6 +181,13 @@ def _refresh(
     print(output.getvalue(), end="")
     print(f"Patch: {args.patch_out}", flush=True)
     _publish_patch(args.patch_out, patch)
+    if status == leftovers:
+        print(
+            "upstream_refresh: fill published the manifest "
+            f"but left cleanup incomplete (status {status})",
+            file=sys.stderr,
+        )
+        return leftovers
     return 1
 
 

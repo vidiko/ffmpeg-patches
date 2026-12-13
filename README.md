@@ -632,7 +632,10 @@ or merged after the own pull was opened, and the daily `upstream.yml` job runs
 this check alongside `upstream_drift.py`.
 
 When the scan finds unrecorded overlaps, the job fills rows for the own pulls
-it reported. That run stays red and uploads an `upstream-overlaps` patch artifact
+it reported. The refresh (`scripts/upstream_refresh.py`) reads the same window
+as the scan (the manifest `checked` date minus 7 days), and exit 3 means fill
+published the manifest and the patch was written, but fill left its lock cleanup
+incomplete. That run stays red and uploads an `upstream-overlaps` patch artifact
 only when the fill changes the contribution manifest.
 The job summary also shows the diff. A maintainer applies the patch with
 `git apply` on a branch and opens a pull request.

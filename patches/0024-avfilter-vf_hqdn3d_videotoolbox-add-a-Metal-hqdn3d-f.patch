@@ -28,9 +28,9 @@ Signed-off-by: lusoris <lusoris@proton.me>
  libavfilter/Makefile                          |    5 +
  libavfilter/allfilters.c                      |    1 +
  .../metal/vf_hqdn3d_videotoolbox.metal        |  326 +++++
- libavfilter/tests/hqdn3d_vulkan.c             |   21 +
+ libavfilter/tests/hqdn3d_vulkan.c             |   23 +-
  libavfilter/vf_hqdn3d_videotoolbox.m          | 1105 +++++++++++++++++
- 7 files changed, 1492 insertions(+)
+ 7 files changed, 1493 insertions(+), 1 deletion(-)
  create mode 100644 libavfilter/metal/vf_hqdn3d_videotoolbox.metal
  create mode 100644 libavfilter/vf_hqdn3d_videotoolbox.m
 
@@ -458,7 +458,7 @@ index 0000000000000000000000000000000000000000..9bb8f7feb166e51dca331a9bc7371130
 +    }
 +}
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
-index 4036ce5e76d9f75e2fd81ff1e1a3c4a473b3ea07..5004d24c8c53605d5d641d4ee5b752e47e91402e 100644
+index 4036ce5e76d9f75e2fd81ff1e1a3c4a473b3ea07..9283ff47fbd33516af07d9aa711a78561c44f32a 100644
 --- a/libavfilter/tests/hqdn3d_vulkan.c
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
 @@ -111,6 +111,10 @@ static enum AVPixelFormat get_gpu_pix_fmt(enum AVHWDeviceType hw_type)
@@ -510,6 +510,15 @@ index 4036ce5e76d9f75e2fd81ff1e1a3c4a473b3ea07..5004d24c8c53605d5d641d4ee5b752e4
  #if CONFIG_HQDN3D_VULKAN_FILTER
      *hw_type = AV_HWDEVICE_TYPE_VULKAN;
      *dev_idx = strncmp(arg, "vk:", 3) == 0 ? arg + 3 : arg;
+@@ -1175,7 +1196,7 @@ int main(int argc, char **argv)
+         arg++;
+     }
+     if (argc > arg + 1) {
+-        fprintf(stderr, "Usage: %s [--compare-only | --device-only] [[vk:|cuda:|ocl:]device index]\n", argv[0]);
++        fprintf(stderr, "Usage: %s [--compare-only | --device-only] [[vk:|cuda:|ocl:]device index | vt[:index]]\n", argv[0]);
+         return 1;
+     }
+     err = parse_device_arg(argc > arg ? argv[arg] : NULL, &t.hw_type, &dev_idx);
 diff --git a/libavfilter/vf_hqdn3d_videotoolbox.m b/libavfilter/vf_hqdn3d_videotoolbox.m
 new file mode 100644
 index 0000000000000000000000000000000000000000..9f75b2cbf65455f50d9f936f732f54984484eed7

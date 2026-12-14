@@ -15,7 +15,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  1 file changed, 7 insertions(+), 4 deletions(-)
 
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
-index 5004d24c8c53605d5d641d4ee5b752e47e91402e..065f5fa8d50dc67ffd736ae7b8c7e20f3a7e39aa 100644
+index 9283ff47fbd33516af07d9aa711a78561c44f32a..e711ce22efa650bfebbac1d893de3acd6ff0d11b 100644
 --- a/libavfilter/tests/hqdn3d_vulkan.c
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
 @@ -581,7 +581,8 @@ static const char *err_to_name(int err)

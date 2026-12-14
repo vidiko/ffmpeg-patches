@@ -28,9 +28,9 @@ Signed-off-by: lusoris <lusoris@proton.me>
  libavfilter/Makefile                          |    5 +
  libavfilter/allfilters.c                      |    1 +
  .../metal/vf_hqdn3d_videotoolbox.metal        |  326 +++++
- libavfilter/tests/hqdn3d_vulkan.c             |   23 +-
+ libavfilter/tests/hqdn3d_vulkan.c             |   21 +
  libavfilter/vf_hqdn3d_videotoolbox.m          | 1105 +++++++++++++++++
- 7 files changed, 1493 insertions(+), 1 deletion(-)
+ 7 files changed, 1492 insertions(+)
  create mode 100644 libavfilter/metal/vf_hqdn3d_videotoolbox.metal
  create mode 100644 libavfilter/vf_hqdn3d_videotoolbox.m
 
@@ -47,7 +47,7 @@ index 5f8d8063269a3b703070c03bb269919cf2af8ecf..7a7afe64b45e668a6b1e7ff4c396d885
  iccdetect_filter_deps="lcms2"
  iccgen_filter_deps="lcms2"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 52f8c2365da9f501fa0c2dc6b9e6dbc0592ce2e4..b6b612e610bc0de955d24c6ac9782fad868107cd 100644
+index 0d80185dee48fbace792cfcd6ce1cd97ad4597b0..e2d04c4a97bda291978f5b23b4a9d017c27ffabf 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
 @@ -29822,6 +29822,39 @@ VideoToolbox filter depends on VideoToolbox framework, and is auto detected
@@ -91,7 +91,7 @@ index 52f8c2365da9f501fa0c2dc6b9e6dbc0592ce2e4..b6b612e610bc0de955d24c6ac9782fad
  
  Scale and convert the color parameters using VTPixelTransferSession.
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 9205db20b4dd00dff535f382170793d9f4322486..c94d1880097eb265ae2fe66b6dfb5b5abbb287f2 100644
+index 2a9ff231f08b5a128dfee0f5979801d9084cd297..a07046fce7b823747cb559b9127205db099e800a 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -352,6 +352,10 @@ OBJS-$(CONFIG_HISTOGRAM_FILTER)              += vf_histogram.o
@@ -105,7 +105,7 @@ index 9205db20b4dd00dff535f382170793d9f4322486..c94d1880097eb265ae2fe66b6dfb5b5a
  OBJS-$(CONFIG_HQDN3D_VULKAN_FILTER)          += vf_hqdn3d_vulkan.o hqdn3d_coefs.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_HQX_FILTER)                    += vf_hqx.o
  OBJS-$(CONFIG_HSTACK_FILTER)                 += vf_stack.o framesync.o
-@@ -704,6 +708,7 @@ TOOLS-$(CONFIG_LIBZMQ) += zmqsend
+@@ -706,6 +710,7 @@ TOOLS-$(CONFIG_LIBZMQ) += zmqsend
  # hqdn3d_vulkan also tests the other hqdn3d GPU filters; list it once.
  TESTPROGS-$(CONFIG_HQDN3D_CUDA_FILTER) += hqdn3d_vulkan
  TESTPROGS-$(CONFIG_HQDN3D_OPENCL_FILTER) += hqdn3d_vulkan
@@ -458,7 +458,7 @@ index 0000000000000000000000000000000000000000..9bb8f7feb166e51dca331a9bc7371130
 +    }
 +}
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
-index f5f4ce23252b1708360559305a62964a9910c0e6..9f383cd94e85f5b35dd68e617b00fe7d61926b9c 100644
+index 4036ce5e76d9f75e2fd81ff1e1a3c4a473b3ea07..5004d24c8c53605d5d641d4ee5b752e47e91402e 100644
 --- a/libavfilter/tests/hqdn3d_vulkan.c
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
 @@ -111,6 +111,10 @@ static enum AVPixelFormat get_gpu_pix_fmt(enum AVHWDeviceType hw_type)
@@ -483,7 +483,7 @@ index f5f4ce23252b1708360559305a62964a9910c0e6..9f383cd94e85f5b35dd68e617b00fe7d
  #endif
      default:
          return NULL;
-@@ -1140,6 +1148,8 @@ static enum AVHWDeviceType get_default_hw_type(void)
+@@ -1108,6 +1116,8 @@ static enum AVHWDeviceType get_default_hw_type(void)
      return AV_HWDEVICE_TYPE_CUDA;
  #elif CONFIG_HQDN3D_OPENCL_FILTER
      return AV_HWDEVICE_TYPE_OPENCL;
@@ -492,7 +492,7 @@ index f5f4ce23252b1708360559305a62964a9910c0e6..9f383cd94e85f5b35dd68e617b00fe7d
  #else
      return AV_HWDEVICE_TYPE_NONE;
  #endif
-@@ -1180,6 +1190,17 @@ static int parse_device_arg(const char *arg, enum AVHWDeviceType *hw_type, const
+@@ -1148,6 +1158,17 @@ static int parse_device_arg(const char *arg, enum AVHWDeviceType *hw_type, const
  #endif
      }
  
@@ -510,15 +510,6 @@ index f5f4ce23252b1708360559305a62964a9910c0e6..9f383cd94e85f5b35dd68e617b00fe7d
  #if CONFIG_HQDN3D_VULKAN_FILTER
      *hw_type = AV_HWDEVICE_TYPE_VULKAN;
      *dev_idx = strncmp(arg, "vk:", 3) == 0 ? arg + 3 : arg;
-@@ -1201,7 +1222,7 @@ int main(int argc, char **argv)
-     int first_same = 0;
-     int refused_10 = 0, refused_444 = 0;
-     if (argc > 2) {
--        fprintf(stderr, "Usage: %s [[vk:|cuda:|ocl:]device index]\n", argv[0]);
-+        fprintf(stderr, "Usage: %s [[vk:|cuda:|ocl:]device index | vt[:index]]\n", argv[0]);
-         return 1;
-     }
-     err = parse_device_arg(argc >= 2 ? argv[1] : NULL, &t.hw_type, &dev_idx);
 diff --git a/libavfilter/vf_hqdn3d_videotoolbox.m b/libavfilter/vf_hqdn3d_videotoolbox.m
 new file mode 100644
 index 0000000000000000000000000000000000000000..9f75b2cbf65455f50d9f936f732f54984484eed7

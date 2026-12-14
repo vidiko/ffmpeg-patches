@@ -48,6 +48,8 @@ LAYER_SOURCE = Path(__file__).resolve().parent / "fixtures" / "vk_fault" / "vk_f
 LAYER_NAME = "VK_LAYER_VMAFX_fault"
 DEADLINE = 30
 COMPILE_DEADLINE = 120
+# The layer sees begin only on a reused command buffer; the filter keeps four per queue.
+FRAMES = 80
 FAULTS = ("begin=1", "submit=2", "view=1")
 FAULT_HOOKS = {
     "begin": ("vkBeginCommandBuffer",),
@@ -214,7 +216,7 @@ def run_fault(binary: str, device: str, layer_dir: Path, fault: str) -> FaultRun
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=s=160x96:d=0.4:r=10",
+        f"testsrc2=s=160x96:d={FRAMES / 10}:r=10",
         "-vf",
         "format=yuv420p,hwupload,hqdn3d_vulkan,hwdownload,format=yuv420p",
         "-f",

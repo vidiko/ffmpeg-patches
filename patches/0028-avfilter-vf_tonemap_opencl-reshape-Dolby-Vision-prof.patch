@@ -34,7 +34,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  create mode 100644 libavfilter/opencl/dovi_reshape.cl
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index b6b612e610bc0de955d24c6ac9782fad868107cd..8f6f0ddcfdf6458dce099c3a825478d2037a1020 100644
+index e2d04c4a97bda291978f5b23b4a9d017c27ffabf..01419839d1292b1c66cac7ce5bee2f0bf47ca3b1 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
 @@ -29145,6 +29145,8 @@ With @code{bt2408_hable}, the output is in BT.709 primaries whatever
@@ -59,7 +59,7 @@ index b6b612e610bc0de955d24c6ac9782fad868107cd..8f6f0ddcfdf6458dce099c3a825478d2
  
  @section unsharp_opencl
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index c94d1880097eb265ae2fe66b6dfb5b5abbb287f2..5092d875325991867225d8ebab0adaa2779776c0 100644
+index a07046fce7b823747cb559b9127205db099e800a..0688a508669c90d70e524de3883a24eb7d0f8350 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -551,8 +551,10 @@ OBJS-$(CONFIG_TMIDEQUALIZER_FILTER)          += vf_tmidequalizer.o

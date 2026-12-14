@@ -18,7 +18,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  3 files changed, 25 insertions(+), 6 deletions(-)
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 8f6f0ddcfdf6458dce099c3a825478d2037a1020..0014ff6868cde31eac147db29074ba5992a2fef0 100644
+index 01419839d1292b1c66cac7ce5bee2f0bf47ca3b1..937f398c53e755d611ad38eb2c966fbd07c4d1ed 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
 @@ -29143,8 +29143,10 @@ It accepts the following parameters:
@@ -35,7 +35,7 @@ index 8f6f0ddcfdf6458dce099c3a825478d2037a1020..0014ff6868cde31eac147db29074ba59
  colorspace @code{ipt-c2}) directly and applies the RPU reshape in the kernel.
  
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 5092d875325991867225d8ebab0adaa2779776c0..d2394ebd22e10cb467cdf44bade7c7e266e272bf 100644
+index 0688a508669c90d70e524de3883a24eb7d0f8350..81b53167a67195dfb9a3997a86abb89984e45114 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -551,7 +551,7 @@ OBJS-$(CONFIG_TMIDEQUALIZER_FILTER)          += vf_tmidequalizer.o

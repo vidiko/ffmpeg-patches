@@ -22,7 +22,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  create mode 100644 libavfilter/opencl/tonemap_peak.cl
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 2dcb5c98a3c3dbff1a0204ca41abbd8f9dd86a61..491538ac9c34d8137948364da3e9fa95e31f679c 100644
+index 956908f671a192acb5f27b3bac57eec55ba83868..5ac60fad5fcab3618be75476eaa66246a5c2e036 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
 @@ -29142,14 +29142,22 @@ It accepts the following parameters:
@@ -71,7 +71,7 @@ index 2dcb5c98a3c3dbff1a0204ca41abbd8f9dd86a61..491538ac9c34d8137948364da3e9fa95
  
  @item format
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 37ca1b451f5664c0f78c07bb127d748d2baf1614..ce0d2c598acecb8dd27b701195530c77d1787649 100644
+index ac63cf2728c2e0a4e508b89f724586987bd80061..64d4c11450ab187ef2288ae5ee69d89b45ae083f 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -554,7 +554,8 @@ OBJS-$(CONFIG_TONEMAP_OPENCL_FILTER)         += vf_tonemap_opencl.o opencl.o bt2

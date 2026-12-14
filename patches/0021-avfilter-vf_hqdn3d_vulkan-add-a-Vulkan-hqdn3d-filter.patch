@@ -59,21 +59,26 @@ hqdn3d does.
 
 Signed-off-by: lusoris <lusoris@proton.me>
 ---
+ LICENSE.md                                    |    2 +
  configure                                     |    1 +
- doc/filters.texi                              |   49 +
- libavfilter/Makefile                          |    4 +-
+ doc/filters.texi                              |   64 +
+ libavfilter/Makefile                          |    6 +-
  libavfilter/allfilters.c                      |    1 +
  libavfilter/hqdn3d_coefs.c                    |   58 +
- libavfilter/hqdn3d_coefs.h                    |   57 +
- libavfilter/tests/hqdn3d_vulkan.c             | 1045 +++++++++++++++++
- libavfilter/vf_hqdn3d.c                       |   33 +-
- libavfilter/vf_hqdn3d_vulkan.c                |  945 +++++++++++++++
+ libavfilter/hqdn3d_coefs.h                    |   51 +
+ libavfilter/tests/.gitignore                  |    1 +
+ libavfilter/tests/hqdn3d_vulkan.c             | 1031 +++++++++++++++
+ libavfilter/vf_hqdn3d.c                       |   35 +-
+ libavfilter/vf_hqdn3d_vulkan.c                | 1106 +++++++++++++++++
  libavfilter/vulkan/Makefile                   |    2 +
  .../vulkan/hqdn3d_horizontal.comp.glsl        |  161 +++
  libavfilter/vulkan/hqdn3d_vertical.comp.glsl  |  234 ++++
- tests/fate/hw.mak                             |    4 +
- tests/ref/fate/filter-hqdn3d-vulkan           |   21 +
- 14 files changed, 2584 insertions(+), 31 deletions(-)
+ libavutil/hwcontext_vulkan.c                  |    8 +
+ libavutil/vulkan.c                            |    6 +-
+ libavutil/vulkan.h                            |    3 +
+ tests/fate/hw.mak                             |    9 +
+ tests/ref/fate/filter-hqdn3d-vulkan           |   22 +
+ 19 files changed, 2767 insertions(+), 34 deletions(-)
  create mode 100644 libavfilter/hqdn3d_coefs.c
  create mode 100644 libavfilter/hqdn3d_coefs.h
  create mode 100644 libavfilter/tests/hqdn3d_vulkan.c
@@ -82,6 +87,26 @@ Signed-off-by: lusoris <lusoris@proton.me>
  create mode 100644 libavfilter/vulkan/hqdn3d_vertical.comp.glsl
  create mode 100644 tests/ref/fate/filter-hqdn3d-vulkan
 
+diff --git a/LICENSE.md b/LICENSE.md
+index 0e75dd3030844784ae339fb51300bd1a3b1e6207..6d05e74b7b60b176ded751af5541e37b22066d04 100644
+--- a/LICENSE.md
++++ b/LICENSE.md
+@@ -24,6 +24,7 @@ Specifically, the GPL parts of FFmpeg are:
+     - `tests/checkasm/*`
+     - `tests/tiny_ssim.c`
+ - the following filters in libavfilter:
++    - `hqdn3d_coefs.c` and `hqdn3d_coefs.h`
+     - `signature_lookup.c`
+     - `vf_blackframe.c`
+     - `vf_boxblur.c`
+@@ -36,6 +37,7 @@ Specifically, the GPL parts of FFmpeg are:
+     - `vf_fspp.c`
+     - `vf_histeq.c`
+     - `vf_hqdn3d.c`
++    - `vf_hqdn3d_vulkan.c` and `vulkan/hqdn3d_*.comp.glsl`
+     - `vf_kerndeint.c`
+     - `vf_lensfun.c` (GPL version 3 or later)
+     - `vf_mcdeint.c`
 diff --git a/configure b/configure
 index 3e375b63bf52d5e0280d411238155c8408eca928..f8e76494e1fa00e7f390cc8b9520217bcafe9d5a 100755
 --- a/configure
@@ -95,10 +120,10 @@ index 3e375b63bf52d5e0280d411238155c8408eca928..f8e76494e1fa00e7f390cc8b9520217b
  iccgen_filter_deps="lcms2"
  identity_filter_select="scene_sad"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index c6bc66c0f8a41c4b62fa7847ed0762b3c67e2939..8fd83433fd22f5743f023e52d271dff258932561 100644
+index c6bc66c0f8a41c4b62fa7847ed0762b3c67e2939..959223d373654cc399b97762c08a7d5679ec6608 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -30134,6 +30134,55 @@ which sets to use the same value as @var{size}.
+@@ -30134,6 +30134,70 @@ which sets to use the same value as @var{size}.
  
  @end table
  
@@ -112,9 +137,19 @@ index c6bc66c0f8a41c4b62fa7847ed0762b3c67e2939..8fd83433fd22f5743f023e52d271dff2
 +format maximum, which these formats cannot store, this filter writes the
 +format maximum.
 +The filter refuses a frame whose software format differs from the link's.
-+The Vulkan frames must allow unsigned integer storage image views, and the
-+device must support at least two storage image descriptors per plane in a
-+compute shader.
++The Vulkan frames must belong to the configured Vulkan device and allow unsigned
++integer storage image views. The device must support at least two storage image
++descriptors per plane in a compute shader. Frames mapped to Vulkan through
++FFmpeg's DMA-BUF importer do not provide these unsigned views. Instead of
++@code{hwmap}, use @code{hwdownload} on the source device followed by
++@code{hwupload} onto the Vulkan device.
++
++A frame size change resets the temporal history and creates a new output frames
++context. Applications consuming hardware frames from a buffer sink should use
++the returned frame's @code{hw_frames_ctx} to obtain its frames context. Graphs
++with downstream filters that require a fixed size or frames context need to be
++reconfigured for size changes.
++
 +The filter also refuses a device on which one of these shader or storage
 +features is not enabled: @code{shaderInt16}, @code{storageBuffer16BitAccess},
 +@code{scalarBlockLayout},
@@ -122,6 +157,9 @@ index c6bc66c0f8a41c4b62fa7847ed0762b3c67e2939..8fd83433fd22f5743f023e52d271dff2
 +@code{shaderStorageImageWriteWithoutFormat}. A device that FFmpeg creates
 +enables each of them that the hardware supports; a device the application
 +creates must enable them itself, as support by the physical device is not enough.
++The device must report Vulkan 1.3 or newer for storage format queries.
++The filter refuses a frame if its lookup tables or sample buffer exceed the
++device's @code{maxStorageBufferRange}.
 +
 +Supported input hardware frame software formats:
 +@itemize
@@ -140,7 +178,7 @@ index c6bc66c0f8a41c4b62fa7847ed0762b3c67e2939..8fd83433fd22f5743f023e52d271dff2
 +@item @samp{p016}
 +@end itemize
 +
-+The filter accepts the same options as @ref{hqdn3d}:
++The filter accepts the same denoising strength options as @ref{hqdn3d}:
 +@table @option
 +@item luma_spatial
 +@item chroma_spatial
@@ -148,14 +186,16 @@ index c6bc66c0f8a41c4b62fa7847ed0762b3c67e2939..8fd83433fd22f5743f023e52d271dff2
 +@item chroma_tmp
 +@end table
 +
++Unlike @ref{hqdn3d}, this filter does not support timeline editing (@code{enable}).
++
 +@subsection Commands
-+This filter supports the same @ref{commands} as options.
++The four denoising strengths can also be set using @ref{commands}.
 +
  @section nlmeans_vulkan
  
  Denoise frames using Non-Local Means algorithm, implemented on the GPU using
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 3c0a674c9f9ad59193fda2ef31b8866c36a00e7f..641cb5e3eb7426b51efeb59fe5c938efe24914b0 100644
+index 3c0a674c9f9ad59193fda2ef31b8866c36a00e7f..7e0658b675cb5da223af8ae440627291fe14f702 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -349,7 +349,8 @@ OBJS-$(CONFIG_HFLIP_FILTER)                  += vf_hflip.o
@@ -168,11 +208,13 @@ index 3c0a674c9f9ad59193fda2ef31b8866c36a00e7f..641cb5e3eb7426b51efeb59fe5c938ef
  OBJS-$(CONFIG_HQX_FILTER)                    += vf_hqx.o
  OBJS-$(CONFIG_HSTACK_FILTER)                 += vf_stack.o framesync.o
  OBJS-$(CONFIG_HSVHOLD_FILTER)                += vf_hsvkey.o
-@@ -694,6 +695,7 @@ TOOLS     = graph2dot
+@@ -694,6 +695,9 @@ TOOLS     = graph2dot
  TESTPROGS = bt2408_hable drawutils filtfmts formats integral zscale_light_levels
  
  TESTPROGS-$(CONFIG_DRAWVG_FILTER) += drawvg
++ifeq ($(CONFIG_HQDN3D_FILTER),yes)
 +TESTPROGS-$(CONFIG_HQDN3D_VULKAN_FILTER) += hqdn3d_vulkan
++endif
  
  TOOLS-$(CONFIG_LIBZMQ) += zmqsend
  
@@ -254,10 +296,10 @@ index 0000000000000000000000000000000000000000..b2d82451eae66c8611322334a9e800da
 +}
 diff --git a/libavfilter/hqdn3d_coefs.h b/libavfilter/hqdn3d_coefs.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..3399d70ec3d321ab51a61b99f1dabdb5bbb76895
+index 0000000000000000000000000000000000000000..daaa0442112fbeaa713b3265308b22e43c3c7899
 --- /dev/null
 +++ b/libavfilter/hqdn3d_coefs.h
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,51 @@
 +/*
 + * Copyright (c) 2003 Daniel Moreno <comac AT comac DOT darktech DOT org>
 + * Copyright (c) 2010 Baptiste Coudurier
@@ -293,34 +335,38 @@ index 0000000000000000000000000000000000000000..3399d70ec3d321ab51a61b99f1dabdb5
 +#define HQDN3D_LUT_BITS(depth) ((depth) == 16 ? 8 : 4)
 +
 +/**
-+ * Fill unset (zero) denoise strength entries derived from luma spatial strength.
-+ *
-+ * Fills zero entries in strength using default ratios based on luma spatial.
-+ *
-+ * @param strength array of 4 denoising strengths in [0, DBL_MAX], indexed in order
-+ *                 LUMA_SPATIAL (0), LUMA_TMP (1), CHROMA_SPATIAL (2), and CHROMA_TMP (3)
++ * Fill zero entries in strength from the luma spatial strength (defaulted if
++ * zero; CHROMA_TMP uses LUMA_TMP * CHROMA_SPATIAL / LUMA_SPATIAL).
++ * @param strength 4 strengths indexed in order LUMA_SPATIAL (0), LUMA_TMP (1),
++ *                 CHROMA_SPATIAL (2), CHROMA_TMP (3)
 + */
 +void ff_hqdn3d_default_strengths(double strength[4]);
 +
 +/**
-+ * Precalculate coefficient lookup table for spatial or temporal filtering.
-+ *
-+ * Builds a coefficient lookup table of (512 << HQDN3D_LUT_BITS(depth)) entries.
-+ * Upon return, ct[0] holds !!dist25 (1 if enabled/non-zero, 0 if disabled).
-+ *
-+ * @param dist25 denoising strength parameter, internally clamped to 252.0
-+ * @param depth  pixel bit depth determining LUT precision via HQDN3D_LUT_BITS(depth)
-+ * @param ct     lookup table destination buffer of size (512 << HQDN3D_LUT_BITS(depth)) int16_t
++ * Precalculate the coefficient lookup table and set ct[0] to !!dist25.
++ * @param dist25 denoising strength, clamped to 252.0
++ * @param depth  bit depth passed to HQDN3D_LUT_BITS(depth)
++ * @param ct     output table of 512 << HQDN3D_LUT_BITS(depth) int16_t entries
 + */
 +void ff_hqdn3d_precalc_coefs(double dist25, int depth, int16_t *ct);
 +
 +#endif /* AVFILTER_HQDN3D_COEFS_H */
+diff --git a/libavfilter/tests/.gitignore b/libavfilter/tests/.gitignore
+index 18018055732ff6ee502bca3137d8a814e1deb988..9899b1bf50c7faf4f4a9353ae0d5ca2bfa47b88c 100644
+--- a/libavfilter/tests/.gitignore
++++ b/libavfilter/tests/.gitignore
+@@ -10,4 +10,5 @@
+ /drawvg
+ /filtfmts
+ /formats
++/hqdn3d_vulkan
+ /integral
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37
+index 0000000000000000000000000000000000000000..5316a3906e44bd275b4a136a1da566e6e9be1ed1
 --- /dev/null
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
-@@ -0,0 +1,1045 @@
+@@ -0,0 +1,1031 @@
 +/*
 + * Copyright (c) 2026 Lusoris
 + *
@@ -840,73 +886,58 @@ index 0000000000000000000000000000000000000000..e7e5e4e4c2bdaa8b8e6990c6db652c24
 +    return "other";
 +}
 +
-+/* Filter must reject in-stream format change with AVERROR(EINVAL); return any other error. */
-+static int run_format_step(ResetTest *t, int n, enum AVPixelFormat fmt,
-+                           AVBufferRef *frames_ref, int *refused)
++/* Submit a frame from the given pool and report the graph's actual response. */
++static int test_refusal(AVFilterContext *src, AVFilterContext *sink,
++                        AVBufferRef *frames_ref, const char *label, int pts,
++                        int *refused_out)
 +{
++    const AVHWFramesContext *hwfc = (const AVHWFramesContext *)frames_ref->data;
++    const enum AVPixelFormat fmt = hwfc->sw_format;
 +    const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(fmt);
-+    /* Drop the endianness suffix so the output matches the reference on any host. */
 +    const char *format_name = fmt == AV_PIX_FMT_YUV420P10 ? "yuv420p10" :
 +                              av_get_pix_fmt_name(fmt);
-+    AVFrame *sw_f = av_frame_alloc();
-+    AVFrame *gpu_in_vk = NULL;
-+    AVFrame *out = av_frame_alloc();
-+    int err, refused_err = 0;
++    AVFrame *sw = av_frame_alloc(), *out = av_frame_alloc(), *vk = NULL;
++    int err = AVERROR(ENOMEM);
 +
-+    if (!desc || !sw_f || !out) {
-+        av_frame_free(&sw_f);
-+        av_frame_free(&out);
-+        return AVERROR(ENOMEM);
++    if (!sw || !out)
++        goto end;
++
++    sw->format = fmt;
++    sw->width  = hwfc->width;
++    sw->height = hwfc->height;
++    sw->pts    = pts;
++    err = av_frame_get_buffer(sw, 0);
++    if (err < 0)
++        goto end;
++
++    for (int p = 0; p < av_pix_fmt_count_planes(fmt); p++) {
++        int ph = p ? AV_CEIL_RSHIFT(sw->height, desc->log2_chroma_h) : sw->height;
++        for (int y = 0; y < ph; y++)
++            memset(sw->data[p] + y * sw->linesize[p], 0, sw->linesize[p]);
 +    }
 +
-+    sw_f->format = fmt;
-+    sw_f->width  = 160;
-+    sw_f->height = 96;
-+    sw_f->pts    = n;
++    err = upload_vk_frame(frames_ref, sw, &vk);
++    if (err < 0)
++        goto end;
 +
-+    err = av_frame_get_buffer(sw_f, 0);
-+    if (err < 0) {
-+        av_frame_free(&sw_f);
-+        av_frame_free(&out);
-+        return err;
-+    }
++    err = av_buffersrc_add_frame(src, vk);
++    if (err >= 0 || err == AVERROR(EAGAIN))
++        err = av_buffersink_get_frame(sink, out);
 +
-+    for (int p = 0; p < desc->nb_components && sw_f->data[p]; p++) {
-+        int plane_h = (p == 1 || p == 2) ? AV_CEIL_RSHIFT(sw_f->height, desc->log2_chroma_h) : sw_f->height;
-+        for (int y = 0; y < plane_h; y++)
-+            memset(sw_f->data[p] + y * sw_f->linesize[p], 0, FFABS(sw_f->linesize[p]));
-+    }
-+
-+    err = upload_vk_frame(frames_ref, sw_f, &gpu_in_vk);
-+    av_frame_free(&sw_f);
-+    if (err < 0) {
-+        av_frame_free(&out);
-+        return err;
-+    }
-+
-+    err = av_buffersrc_add_frame(t->gpu_src, gpu_in_vk);
-+    av_frame_free(&gpu_in_vk);
-+    if (err < 0 && err != AVERROR(EAGAIN)) {
-+        refused_err = err;
-+        *refused = 1;
-+    } else {
-+        err = av_buffersink_get_frame(t->gpu_sink, out);
-+        if (err < 0 && err != AVERROR(EAGAIN)) {
-+            refused_err = err;
-+            *refused = 1;
-+        } else {
-+            *refused = 0;
-+        }
-+    }
-+    av_frame_free(&out);
-+
-+    if (*refused)
-+        printf("%d 160 96 %s refused %s\n", n, format_name,
-+               err_to_name(refused_err));
++    *refused_out = err < 0 && err != AVERROR(EAGAIN);
++    printf("%s %d %d %s ", label, sw->width, sw->height, format_name);
++    if (*refused_out)
++        printf("refused %s\n", err_to_name(err));
 +    else
-+        printf("%d 160 96 %s accepted\n", n, format_name);
++        printf("accepted\n");
 +    fflush(stdout);
-+    return 0;
++    err = 0;
++
++end:
++    av_frame_free(&sw);
++    av_frame_free(&vk);
++    av_frame_free(&out);
++    return err;
 +}
 +
 +/* Run a first frame larger than the link through fresh CPU/GPU graphs, verifying parity. */
@@ -954,87 +985,53 @@ index 0000000000000000000000000000000000000000..e7e5e4e4c2bdaa8b8e6990c6db652c24
 +    return err;
 +}
 +
-+/* Test whether a first frame with format mismatch against link format is refused. */
-+static int run_f1_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx_444)
++/* Run a refusal case on the first frame of a fresh yuv420p graph. */
++static int run_refuse_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx,
++                           const char *label, int *refused_out)
 +{
 +    AVFilterGraph *graph = NULL;
 +    AVFilterContext *gpu_src = NULL, *gpu_sink = NULL;
 +    AVBufferRef *link_frames_ref = NULL;
-+    AVFrame *sw_f = NULL, *gpu_in_vk = NULL, *gpu_out = NULL;
-+    const AVPixFmtDescriptor *desc;
-+    int err, refused_err = 0, refused = 0;
++    int err;
 +
 +    err = create_vk_frames_ctx(vk_device_ref, 160, 96, AV_PIX_FMT_YUV420P, &link_frames_ref);
-+    if (err < 0)
-+        goto end;
++    if (err >= 0)
++        err = init_gpu_graph(&graph, &gpu_src, &gpu_sink, vk_device_ref, link_frames_ref);
++    if (err >= 0)
++        err = test_refusal(gpu_src, gpu_sink, upload_ctx, label, 0, refused_out);
 +
-+    err = init_gpu_graph(&graph, &gpu_src, &gpu_sink, vk_device_ref, link_frames_ref);
-+    if (err < 0)
-+        goto end;
-+
-+    sw_f = av_frame_alloc();
-+    gpu_out = av_frame_alloc();
-+    if (!sw_f || !gpu_out) {
-+        err = AVERROR(ENOMEM);
-+        goto end;
-+    }
-+
-+    sw_f->format = AV_PIX_FMT_YUV444P;
-+    sw_f->width  = 160;
-+    sw_f->height = 96;
-+    sw_f->pts    = 0;
-+
-+    err = av_frame_get_buffer(sw_f, 0);
-+    if (err < 0)
-+        goto end;
-+
-+    desc = av_pix_fmt_desc_get(AV_PIX_FMT_YUV444P);
-+    for (int p = 0; p < desc->nb_components && sw_f->data[p]; p++) {
-+        for (int y = 0; y < sw_f->height; y++)
-+            memset(sw_f->data[p] + y * sw_f->linesize[p], 0, FFABS(sw_f->linesize[p]));
-+    }
-+
-+    err = upload_vk_frame(upload_ctx_444, sw_f, &gpu_in_vk);
-+    av_frame_free(&sw_f);
-+    if (err < 0)
-+        goto end;
-+
-+    err = av_buffersrc_add_frame(gpu_src, gpu_in_vk);
-+    av_frame_free(&gpu_in_vk);
-+    if (err < 0 && err != AVERROR(EAGAIN)) {
-+        refused_err = err;
-+        refused = 1;
-+    } else {
-+        err = av_buffersink_get_frame(gpu_sink, gpu_out);
-+        if (err < 0 && err != AVERROR(EAGAIN)) {
-+            refused_err = err;
-+            refused = 1;
-+        } else {
-+            refused = 0;
-+        }
-+    }
-+
-+    if (refused)
-+        printf("f1 160 96 yuv444p refused %s\n", err_to_name(refused_err));
-+    else
-+        printf("f1 160 96 yuv444p accepted\n");
-+    fflush(stdout);
-+
-+    err = 0;
-+
-+end:
-+    av_frame_free(&sw_f);
-+    av_frame_free(&gpu_in_vk);
-+    av_frame_free(&gpu_out);
-+    av_buffer_unref(&link_frames_ref);
 +    avfilter_graph_free(&graph);
++    av_buffer_unref(&link_frames_ref);
 +    return err;
 +}
 +
-+/* Frame 0 has a black first column and frames 1 and 2 are at the p012 maximum.
-+ * On this input hqdn3d on yuv420p12le computes 4096 in frames 1 and 2, which
-+ * p012 cannot hold. Print the smallest and largest sample and the OR of the
-+ * low 4 bits of each output frame. */
++/* A frame from a second logical device must be refused; count it in *diffs if accepted. */
++static int run_dev_step(AVBufferRef *vk_device_ref, const char *dev_idx, int *diffs)
++{
++    AVBufferRef *dev2_ref = NULL, *frames_ref = NULL;
++    int err, refused = 0;
++
++    err = av_hwdevice_ctx_create(&dev2_ref, AV_HWDEVICE_TYPE_VULKAN, dev_idx, NULL, 0);
++    if (err < 0) {
++        printf("dev 160 96 yuv420p skipped\n");
++        fflush(stdout);
++        return 0;
++    }
++
++    err = create_vk_frames_ctx(dev2_ref, 160, 96, AV_PIX_FMT_YUV420P, &frames_ref);
++    if (err >= 0)
++        err = run_refuse_step(vk_device_ref, frames_ref, "dev", &refused);
++    if (err >= 0 && !refused)
++        (*diffs)++;
++
++    av_buffer_unref(&frames_ref);
++    av_buffer_unref(&dev2_ref);
++    return err;
++}
++
++/* Frame 0 has a black first column. Frames 1 and 2 use the p012 maximum.
++ * hqdn3d on yuv420p12le gives 4096 in both, beyond the p012 range.
++ * Print each output frame's min and max samples and the OR of the low 4 bits. */
 +static int run_f4_step(AVBufferRef *vk_device_ref)
 +{
 +    AVBufferRef *frames_ref = NULL;
@@ -1102,8 +1099,6 @@ index 0000000000000000000000000000000000000000..e7e5e4e4c2bdaa8b8e6990c6db652c24
 +            goto end;
 +
 +        sw_out->format = AV_PIX_FMT_P012;
-+        sw_out->width  = 160;
-+        sw_out->height = 96;
 +        err = av_hwframe_transfer_data(sw_out, gpu_out_vk, 0);
 +        av_frame_unref(gpu_out_vk);
 +        if (err < 0)
@@ -1191,6 +1186,24 @@ index 0000000000000000000000000000000000000000..e7e5e4e4c2bdaa8b8e6990c6db652c24
 +        ((uint16_t *)f->data[0])[0] = 4095;
 +        ((uint16_t *)f->data[0])[1] = 4095;
 +    }
++
++    *out_frame = f;
++    return 0;
++}
++
++/* Fill both luma rows with 1000 and 5120; 5120 sets bits above the 12-bit depth. */
++static int create_upper_frame(int n, AVFrame **out_frame)
++{
++    AVFrame *f;
++    int err = alloc_edge_frame(n, &f);
++
++    if (err < 0)
++        return err;
++
++    ((uint16_t *)f->data[0])[0] = 1000;
++    ((uint16_t *)f->data[0])[1] = 5120;
++    ((uint16_t *)(f->data[0] + f->linesize[0]))[0] = 1000;
++    ((uint16_t *)(f->data[0] + f->linesize[0]))[1] = 5120;
 +
 +    *out_frame = f;
 +    return 0;
@@ -1307,22 +1320,34 @@ index 0000000000000000000000000000000000000000..e7e5e4e4c2bdaa8b8e6990c6db652c24
 +    return 0;
 +}
 +
-+/* Verify resets, larger first frame, format rejection, negative result, upper-bit and F1/F4 cases. */
++/* Verify resets, larger first frame, format and device refusal, negative result, upper bits, F1 and F4. */
 +int main(int argc, char **argv)
 +{
 +    ResetTest t = { 0 };
 +    const char *dev_idx = NULL;
 +    uint32_t seed = 0x12345678;
-+    int err;
-+    int first_same = 0;
-+    int refused_10 = 0, refused_444 = 0;
-+    if (argc > 2) {
-+        fprintf(stderr, "Usage: %s [vulkan device index]\n", argv[0]);
++    int err, arg = 1, compare_only = 0, device_only = 0;
++    int first_same = 0, refused;
++    if (argc > arg && !strcmp(argv[arg], "--compare-only")) {
++        compare_only = 1;
++        arg++;
++    } else if (argc > arg && !strcmp(argv[arg], "--device-only")) {
++        device_only = 1;
++        arg++;
++    }
++    if (argc > arg + 1) {
++        fprintf(stderr, "Usage: %s [--compare-only | --device-only] [vulkan device index]\n", argv[0]);
 +        return 1;
 +    }
-+    if (argc >= 2)
-+        dev_idx = (strncmp(argv[1], "vk:", 3) == 0) ? argv[1] + 3 : argv[1];
++    if (argc > arg)
++        dev_idx = (strncmp(argv[arg], "vk:", 3) == 0) ? argv[arg] + 3 : argv[arg];
 +    av_log_set_level(AV_LOG_ERROR);
++    if (device_only) {
++        err = av_hwdevice_ctx_create(&t.vk_device_ref, AV_HWDEVICE_TYPE_VULKAN, dev_idx, NULL, 0);
++        if (err >= 0)
++            err = run_dev_step(t.vk_device_ref, dev_idx, &t.diffs);
++        goto end;
++    }
 +    err = setup_all(dev_idx, &t);
 +    if (err < 0) {
 +        fprintf(stderr, "Setup failed: %s (%d)\n", err_to_name(err), err);
@@ -1338,27 +1363,34 @@ index 0000000000000000000000000000000000000000..e7e5e4e4c2bdaa8b8e6990c6db652c24
 +    err = run_first_frame_step(&t, 14, &seed, &first_same);
 +    if (err < 0)
 +        goto end;
-+    /* Test yuv420p10 first and abort if accepted, avoiding chroma buffer overflow from yuv444p on unpatched filters. */
-+    err = run_format_step(&t, 12, AV_PIX_FMT_YUV420P10, t.upload_ctxs[3], &refused_10);
++    /* A failure of the first refusal check need not send more mismatched frames. */
++    err = test_refusal(t.gpu_src, t.gpu_sink, t.upload_ctxs[3], "12", 12, &refused);
 +    if (err < 0)
 +        goto end;
-+    if (!refused_10) {
-+        printf("13 160 96 yuv444p skipped\n");
-+        fflush(stdout);
-+    } else {
-+        err = run_format_step(&t, 13, AV_PIX_FMT_YUV444P, t.upload_ctxs[4], &refused_444);
++    if (!refused) {
++        t.diffs++;
++        goto end;
++    }
++    err = test_refusal(t.gpu_src, t.gpu_sink, t.upload_ctxs[4], "13", 13, &refused);
++    if (err < 0)
++        goto end;
++    t.diffs += !refused;
++    err = run_refuse_step(t.vk_device_ref, t.upload_ctxs[4], "f1", &refused);
++    if (err < 0)
++        goto end;
++    t.diffs += !refused;
++    if (!compare_only) {
++        err = run_dev_step(t.vk_device_ref, dev_idx, &t.diffs);
 +        if (err < 0)
 +            goto end;
 +    }
-+    err = run_f1_step(t.vk_device_ref, t.upload_ctxs[4]);
-+    if (err < 0)
-+        goto end;
 +    err = run_f4_step(t.vk_device_ref);
 +    if (err < 0)
 +        goto end;
 +    err = run_edge_step(t.vk_device_ref, "neg", 2, create_neg_frame, &t.diffs);
 +    if (err < 0)
 +        goto end;
++    err = run_edge_step(t.vk_device_ref, "upper", 1, create_upper_frame, &t.diffs);
 +
 +end:
 +    if (err < 0)
@@ -1367,17 +1399,20 @@ index 0000000000000000000000000000000000000000..e7e5e4e4c2bdaa8b8e6990c6db652c24
 +    return err < 0 || t.diffs > 0;
 +}
 diff --git a/libavfilter/vf_hqdn3d.c b/libavfilter/vf_hqdn3d.c
-index e5c73d350d5b1beae9f1d87cd77bc3ecc807ff6c..573c6f16795767ceef05ae585907a234fbb0332b 100644
+index e5c73d350d5b1beae9f1d87cd77bc3ecc807ff6c..328eddf9916de5675cd55cd0bfa8538bb9a69251 100644
 --- a/libavfilter/vf_hqdn3d.c
 +++ b/libavfilter/vf_hqdn3d.c
-@@ -40,6 +40,7 @@
+@@ -40,8 +40,9 @@
  #include "filters.h"
  #include "video.h"
  #include "vf_hqdn3d.h"
 +#include "hqdn3d_coefs.h"
  
- #define LUT_BITS (depth==16 ? 8 : 4)
+-#define LUT_BITS (depth==16 ? 8 : 4)
++#define LUT_BITS HQDN3D_LUT_BITS(depth)
  #define LOAD(x) (((depth == 8 ? src[x] : AV_RN16A(src + (x) * 2) & ((1 << depth) - 1)) << (16 - depth))\
+                  + (((1 << (16 - depth)) - 1) >> 1))
+ #define STORE(x,val) (depth == 8 ? dst[x] = (val) >> (16 - depth) : \
 @@ -167,39 +168,11 @@ static int denoise_depth(HQDN3DContext *s,
              return ret;                                                       \
      } while (0)
@@ -1430,10 +1465,10 @@ index e5c73d350d5b1beae9f1d87cd77bc3ecc807ff6c..573c6f16795767ceef05ae585907a234
  static int config_input(AVFilterLink *inlink)
 diff --git a/libavfilter/vf_hqdn3d_vulkan.c b/libavfilter/vf_hqdn3d_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6eadfa26f3f
+index 0000000000000000000000000000000000000000..5b5af4719c45f8665de8f9dfe288d2cbc0ba9856
 --- /dev/null
 +++ b/libavfilter/vf_hqdn3d_vulkan.c
-@@ -0,0 +1,945 @@
+@@ -0,0 +1,1106 @@
 +/*
 + * Copyright (c) 2003 Daniel Moreno <comac AT comac DOT darktech DOT org>
 + * Copyright (c) 2010 Baptiste Coudurier
@@ -1458,7 +1493,6 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 + */
 +
 +#include <float.h>
-+#include "libavutil/internal.h"
 +#include "libavutil/mem.h"
 +#include "libavutil/opt.h"
 +#include "libavutil/pixdesc.h"
@@ -1467,11 +1501,6 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +#include "video.h"
 +#include "vf_hqdn3d.h"
 +#include "hqdn3d_coefs.h"
-+
-+/* FFmpeg releases without the frame parameter check on filter inputs lack this flag. */
-+#ifndef FF_FILTER_FLAG_DYNAMIC_FRAME_SIZE
-+#define FF_FILTER_FLAG_DYNAMIC_FRAME_SIZE 0
-+#endif
 +
 +extern const unsigned char ff_hqdn3d_horizontal_comp_spv_data[];
 +extern const unsigned int  ff_hqdn3d_horizontal_comp_spv_len;
@@ -1496,11 +1525,22 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    uint32_t spatial_enabled;
 +} HQDN3DShaderPushData;
 +
++typedef struct HQDN3DFramePoolCheck {
++    AVBufferRef *frames_ref;
++    VkImageTiling tiling;
++    uint64_t modifiers[AV_NUM_DATA_POINTERS];
++    int unsupported_plane;
++} HQDN3DFramePoolCheck;
++
 +typedef struct HQDN3DVulkanContext {
 +    FFVulkanContext vkctx;
 +
 +    int initialized;
-+    int init_error;
++    int fatal_error;
++    /* Last successful submission; the next one waits on it at the compute stage, so the
++     * temporal history it wrote is visible on any queue of the family. */
++    VkSemaphore history_sem;
++    uint64_t history_sem_value;
 +    FFVkExecPool e;
 +    AVVulkanDeviceQueueFamily *qf;
 +
@@ -1523,6 +1563,7 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    int first_frame;
 +
 +    AVBufferRef *out_frames_ref;
++    HQDN3DFramePoolCheck in_pool_check, out_pool_check;
 +} HQDN3DVulkanContext;
 +
 +/* Check if pixel format is supported, set depth/MSB/semiplanar properties, return 0 or ENOSYS. */
@@ -1582,12 +1623,90 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    }
 +}
 +
-+/* Storage descriptors use unsigned integer views, not the backing image formats. */
-+static int check_frame_views(AVFilterContext *ctx, const AVFrame *frame)
++static int get_view_features(const FFVulkanContext *vkctx, VkFormat format,
++                             VkImageTiling tiling, uint64_t modifier,
++                             VkFormatFeatureFlags2 *features)
 +{
++    const FFVulkanFunctions *vk = &vkctx->vkfn;
++    VkPhysicalDevice phys_dev = vkctx->hwctx->phys_dev;
++    VkFormatProperties2 props = {
++        .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
++    };
++
++    *features = 0;
++    if (format == VK_FORMAT_UNDEFINED)
++        return 0;
++
++    if (tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
++        VkDrmFormatModifierPropertiesList2EXT mods = {
++            .sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT,
++        };
++        VkDrmFormatModifierProperties2EXT *entries;
++
++        props.pNext = &mods;
++        vk->GetPhysicalDeviceFormatProperties2(phys_dev, format, &props);
++        if (!mods.drmFormatModifierCount)
++            return 0;
++
++        entries = av_malloc_array(mods.drmFormatModifierCount, sizeof(*entries));
++        if (!entries)
++            return AVERROR(ENOMEM);
++        mods.pDrmFormatModifierProperties = entries;
++        vk->GetPhysicalDeviceFormatProperties2(phys_dev, format, &props);
++        for (uint32_t i = 0; i < mods.drmFormatModifierCount; i++) {
++            if (entries[i].drmFormatModifier == modifier) {
++                *features = entries[i].drmFormatModifierTilingFeatures;
++                break;
++            }
++        }
++        av_free(entries);
++    } else {
++        VkFormatProperties3 props3 = {
++            .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,
++        };
++
++        props.pNext = &props3;
++        vk->GetPhysicalDeviceFormatProperties2(phys_dev, format, &props);
++        *features = tiling == VK_IMAGE_TILING_LINEAR ? props3.linearTilingFeatures :
++                                                      props3.optimalTilingFeatures;
++    }
++
++    return 0;
++}
++
++static int check_frame_pool(AVFilterContext *ctx, const AVFrame *frame,
++                            HQDN3DFramePoolCheck *check, VkFormatFeatureFlags2 access)
++{
++    const HQDN3DVulkanContext *s = ctx->priv;
++    const FFVulkanContext *vkctx = &s->vkctx;
++    const FFVulkanFunctions *vk = &vkctx->vkfn;
 +    const AVHWFramesContext *hwfc = (const AVHWFramesContext *)frame->hw_frames_ctx->data;
++    const AVVulkanDeviceContext *dev = hwfc->device_ctx->hwctx;
 +    const AVVulkanFramesContext *vkfc = hwfc->hwctx;
++    AVVkFrame *vkf = (AVVkFrame *)frame->data[0];
++    const VkFormat *formats = av_vkfmt_from_pixfmt(hwfc->sw_format);
++    const int planes = av_pix_fmt_count_planes(hwfc->sw_format);
++    const VkFormatFeatureFlags2 required = VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT | access;
 +    const VkImageFormatListCreateInfo *list;
++    uint64_t modifiers[AV_NUM_DATA_POINTERS] = { 0 };
++
++    if (dev->act_dev != vkctx->hwctx->act_dev) {
++        av_log(ctx, AV_LOG_ERROR, "Vulkan frame belongs to a different logical device\n");
++        return AVERROR(EINVAL);
++    }
++
++    /* The importer does not create mutable images, regardless of the pool flags. */
++    if (avpriv_vk_frame_is_drm_import(vkf)) {
++        av_log(ctx, AV_LOG_ERROR, "DMA-BUF imports cannot be bound as unsigned storage; "
++               "replace hwmap with hwdownload and hwupload onto the Vulkan device\n");
++        return AVERROR(ENOTSUP);
++    }
++
++    if (vkf->tiling != vkfc->tiling) {
++        av_log(ctx, AV_LOG_ERROR, "Vulkan frame tiling %d differs from its frames context (%d)\n",
++               vkf->tiling, vkfc->tiling);
++        return AVERROR(ENOTSUP);
++    }
 +
 +    if (!(vkfc->usage & VK_IMAGE_USAGE_STORAGE_BIT) ||
 +        !(vkfc->img_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT)) {
@@ -1595,11 +1714,11 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +        return AVERROR(ENOTSUP);
 +    }
 +
++    if (!formats)
++        return AVERROR(ENOTSUP);
++
 +    list = ff_vk_find_struct(vkfc->create_pnext, VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO);
 +    if (list && list->viewFormatCount) {
-+        const VkFormat *formats = av_vkfmt_from_pixfmt(hwfc->sw_format);
-+        const int planes = av_pix_fmt_count_planes(hwfc->sw_format);
-+
 +        for (int p = 0; p < planes; p++) {
 +            const VkFormat fmt = ff_vk_map_fmt_to_rep(formats[p], FF_VK_REP_UINT);
 +            uint32_t i;
@@ -1612,6 +1731,78 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +                return AVERROR(ENOTSUP);
 +            }
 +        }
++    }
++
++    if (!vk->GetPhysicalDeviceFormatProperties2 ||
++        vkctx->props.properties.apiVersion < VK_API_VERSION_1_3 ||
++        (vkf->tiling != VK_IMAGE_TILING_LINEAR &&
++         vkf->tiling != VK_IMAGE_TILING_OPTIMAL &&
++         vkf->tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)) {
++        av_log(ctx, AV_LOG_ERROR, "Cannot query Vulkan storage features for tiling %d\n",
++               vkf->tiling);
++        return AVERROR(ENOTSUP);
++    }
++
++    if (vkf->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
++        const int images = ff_vk_count_images(vkf);
++
++        if (!images || !(vkctx->extensions & FF_VK_EXT_DRM_MODIFIER_FLAGS) ||
++            !vk->GetImageDrmFormatModifierPropertiesEXT) {
++            av_log(ctx, AV_LOG_ERROR, "Cannot query Vulkan frame DRM format modifiers\n");
++            return AVERROR(ENOTSUP);
++        }
++        /* Use the same plane-to-image mapping as ff_vk_create_imageviews_fmt. */
++        for (int p = 0; p < planes; p++) {
++            VkImageDrmFormatModifierPropertiesEXT mod = {
++                .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
++            };
++
++            if (p >= images) {
++                modifiers[p] = modifiers[images - 1];
++                continue;
++            }
++            if (vk->GetImageDrmFormatModifierPropertiesEXT(dev->act_dev, vkf->img[p],
++                                                          &mod) != VK_SUCCESS) {
++                av_log(ctx, AV_LOG_ERROR,
++                       "Cannot query Vulkan DRM format modifier for plane %d\n", p);
++                return AVERROR_EXTERNAL;
++            }
++            modifiers[p] = mod.drmFormatModifier;
++        }
++    }
++
++    if (!check->frames_ref || check->frames_ref->data != frame->hw_frames_ctx->data ||
++        check->tiling != vkf->tiling || memcmp(check->modifiers, modifiers, sizeof(modifiers))) {
++        int err, p;
++
++        for (p = 0; p < planes; p++) {
++            const VkFormat fmt = ff_vk_map_fmt_to_rep(formats[p], FF_VK_REP_UINT);
++            VkFormatFeatureFlags2 features;
++
++            err = get_view_features(vkctx, fmt, vkf->tiling, modifiers[p], &features);
++            if (err < 0)
++                return err;
++            /* VUID-VkImageViewCreateInfo-usage-02275 */
++            if ((features & required) != required)
++                break;
++        }
++
++        err = av_buffer_replace(&check->frames_ref, frame->hw_frames_ctx);
++        if (err < 0)
++            return err;
++        check->tiling = vkf->tiling;
++        memcpy(check->modifiers, modifiers, sizeof(modifiers));
++        check->unsupported_plane = p < planes ? p : -1;
++    }
++
++    if (check->unsupported_plane >= 0) {
++        const int p = check->unsupported_plane;
++        const VkFormat fmt = ff_vk_map_fmt_to_rep(formats[p], FF_VK_REP_UINT);
++
++        av_log(ctx, AV_LOG_ERROR,
++               "Vulkan plane %d unsigned view format %d lacks required storage features for tiling %d\n",
++               p, fmt, vkf->tiling);
++        return AVERROR(ENOTSUP);
 +    }
 +
 +    return 0;
@@ -1653,6 +1844,8 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    ff_vk_shader_free(vkctx, &s->shd_horizontal);
 +    ff_vk_shader_free(vkctx, &s->shd_vertical);
 +    free_buffers(ctx);
++    av_buffer_unref(&s->in_pool_check.frames_ref);
++    av_buffer_unref(&s->out_pool_check.frames_ref);
 +    av_buffer_unref(&s->out_frames_ref);
 +    ff_vk_uninit(&s->vkctx);
 +
@@ -1677,10 +1870,14 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +        ff_hqdn3d_precalc_coefs(s->strength[i], s->depth, ct);
 +    }
 +
++    err = ff_vk_unmap_buffer(&s->vkctx, &s->tables_buf, 1);
++    /* A failed flush does not leave a known-good coefficient table. */
++    if (err < 0)
++        return s->fatal_error = err;
++
 +    s->spatial_enabled[0] = s->strength[LUMA_SPATIAL] != 0.0;
 +    s->spatial_enabled[1] = s->strength[CHROMA_SPATIAL] != 0.0;
-+
-+    return ff_vk_unmap_buffer(&s->vkctx, &s->tables_buf, 1);
++    return 0;
 +}
 +
 +/* Allocate Vulkan storage buffers for coefficient LUTs, intermediate rows, and history frame. */
@@ -1730,7 +1927,7 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    return 0;
 +}
 +
-+/* Compile and link the horizontal filtering compute shader pipeline and register execution. */
++/* Load and link the precompiled horizontal compute shader, then register it. */
 +static int init_pipeline_horizontal(AVFilterContext *ctx, int planes)
 +{
 +    HQDN3DVulkanContext *s = ctx->priv;
@@ -1765,7 +1962,7 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    return ff_vk_shader_register_exec(vkctx, &s->e, &s->shd_horizontal);
 +}
 +
-+/* Compile and link the vertical/temporal compute shader pipeline and register execution. */
++/* Load and link the precompiled vertical/temporal compute shader, then register it. */
 +static int init_pipeline_vertical(AVFilterContext *ctx, int planes)
 +{
 +    HQDN3DVulkanContext *s = ctx->priv;
@@ -1874,8 +2071,7 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +        return AVERROR(ENOTSUP);
 +    }
 +
-+    /* One execution context keeps frames on one queue so history barriers order prior frames. */
-+    err = ff_vk_exec_pool_init(vkctx, s->qf, &s->e, 1, 0, 0, 0, NULL);
++    err = ff_vk_exec_pool_init(vkctx, s->qf, &s->e, s->qf->num * 4, 0, 0, 0, NULL);
 +    if (err < 0)
 +        return err;
 +
@@ -2110,7 +2306,8 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    if (err < 0)
 +        return err;
 +
-+    err = check_frame_views(ctx, in);
++    err = check_frame_pool(ctx, in, &s->in_pool_check,
++                           VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT);
 +    if (err < 0)
 +        return err;
 +
@@ -2124,13 +2321,13 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +            free_buffers(ctx);
 +            err = init_buffers(ctx, in->width, in->height);
 +            if (err < 0)
-+                return s->init_error = err;
++                return s->fatal_error = err;
 +            err = calc_coefs(ctx);
 +            if (err < 0)
-+                return s->init_error = err;
++                return s->fatal_error = err;
 +            err = create_out_frames_ctx(ctx, in);
 +            if (err < 0)
-+                return s->init_error = err;
++                return s->fatal_error = err;
 +            s->first_frame = 1;
 +        } else if (in->width  != ctx->outputs[0]->w ||
 +                   in->height != ctx->outputs[0]->h) {
@@ -2145,26 +2342,13 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    return 0;
 +}
 +
-+/* Create views, transition frames, and make prior-frame history writes visible to this frame. */
++/* Create image views and insert pipeline barriers transitioning input and output frame images. */
 +static int setup_views_and_barriers(HQDN3DVulkanContext *s, FFVkExecContext *exec,
 +                                    AVFrame *in, AVFrame *out,
 +                                    VkImageView *in_views, VkImageView *out_views)
 +{
 +    FFVulkanContext *vkctx = &s->vkctx;
 +    VkImageMemoryBarrier2 img_bar[AV_NUM_DATA_POINTERS * 2];
-+    VkBufferMemoryBarrier2 hist_bar = {
-+        .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
-+        .srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-+        .srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-+        .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-+        .dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
-+                         VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-+        .buffer = s->frame_ant_buf.buf,
-+        .offset = 0,
-+        .size = s->frame_ant_buf.size,
-+    };
 +    int nb_img_bar = 0;
 +    int err;
 +
@@ -2196,8 +2380,6 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +                        VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED);
 +    vkctx->vkfn.CmdPipelineBarrier2(exec->buf, &(VkDependencyInfo) {
 +        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
-+        .pBufferMemoryBarriers = &hist_bar,
-+        .bufferMemoryBarrierCount = 1,
 +        .pImageMemoryBarriers = img_bar,
 +        .imageMemoryBarrierCount = nb_img_bar,
 +    });
@@ -2236,7 +2418,8 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    return 0;
 +}
 +
-+/* Record one frame, release an abandoned claim, and wait after submission. */
++/* Record one frame, submit it after the previous submission at the compute stage, and wait
++ * for it on the host; discard the recording on error. */
 +static int exec_filter(HQDN3DVulkanContext *s, AVFrame *in, AVFrame *out)
 +{
 +    FFVulkanContext *vkctx = &s->vkctx;
@@ -2249,20 +2432,30 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    if (err < 0)
 +        return err;
 +
++    if (s->history_sem)
++        ff_vk_exec_add_dep_wait_sem(vkctx, exec, s->history_sem, s->history_sem_value,
++                                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
++
 +    err = setup_views_and_barriers(s, exec, in, out, in_views, out_views);
-+    if (err >= 0)
-+        err = dispatch_passes(s, exec, in, out, in_views, out_views, in->width, in->height);
-+    if (err < 0) {
-+        ff_vk_exec_discard(vkctx, exec);
-+        return err;
-+    }
++    if (err < 0)
++        goto fail;
++
++    err = dispatch_passes(s, exec, in, out, in_views, out_views, in->width, in->height);
++    if (err < 0)
++        goto fail;
 +
 +    err = ff_vk_exec_submit(vkctx, exec);
 +    if (err < 0)
 +        return err;
++    s->history_sem       = exec->sem;
++    s->history_sem_value = exec->sem_value;
 +    ff_vk_exec_wait(vkctx, exec);
 +
 +    return 0;
++
++fail:
++    ff_vk_exec_discard(vkctx, exec);
++    return err;
 +}
 +
 +/* Validate incoming frame, lazily initialize pipelines, execute filter, and push output frame. */
@@ -2274,10 +2467,10 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    AVFrame *out;
 +    int err;
 +
-+    /* A failed initialization or resize is terminal. */
-+    if (s->init_error < 0) {
++    /* Do not use buffers or tables left in an unknown state. */
++    if (s->fatal_error < 0) {
 +        av_frame_free(&in);
-+        return s->init_error;
++        return s->fatal_error;
 +    }
 +
 +    err = check_format_and_size(ctx, in);
@@ -2289,7 +2482,7 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +    if (!s->initialized) {
 +        err = init_filter(ctx, in);
 +        if (err < 0) {
-+            s->init_error = err;
++            s->fatal_error = err;
 +            av_frame_free(&in);
 +            return err;
 +        }
@@ -2301,7 +2494,8 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +        return err;
 +    }
 +
-+    err = check_frame_views(ctx, out);
++    err = check_frame_pool(ctx, out, &s->out_pool_check,
++                           VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT);
 +    if (err >= 0)
 +        err = exec_filter(s, in, out);
 +    if (err < 0) {
@@ -2316,24 +2510,26 @@ index 0000000000000000000000000000000000000000..ad0d7b9683db35cd6b2382794d64b6ea
 +}
 +
 +/* Apply a runtime command and recompute the lookup tables if the filter is initialized;
-+ * return the stored error after a failed initialization or resize. */
++ * return the stored error if the filter is no longer usable. */
 +static int process_command(AVFilterContext *ctx, const char *cmd, const char *args,
 +                           char *res, int res_len, int flags)
 +{
 +    HQDN3DVulkanContext *s = ctx->priv;
++    double old_strength[FF_ARRAY_ELEMS(s->strength)];
 +    int ret;
 +
-+    if (s->init_error < 0)
-+        return s->init_error;
++    if (s->fatal_error < 0)
++        return s->fatal_error;
 +
++    memcpy(old_strength, s->strength, sizeof(old_strength));
 +    ret = ff_filter_process_command(ctx, cmd, args, res, res_len, flags);
-+    if (ret < 0)
++    if (ret < 0 || !s->initialized)
 +        return ret;
 +
-+    if (s->initialized)
-+        return calc_coefs(ctx);
-+
-+    return 0;
++    ret = calc_coefs(ctx);
++    if (ret < 0)
++        memcpy(s->strength, old_strength, sizeof(old_strength));
++    return ret;
 +}
 +
 +#define OFFSET(x) offsetof(HQDN3DVulkanContext, x)
@@ -2799,25 +2995,101 @@ index 0000000000000000000000000000000000000000..7aec109fff49c3dcec9d8f21c2c77d12
 +            process_planar_spatial(x);
 +    }
 +}
+diff --git a/libavutil/hwcontext_vulkan.c b/libavutil/hwcontext_vulkan.c
+index eaddf7a28db63cf69eb5fbc3c893d4c75e6336fb..e3023cf2d292c31941c590d056f30a7443047c30 100644
+--- a/libavutil/hwcontext_vulkan.c
++++ b/libavutil/hwcontext_vulkan.c
+@@ -225,6 +225,8 @@ typedef struct AVVkFrameInternal {
+      * re-signaled each time via a submit in vulkan_map_to_drm. */
+     VkSemaphore drm_sync_sem;
+ 
++    int imported_from_drm;
++
+ #if CONFIG_CUDA
+     /* Importing external memory into CUDA is expensive, so cache the import
+      * until the CUDA context changes. */
+@@ -3619,6 +3621,7 @@ static int vulkan_map_from_drm_frame_desc(AVHWFramesContext *hwfc, AVVkFrame **f
+     }
+ 
+     f->tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++    f->internal->imported_from_drm = 1;
+ 
+     for (int i = 0; i < desc->nb_layers; i++) {
+         const int planes = desc->layers[i].nb_planes;
+@@ -5414,6 +5417,11 @@ static int vulkan_frames_derive_to(AVHWFramesContext *dst_fc,
+     return vulkan_frames_init(dst_fc);
+ }
+ 
++int avpriv_vk_frame_is_drm_import(const AVVkFrame *f)
++{
++    return f->internal && f->internal->imported_from_drm;
++}
++
+ AVVkFrame *av_vk_frame_alloc(void)
+ {
+     int err;
+diff --git a/libavutil/vulkan.c b/libavutil/vulkan.c
+index 361b17ef65c8eb60df7339b92fce764b6ce419b0..e4b9b7b7e27d34f7bbe57a5732d420b6e118a85e 100644
+--- a/libavutil/vulkan.c
++++ b/libavutil/vulkan.c
+@@ -2111,7 +2111,8 @@ int ff_vk_create_imageview(FFVulkanContext *s,
+         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+         .usage = vkfc->usage &
+                  (~(VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR |
+-                    VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR)),
++                    VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR |
++                    VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR)),
+     };
+     VkImageViewCreateInfo view_create_info = {
+         .sType      = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+@@ -2166,7 +2167,8 @@ int ff_vk_create_imageviews_fmt(FFVulkanContext *s, FFVkExecContext *e,
+             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+             .usage = vkfc->usage &
+                      (~(VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR |
+-                        VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR)),
++                        VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR |
++                        VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR)),
+         };
+         VkImageViewCreateInfo view_create_info = {
+             .sType      = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+diff --git a/libavutil/vulkan.h b/libavutil/vulkan.h
+index 1b92e6a4b2e0e0e3734b9068213438511b3e1628..304b953d8a71b6c15cf893523f8d47e6fd0d3814 100644
+--- a/libavutil/vulkan.h
++++ b/libavutil/vulkan.h
+@@ -551,6 +551,9 @@ int ff_vk_exec_mirror_sem_value(FFVulkanContext *s, FFVkExecContext *e,
+                                 AVFrame *f);
+ void ff_vk_exec_discard(FFVulkanContext *s, FFVkExecContext *e);
+ 
++/* Whether libavutil imported the frame through the immutable DMA-BUF path. */
++int avpriv_vk_frame_is_drm_import(const AVVkFrame *f);
++
+ /**
+  * Create a single imageview for a given plane.
+  */
 diff --git a/tests/fate/hw.mak b/tests/fate/hw.mak
-index 3f50ec73f42e365fa4cd8511dc0efa99247b7428..031cfe97f840fdcf02c43f1aae63b8498b55afa2 100644
+index 3f50ec73f42e365fa4cd8511dc0efa99247b7428..f49d87c4f352bbccf277a6aaf261f96fc2f41a9a 100644
 --- a/tests/fate/hw.mak
 +++ b/tests/fate/hw.mak
-@@ -9,4 +9,8 @@ fate-hwcontext-cuda: CMD = run libavutil/tests/hwcontext_cuda$(EXESUF)
+@@ -9,4 +9,13 @@ fate-hwcontext-cuda: CMD = run libavutil/tests/hwcontext_cuda$(EXESUF)
  fate-hwcontext-cuda: CMP = grep
  fate-hwcontext-cuda: REF = ^\(source reuse checksum: 178f1010\|No CUDA device available, skipping\.\)$$
  
-+FATE_HW-$(call ALLYES, HQDN3D_VULKAN_FILTER HQDN3D_FILTER) += fate-filter-hqdn3d-vulkan
++FATE_HW-$(call ALLYES, HQDN3D_VULKAN_FILTER HQDN3D_FILTER) += fate-filter-hqdn3d-vulkan fate-filter-hqdn3d-vulkan-device
 +fate-filter-hqdn3d-vulkan: libavfilter/tests/hqdn3d_vulkan$(EXESUF)
-+fate-filter-hqdn3d-vulkan: CMD = run libavfilter/tests/hqdn3d_vulkan$(EXESUF)
++fate-filter-hqdn3d-vulkan: CMD = run libavfilter/tests/hqdn3d_vulkan$(EXESUF) --compare-only
++
++fate-filter-hqdn3d-vulkan-device: libavfilter/tests/hqdn3d_vulkan$(EXESUF)
++fate-filter-hqdn3d-vulkan-device: CMD = run libavfilter/tests/hqdn3d_vulkan$(EXESUF) --device-only 1>&2
++fate-filter-hqdn3d-vulkan-device: CMP = grep
++fate-filter-hqdn3d-vulkan-device: REF = ^dev 160 96 yuv420p \(refused EINVAL\|skipped\)$$
 +
  FATE_HW-$(CONFIG_AVUTIL) += $(FATE_HWCONTEXT)
 diff --git a/tests/ref/fate/filter-hqdn3d-vulkan b/tests/ref/fate/filter-hqdn3d-vulkan
 new file mode 100644
-index 0000000000000000000000000000000000000000..acd77334243c23508942e547d3633259126ffe35
+index 0000000000000000000000000000000000000000..fbd5e71c796b405108931ca2fdaab51b1c68787a
 --- /dev/null
 +++ b/tests/ref/fate/filter-hqdn3d-vulkan
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,22 @@
 +0 128 72 same
 +1 128 72 same
 +2 128 72 same
@@ -2839,3 +3111,4 @@ index 0000000000000000000000000000000000000000..acd77334243c23508942e547d3633259
 +p012 2 min 65520 max 65520 low 0
 +neg 0 2 2 same luma 0 0 0 0
 +neg 1 2 2 same luma 4095 4095 65535 0
++upper 0 2 2 same luma 1000 1022 1000 1021

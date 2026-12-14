@@ -31,10 +31,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  3 files changed, 390 insertions(+), 76 deletions(-)
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 90de9a82d18a180bedc1518273104106f99b2215..d5c842af273f9af79b6cde37d5f4e0a4ece43a92 100644
+index 2783fc5c99fe3ea1049de4dd912a5f0f32f3c925..87e93f0090d2c28031a6e960396ec58830a8669f 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -29412,12 +29412,36 @@ the maximum average light level.
+@@ -29418,12 +29418,36 @@ the maximum average light level.
  It is ignored for HDR-to-SDR tone-mapping, and optional for HDR-to-HDR
  tone-mapping.
  

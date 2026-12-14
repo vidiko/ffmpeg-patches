@@ -51,10 +51,10 @@ index f8e76494e1fa00e7f390cc8b9520217bcafe9d5a..99d3818db2c297a7eb0fb1c230c47c5b
  iccdetect_filter_deps="lcms2"
  iccgen_filter_deps="lcms2"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index cc9bfab5a92dc8170d543c962367839254cb5e2c..caae5e48526d14443f4fbe94820eb1a622539d91 100644
+index 8fd83433fd22f5743f023e52d271dff258932561..092438a72cf376d7e7f43a7087707b3d09b429b0 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -27910,6 +27910,38 @@ JPEG (full) range
+@@ -27918,6 +27918,38 @@ JPEG (full) range
  
  @end table
  

@@ -18,10 +18,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  3 files changed, 25 insertions(+), 6 deletions(-)
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index b6b08ee607c51841b590dac1c68bec886bd192bf..977db7832000312d4e95ca5cdd728e90eb1fe25a 100644
+index 8f6f0ddcfdf6458dce099c3a825478d2037a1020..0014ff6868cde31eac147db29074ba5992a2fef0 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -29135,8 +29135,10 @@ It accepts the following parameters:
+@@ -29143,8 +29143,10 @@ It accepts the following parameters:
  Specify the tone-mapping operator to be used. Same as tonemap option in @ref{tonemap}.
  With @code{bt2408_hable}, the output is in BT.709 primaries whatever
  @option{primaries} says, the options @option{param}, @option{desat} and

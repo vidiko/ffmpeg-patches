@@ -95,10 +95,10 @@ index 3e375b63bf52d5e0280d411238155c8408eca928..f8e76494e1fa00e7f390cc8b9520217b
  iccgen_filter_deps="lcms2"
  identity_filter_select="scene_sad"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 33d28b5de88f19803fb211ce30482f6b0f4303b4..cc9bfab5a92dc8170d543c962367839254cb5e2c 100644
+index c6bc66c0f8a41c4b62fa7847ed0762b3c67e2939..8fd83433fd22f5743f023e52d271dff258932561 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -30126,6 +30126,55 @@ which sets to use the same value as @var{size}.
+@@ -30134,6 +30134,55 @@ which sets to use the same value as @var{size}.
  
  @end table
  

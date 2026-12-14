@@ -41,10 +41,10 @@ index f5e1fbb71b0ab60c1442d6a4904767c353c2f1c8..3e375b63bf52d5e0280d411238155c84
  transpose_vaapi_filter_deps="vaapi VAProcPipelineCaps_rotation_flags"
  transpose_vt_filter_deps="videotoolbox VTPixelRotationSessionCreate"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index d5c842af273f9af79b6cde37d5f4e0a4ece43a92..ffab5e48b1ecb6d253e9d12c9b4dd88858ec7657 100644
+index 87e93f0090d2c28031a6e960396ec58830a8669f..05d6830d77f91496f55130c5c7a91013fea324e3 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -30141,6 +30141,41 @@ Default value is @code{0}.
+@@ -30147,6 +30147,41 @@ Default value is @code{0}.
  
  @end table
  

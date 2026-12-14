@@ -47,10 +47,10 @@ index 5f8d8063269a3b703070c03bb269919cf2af8ecf..7a7afe64b45e668a6b1e7ff4c396d885
  iccdetect_filter_deps="lcms2"
  iccgen_filter_deps="lcms2"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 59fbc1f9676f4be715562272850dd908aa0d6d59..9b5b3fdefb94ddef7168afc1d4492fcd0f36d697 100644
+index 52f8c2365da9f501fa0c2dc6b9e6dbc0592ce2e4..b6b612e610bc0de955d24c6ac9782fad868107cd 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -29814,6 +29814,39 @@ VideoToolbox filter depends on VideoToolbox framework, and is auto detected
+@@ -29822,6 +29822,39 @@ VideoToolbox filter depends on VideoToolbox framework, and is auto detected
  when building ffmpeg for an Apple platform such as macOS. Add
  @code{--enable-videotoolbox} to configure if autodetect is disabled.
  

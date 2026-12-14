@@ -47,10 +47,10 @@ index 99d3818db2c297a7eb0fb1c230c47c5b8221b96d..5f8d8063269a3b703070c03bb269919c
  iccdetect_filter_deps="lcms2"
  iccgen_filter_deps="lcms2"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index caae5e48526d14443f4fbe94820eb1a622539d91..59fbc1f9676f4be715562272850dd908aa0d6d59 100644
+index 092438a72cf376d7e7f43a7087707b3d09b429b0..52f8c2365da9f501fa0c2dc6b9e6dbc0592ce2e4 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -28730,6 +28730,39 @@ Apply dilation filter with threshold0 set to 30, threshold1 set 40, threshold2 s
+@@ -28738,6 +28738,39 @@ Apply dilation filter with threshold0 set to 30, threshold1 set 40, threshold2 s
  @end example
  @end itemize
  

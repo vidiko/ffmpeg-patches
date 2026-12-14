@@ -31,10 +31,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  create mode 100644 libavfilter/opencl/bt2408_hable.cl
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 95c6ec12584dc12ccf57806d178e537d5de07053..90de9a82d18a180bedc1518273104106f99b2215 100644
+index 61b5b0a5b380c5c79d5043ebd2ee316e56a7fb0f..2783fc5c99fe3ea1049de4dd912a5f0f32f3c925 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -29023,6 +29023,10 @@ It accepts the following parameters:
+@@ -29029,6 +29029,10 @@ It accepts the following parameters:
  @table @option
  @item tonemap
  Specify the tone-mapping operator to be used. Same as tonemap option in @ref{tonemap}.
@@ -45,7 +45,7 @@ index 95c6ec12584dc12ccf57806d178e537d5de07053..90de9a82d18a180bedc1518273104106
  
  @item param
  Tune the tone mapping algorithm. same as param option in @ref{tonemap}.
-@@ -29107,6 +29111,11 @@ Convert HDR(PQ/HLG) video to bt2020-transfer-characteristic p010 format using li
+@@ -29113,6 +29117,11 @@ Convert HDR(PQ/HLG) video to bt2020-transfer-characteristic p010 format using li
  @example
  -i INPUT -vf "format=p010,hwupload,tonemap_opencl=t=bt2020:tonemap=linear:format=p010,hwdownload,format=p010" OUTPUT
  @end example

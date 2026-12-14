@@ -17,10 +17,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  3 files changed, 23 insertions(+), 3 deletions(-)
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 977db7832000312d4e95ca5cdd728e90eb1fe25a..664e1ce8c466650959f9baebe6c105f07c5fb398 100644
+index 0014ff6868cde31eac147db29074ba5992a2fef0..2dcb5c98a3c3dbff1a0204ca41abbd8f9dd86a61 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -29547,7 +29547,9 @@ and @option{matrix} say; @option{format} must be an 8-bit RGB format such as
+@@ -29555,7 +29555,9 @@ and @option{matrix} say; @option{format} must be an 8-bit RGB format such as
  
  @item peak
  Override the signal peak for @code{tonemap=bt2408_hable}, in units of

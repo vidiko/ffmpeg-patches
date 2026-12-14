@@ -26,10 +26,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  create mode 100644 libavfilter/vulkan/tonemap_peak.comp.glsl
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index ef920f876f7ba8734433d267406f88bf4b1cb9a6..e402c907fe1c718c86599078aea7670a197f130b 100644
+index 92c95613e81c302f9ed93237ea168bb384f35da0..7766f632e9bb5c4866be6d292d8c9475c87c6817 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -30184,6 +30184,29 @@ ITU-R BT.2408 tone mapping with Hable curve on IPT intensity.
+@@ -30192,6 +30192,29 @@ ITU-R BT.2408 tone mapping with Hable curve on IPT intensity.
  Signal peak override, in units of 100 cd/m^2 (nits / 100). Default is @code{0},
  which means the peak is determined from frame metadata.
  

@@ -30,6 +30,18 @@ exceptions:
     path: "tests/fixtures/libvmaf_cuda/vf_libvmaf.c"
     reason: "category A, 90 days: pinned FFmpeg excerpt without includes, read only through the mocked-driver harness in tests/test_libvmaf_patches.py that includes it after the CUDA stubs"
     expires: "2027-02-01"
+  - rule: "clang-tidy-coverage"
+    path: "tests/fixtures/sibling_site/base.c"
+    reason: "category A, 90 days: pinned FFmpeg libavutil/vulkan.c excerpt (base state of pull 25879) without includes, read as text by tests/test_sweep_sibling_site.py and never compiled"
+    expires: "2027-03-10"
+  - rule: "clang-tidy-coverage"
+    path: "tests/fixtures/sibling_site/view_fix.c"
+    reason: "category A, 90 days: pinned FFmpeg libavutil/vulkan.c excerpt (view fix state of pull 25879) without includes, read as text by tests/test_sweep_sibling_site.py and never compiled"
+    expires: "2027-03-10"
+  - rule: "clang-tidy-coverage"
+    path: "tests/fixtures/sibling_site/fold.c"
+    reason: "category A, 90 days: pinned FFmpeg libavutil/vulkan.c excerpt (fold state of pull 25879) without includes, read as text by tests/test_sweep_sibling_site.py and never compiled"
+    expires: "2027-03-10"
 register:
   sources:
     expected: 13

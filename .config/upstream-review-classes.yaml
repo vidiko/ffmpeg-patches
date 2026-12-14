@@ -347,3 +347,10 @@ classes:
   - 25875
   definition: AV1 encoder wrapper constructs its 8-segment delta-q palette from value span instead of distinct-value count, or omits the downward-search ordering needed by older SVT-AV1.
   question: Does the AV1 delta-q palette use distinct-value counts and preserve downward-search ordering for older SVT-AV1?
+- id: sibling-site-miss
+  hits: 2
+  pull_requests:
+  - 25879
+  definition: A fix changes one copy of code that also stands unchanged elsewhere in the same file, such as one of two helpers sharing a usage mask, or one of two loaders sharing a mask step.
+  question: Does every unchanged copy of a changed hunk in the same file need the same change?
+  check: variant-sweep:sibling-site

@@ -923,6 +923,142 @@ NEGATED_STATUS_FIXTURE = (
 )
 
 
+WHOLE_LIST_SCAN_FIXTURE = """# SPDX-License-Identifier: EUPL-1.2
+\"\"\"Fixture functions for whole-list-scan-per-item testing.\"\"\"
+
+import re
+from bisect import bisect_right
+
+P = re.compile(r"`[^`]+`")
+Q = re.compile(r"Never run[^.;]*")
+
+
+def case_flagged_prefix_comprehension(text):
+    \"\"\"Flag the pre-fix containment filter from pull request 417.\"\"\"
+    clauses = list(Q.finditer(text))
+    return [
+        match
+        for match in P.finditer(text)
+        if not any(
+            clause.start() <= match.start() and match.end() <= clause.end() for clause in clauses
+        )
+    ]
+
+
+def case_flagged_for_loop_any(text):
+    \"\"\"Flag a containment scan in a for statement.\"\"\"
+    clauses = list(Q.finditer(text))
+    outside = []
+    for m in P.finditer(text):
+        if any(c.start() <= m.start() and m.end() <= c.end() for c in clauses):
+            continue
+        outside.append(m)
+    return outside
+
+
+def case_flagged_all_with_spans(text):
+    \"\"\"Flag an all scan over position pairs.\"\"\"
+    spans = [m.span() for m in Q.finditer(text)]
+    return [m for m in P.finditer(text) if all(not (s[0] <= m.start() < s[1]) for s in spans)]
+
+
+def case_flagged_set_comprehension(text):
+    \"\"\"Flag a containment scan in a set comprehension filter.\"\"\"
+    clauses = list(Q.finditer(text))
+    return {
+        m for m in P.finditer(text)
+        if not any(c.start() <= m.start() and m.end() <= c.end() for c in clauses)
+    }
+
+
+def case_flagged_generator_body(text):
+    \"\"\"Flag a scan in the yielded expression of a generator.\"\"\"
+    clauses = list(Q.finditer(text))
+    return (any(c.span() == m.span() for c in clauses) for m in P.finditer(text))
+
+
+def case_flagged_position_pairs(offsets, spans):
+    \"\"\"Flag positional subscripts without requiring a match object.\"\"\"
+    return [any(s[0] <= offset < s[1] for s in spans) for offset in offsets]
+
+
+def case_clean_bisect(text):
+    \"\"\"Use sorted clause ends to find the candidate containment interval.\"\"\"
+    clauses = [m.span() for m in Q.finditer(text)]
+    spans = list(P.finditer(text))
+    if not clauses:
+        return spans
+    clause_ends = [end for _start, end in clauses]
+    outside = []
+    for m in spans:
+        index = bisect_right(clause_ends, m.start())
+        inside = (
+            index < len(clauses)
+            and clauses[index][0] <= m.start()
+            and m.end() <= clauses[index][1]
+        )
+        if not inside:
+            outside.append(m)
+    return outside
+
+
+def case_clean_ordered_pass(text):
+    \"\"\"Advance one clause index as match positions increase.\"\"\"
+    clauses = [m.span() for m in Q.finditer(text)]
+    index = 0
+    outside = []
+    for m in P.finditer(text):
+        while index < len(clauses) and clauses[index][1] <= m.start():
+            index += 1
+        inside = (
+            index < len(clauses)
+            and clauses[index][0] <= m.start()
+            and m.end() <= clauses[index][1]
+        )
+        if not inside:
+            outside.append(m)
+    return outside
+
+
+def case_clean_literal_words(text):
+    \"\"\"Allow a small literal tuple of words.\"\"\"
+    return [m for m in P.finditer(text) if any(m.group(0) == w for w in ("a", "b"))]
+
+
+def case_clean_literal_positions(text):
+    \"\"\"Allow a fixed-size literal position list.\"\"\"
+    return [m for m in P.finditer(text) if any(m.start() == pos for pos in [0, 1])]
+
+
+def case_clean_no_positions(items):
+    \"\"\"Allow comparisons with no position access.\"\"\"
+    names = ["a", "b"]
+    return [x for x in items if any(x == y for y in names)]
+
+
+def case_clean_no_outer_read(text):
+    \"\"\"Allow an inner predicate that does not read the outer target.\"\"\"
+    clauses = list(Q.finditer(text))
+    for m in P.finditer(text):
+        if any(c.start() > 0 for c in clauses):
+            yield m
+
+
+def case_clean_no_inner_read(matches, clauses):
+    \"\"\"Allow a predicate that never reads the scanned item.\"\"\"
+    return {m for m in matches if any(m.start() > 0 for c in clauses)}
+
+
+def case_clean_shadowed_outer_target(matches, clauses):
+    \"\"\"Allow a scan whose generator shadows the outer target.\"\"\"
+    return [m for m in matches if any(m.start() > 0 for m in clauses)]
+
+
+def case_clean_scan_in_outer_iterable(m, clauses, matches):
+    \"\"\"Allow a scan evaluated once to choose the outer iterable.\"\"\"
+    return [m for m in (matches if any(c.start() == m.start() for c in clauses) else ())]
+"""
+
 ARGPARSE_SEPARATED_HYPHEN_VALUE_FIXTURE = '''\
 def case_flagged_call():
     """A separate dash-leading value is a positional call argument."""
@@ -1423,6 +1559,13 @@ class SemgrepRulesTest(unittest.TestCase):
                 INHERITED_ATTRIBUTE_FIXTURE, "subclass-init-overwrites-base-attribute"
             ),
             _expected_flagged(INHERITED_ATTRIBUTE_FIXTURE),
+        )
+
+    def test_whole_list_scan_per_item_rule(self) -> None:
+        """Flag whole-list position scans repeated for each outer item."""
+        self.assertEqual(
+            _flagged_in_fixture(WHOLE_LIST_SCAN_FIXTURE, "whole-list-scan-per-item"),
+            _expected_flagged(WHOLE_LIST_SCAN_FIXTURE),
         )
 
     def test_argparse_separated_hyphen_value_rule(self) -> None:

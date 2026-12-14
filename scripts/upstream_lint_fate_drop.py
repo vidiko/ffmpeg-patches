@@ -15,9 +15,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from itertools import pairwise
 
 MAX_RECORD_LINES = 100000
+# An option starts after a separator or quote and ends at one; drop=1 inside a file name does not.
 DROP_OPTION = re.compile(
-    r"(?<![A-Za-z0-9_])(?:discard|drop)="
-    r"(?:(['\"])(?:1|true|yes|on)\1|(?:1|true|yes|on)(?![A-Za-z0-9_]))"
+    r"(?<![^\s:='\"])(?<!-i )(?:discard|drop)="
+    r"(?:(['\"])(?:1|true|yes|on)\1|(?:1|true|yes|on))(?=$|[\s:,;\[\]'\"\\])"
 )
 PROBE_RECORD = re.compile(r"(?:^|\|)pts=(-?\d+)(?=\||$)")
 FRAMECRC_RECORD = re.compile(r"^0,\s*-?\d+,\s*(-?\d+),")

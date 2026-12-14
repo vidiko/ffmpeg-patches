@@ -139,6 +139,21 @@ class RecordTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
 
+    def test_drop_mode_ignores_option_text_in_file_names(self) -> None:
+        """Input names holding drop=1 or drop=0 enable nothing; a real option beside one does."""
+        for value in ("1", "0"):
+            for name in (
+                f"framecrc -i $(TARGET_PATH)/tests/data/drop={value}.nut",
+                f"framecrc -i drop={value}.nut",
+                f"framecrc -i drop={value}",
+                f"framecrc -i tests/data/drop={value} -c copy",
+                f"framecrc -f lavfi -i movie=drop={value}.nut",
+            ):
+                with self.subTest(command=name):
+                    self.assertFalse(upstream_lint_fate_drop.drop_mode([name]))
+                    used = f'{name} -vf "find_rect=o.pgm:drop=1,scale"'
+                    self.assertTrue(upstream_lint_fate_drop.drop_mode([used]))
+
 
 class FindingsTest(unittest.TestCase):
     """Decide the change-level finding from drop-mode references."""

@@ -926,8 +926,10 @@ def _inline_twin_node(raw: bytes, scan: _Scan) -> tuple[Any, bytes] | None:
         scan.refusal = dup_refusal
         return None
     twin_raw = strip_descriptor_tail_marks(rewritten)
-    twin_root = bash_parser().parse(twin_raw).root_node
-    hit = _unterminated_heredoc_refusal(twin_root, twin_raw)
+    parsed = bash_parser().parse(twin_raw)
+    twin_root = parsed.root_node
+    hit = _unrepaired_merge_hit(parsed, twin_raw)
+    hit = hit if hit is not None else _unterminated_heredoc_refusal(twin_root, twin_raw)
     if hit is not None:
         scan.refusal = hit
         return None
@@ -1592,7 +1594,10 @@ def _probe_clean_redirect_target(
         suppress_fd_tail_allow=True,
     )
     scan = _Scan(context, probe, dir_changed=context.directory_changed)
-    root = parser.parse(raw).root_node
+    parsed = parser.parse(raw)
+    root = parsed.root_node
+    if _unrepaired_merge_hit(parsed, raw) is not None:
+        return False
     if _unterminated_heredoc_refusal(root, raw) is not None:
         return False
     if descriptor_tail_mark_count(raw) > 1:
@@ -1644,8 +1649,10 @@ def _descriptor_plain_twin_refusal(
             suppress_fd_tail_allow=True,
         )
         scan = _Scan(twin_context, probe, dir_changed=context.directory_changed)
-        root = parser.parse(twin_raw).root_node
-        prelude = _unterminated_heredoc_refusal(root, twin_raw)
+        parsed = parser.parse(twin_raw)
+        root = parsed.root_node
+        prelude = _unrepaired_merge_hit(parsed, twin_raw)
+        prelude = prelude or _unterminated_heredoc_refusal(root, twin_raw)
         if prelude is not None:
             reason = prelude
         else:

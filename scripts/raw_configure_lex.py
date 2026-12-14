@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import bisect
 import itertools
 import re
 import shlex
@@ -110,6 +111,12 @@ def _apply_dup_or_close(
     if is_move:
         fds.pop(src, None)
     return fds.get(0) if is_in and _dup_stdin_fd(left, src_digits) is not None else None
+
+
+def _dup_source(fds: dict[int, Any], rhs: str | bytes) -> Any | None:
+    """Return the table value a duplication copies, or None for a close or an unbound source."""
+    digits = (rhs.decode("ascii") if isinstance(rhs, bytes) else rhs).rstrip("-")
+    return fds.get(int(digits)) if digits else None
 
 
 def _apply_file_redirect(fds: dict[int, Any], left: str | bytes | None, op: str | bytes) -> None:
@@ -523,12 +530,12 @@ def _herestring_op_len(command: str, pos: int) -> int:
     return _herestring_opener(command, pos)[0]
 
 
-def _herestring_tag(prefix: str, val: str, idx: int, herestrings: dict[str, str]) -> str:
-    """Register one extracted here-string value and return its token placeholder."""
+def _herestring_tag(prefix: str, val: str, word: str, idx: int, herestrings: dict[str, str]) -> str:
+    """Register one here-string value, classed by its quoted source word; return its tag."""
     if _is_stdin_descriptor(prefix):
         tag = f"__RCG_HS_0_{idx}__"
     elif (fd := _descriptor_fd(prefix)) is not None:
-        tag = f"__RCG_HS_FD{fd}_{idx}{_word_class(val)}__"
+        tag = f"__RCG_HS_FD{fd}_{idx}{_word_class(word)}__"
         herestrings[f"__RCG_HS_0_{idx}__"] = val
     else:
         tag = f"__RCG_HS_BR_{idx}__"
@@ -563,8 +570,10 @@ def _scan_herestrings(command: str) -> tuple[str, dict[str, str], list[str]]:
         if (opener := _herestring_opener(command, pos, prepared))[0] > 0:
             pos += opener[0]
             pos += len(command[pos:]) - len(command[pos:].lstrip(" \t"))
+            start = pos
             val, pos, q_delim = _read_delim(command, pos, cmd_len)
-            tag = _herestring_tag(opener[1], val, hs_count, herestrings)
+            word = command[start:pos]
+            tag = _herestring_tag(opener[1], val, word, hs_count, herestrings)
             hs_count += 1
             if q_delim != "'":
                 hs_to_scan.append(val)
@@ -609,6 +618,7 @@ class _Marker:
 _UNKNOWN = _Marker("descriptor binding unknown at duplication")
 _STALE = _Marker("saved here-string word may change before its duplication")
 _CONDITIONAL = _Marker("descriptor bound by an exec that may not run before its duplication")
+_READ = _Marker("saved here-string input may already be read before its duplication")
 _LEAD_WORDS = frozenset(
     (
         "if",
@@ -630,9 +640,16 @@ _LEAD_WORDS = frozenset(
 _ASSIGN_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 _FN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]*$")
 _NON_ASSIGNING = frozenset(("cat", "echo", "true", ":", "test", "[", "printf"))
+# Builtins that read the descriptor their -u option names.
+_FD_READERS = frozenset(("read", "mapfile", "readarray"))
 _ARITH_MARKS = ("$((", "$[", "((", "${")
 # printf %n stores a count in a variable: flags, width, precision and length may precede n.
 _PRINTF_N = re.compile(r"%(?:\d+\$)?[-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*)?)?[hlLqjzt]*n")
+# First characters that make the first printf word an option or leave it to brace or name expansion.
+_PRINTF_OPTION_START = frozenset("-{[*?~")
+_DROP_QUOTES = str.maketrans("", "", "'\"\\")
+# Bash expands an unquoted tilde at the start of a word or after = or a colon.
+_TILDE_START = re.compile(r"(?:^|[=:])~")
 # Reserved words that open or close a body that may run zero or more times.
 _COND_OPEN = frozenset(("if", "do"))
 _COND_CLOSE = frozenset(("fi", "done"))
@@ -680,6 +697,7 @@ class _StageState:
         self.fds: dict[int, Any] = dict(table)
         self.out: list[Any] = []
         self.words: list[str] = []
+        self.sources: list[Any] = []
         self.stripped = bytearray()
         self.refusal: str | None = None
 
@@ -703,7 +721,7 @@ class _Frame:
 def _word_class(word: str | bytes) -> str:
     """Return empty for a literal word, V for plain application names only, U otherwise."""
     text = word.decode("utf-8", "surrogateescape") if isinstance(word, bytes) else word
-    if "`" in text:
+    if "`" in text or _TILDE_START.search(text) is not None:
         return "U"
     if "$" not in text:
         return ""
@@ -738,6 +756,30 @@ def _command_words(words: list[str]) -> tuple[list[str], bool]:
     return [], assigned
 
 
+def _names_other_fd(cmd: list[str]) -> bool:
+    """Return whether a command names a descriptor to read: -u, a /dev/fd path or nested <&N."""
+    words = [word.translate(_DROP_QUOTES) for word in cmd]
+    if any("/fd/" in word or "<&" in word for word in words):
+        return True
+    return not _FD_READERS.isdisjoint(words) and any(
+        "$" in word or (word.startswith("-") and "u" in word) for word in words
+    )
+
+
+def _printf_assigns(args: list[str]) -> bool:
+    """Return whether printf may store a variable: -v, %n, or a first word known only when run."""
+    rest = args[1:] if args[:1] == ["--"] else args
+    if not rest:
+        return False
+    first = rest[0].translate(_DROP_QUOTES)
+    if "$" in first or "`" in first or (rest is args and first[:1] in _PRINTF_OPTION_START):
+        return True
+    return any(
+        word.startswith("-v") or _PRINTF_N.search(word.replace("%%", "")) is not None
+        for word in args
+    )
+
+
 def _stage_assigns(cmd: list[str], assigned: bool) -> bool:
     """Return whether one stage can assign a shell variable under the non-assigning allow-list."""
     if assigned:
@@ -746,9 +788,7 @@ def _stage_assigns(cmd: list[str], assigned: bool) -> bool:
         return False
     if cmd[0] not in _NON_ASSIGNING:
         return True
-    if cmd[0] == "printf" and any(
-        word.startswith("-v") or _PRINTF_N.search(word.replace("%%", "")) for word in cmd[1:]
-    ):
+    if cmd[0] == "printf" and _printf_assigns(cmd[1:]):
         return True
     return any(mark in word for word in cmd for mark in _ARITH_MARKS)
 
@@ -785,6 +825,22 @@ class _FdFlow:
         self.after_cond = False
         self.cond_depth = 0
         self.room = MAX_SCRIPT_BYTES
+        self.read: dict[int, Any] = {}
+
+    def table(self) -> dict[int, Any]:
+        """Return the descriptor table with every here-string a command may have read marked."""
+        return {fd: (_READ if id(val) in self.read else val) for fd, val in self.fds.items()}
+
+    def mark_read(self, cmd: list[str], stage: _StageState) -> None:
+        """Record the here-strings one stage can read: duplicated, on stdin, or named."""
+        used = list(stage.sources)
+        if cmd and cmd[0] not in _NON_ASSIGNING - {"cat"}:
+            used.append(stage.fds.get(0))
+        if _names_other_fd(cmd):
+            used.extend(stage.fds.values())
+        self.read.update(
+            (id(val), val) for val in used if val is not None and not isinstance(val, _Marker)
+        )
 
     def conditional(self) -> bool:
         """Return whether the current stage may be skipped: after && or ||, in a branch or loop."""
@@ -869,8 +925,9 @@ class _FdFlow:
         else:
             self.break_model()
 
-    def end_stage(self, words: list[str], local: dict[int, Any], kind: str) -> None:
+    def end_stage(self, stage: _StageState, kind: str) -> None:
         """Fold one finished stage into the table under the execution-context rule."""
+        words = stage.words
         lead = _leading_words(words)
         self.sub_tag = any(_SUB_TAG in word for word in words)
         self.cond_depth += sum(word in _COND_OPEN for word in lead)
@@ -880,7 +937,9 @@ class _FdFlow:
         if cmd[:1] in (["function"], ["coproc"]):
             self.break_model()
         if cmd == ["exec"]:
-            self.commit(local, kind)
+            self.commit(stage.fds, kind)
+        else:
+            self.mark_read(cmd, stage)
         if _stage_assigns(cmd, assigned):
             self.mark_assigned()
         opens = 1 if cmd[:1] == ["case"] else 0
@@ -926,7 +985,7 @@ def _drive_stages(
         stage = run(event.payload, flow)
         results.append(stage.out)
         flow.refusal = flow.refusal or stage.refusal
-        flow.end_stage(stage.words, stage.fds, event.kind)
+        flow.end_stage(stage, event.kind)
         skip = event.kind == "(" and _is_fn_def(stage.words, events, idx)
         flow.advance(event.kind, skip)
     return results
@@ -964,6 +1023,7 @@ def _step_stage_token(stage: list[str], idx: int, state: _StageState) -> int:
         state.out.extend(stage[idx : idx + 2])
         return idx + 2
     if (dmatch := _DUP_OR_CLOSE_TOK.fullmatch(tok)) is not None:
+        state.sources.append(_dup_source(state.fds, dmatch.group(3)))
         resolved = _apply_dup_or_close(state.fds, dmatch.group(1), dmatch.group(2), dmatch.group(3))
         state.out.append(_dup_token(resolved, tok, state))
         return idx + 1
@@ -974,7 +1034,7 @@ def _step_stage_token(stage: list[str], idx: int, state: _StageState) -> int:
 
 def _run_token_stage(stage: list[str], flow: _FdFlow) -> _StageState:
     """Resolve descriptor dups across one token stage against the flow table."""
-    state = _StageState(flow.fds)
+    state = _StageState(flow.table())
     idx = 0
     for _ in range(len(stage)):
         if idx >= len(stage):
@@ -1199,13 +1259,12 @@ def _line_arith_spans(line: bytes) -> list[tuple[int, int]]:
     return spans
 
 
-def _shift_allowed(line: bytes, offset: int) -> bool:
-    """Accept << at offset only when it is part of <<< or a one-line arithmetic shift."""
-    if offset + 2 < len(line) and line[offset : offset + 3] == b"<<<":
-        return True
-    if line[offset : offset + 2] != b"<<":
-        return False
-    return any(begin <= offset < end for begin, end in _line_arith_spans(line))
+def _line_arith_bounds(raw: bytes, pos: int) -> tuple[int, list[tuple[int, int]]]:
+    """Return the end of the line holding pos and its arithmetic spans as script offsets."""
+    start = raw.rfind(b"\n", 0, pos) + 1
+    end = raw.find(b"\n", pos)
+    end = len(raw) if end < 0 else end
+    return end, [(start + a, start + b) for a, b in _line_arith_spans(raw[start:end])]
 
 
 def script_blocks_fd_herestring_allowlist(raw: bytes) -> bool:
@@ -1213,21 +1272,20 @@ def script_blocks_fd_herestring_allowlist(raw: bytes) -> bool:
     if b"\r" in raw or b"\\\n" in raw or b"`" in raw:
         return True
     offset = 0
+    line_end = -1
+    spans: list[tuple[int, int]] = []
     for _ in range(4096):
         pos = raw.find(b"<<", offset)
         if pos < 0:
             break
-        line_start = raw.rfind(b"\n", 0, pos) + 1
-        line_end = raw.find(b"\n", pos)
-        if line_end < 0:
-            line_end = len(raw)
-        line = raw[line_start:line_end]
-        local = pos - line_start
-        if not _shift_allowed(line, local):
-            return True
         offset = pos + 2
-        if offset > len(raw):
-            break
+        if raw[pos : pos + 3] == b"<<<":
+            continue
+        if pos >= line_end:
+            line_end, spans = _line_arith_bounds(raw, pos)
+        near = bisect.bisect_right(spans, (pos, len(raw))) - 1
+        if near < 0 or pos >= spans[near][1]:
+            return True
     return raw.find(b"<<", offset) >= 0
 
 
@@ -1488,6 +1546,7 @@ def _step_segment_redirect(
         return word_span[1], None
     if match.group("dup") is not None:
         stage.stripped[start:end] = b" " * (end - start)
+        stage.sources.append(_dup_source(stage.fds, match.group("dup_rhs")))
         resolved = _apply_dup_or_close(
             stage.fds, match.group("dup_fd"), match.group("dup_op"), match.group("dup_rhs")
         )
@@ -1505,7 +1564,7 @@ def _step_segment_redirect(
 def _run_byte_stage(payload: tuple[bytes, bytes], flow: _FdFlow) -> _StageState:
     """Update segment descriptors in source order and replace resolved fd 0 dups with <<< word."""
     seg, masked_seg = payload
-    stage = _StageState(flow.fds)
+    stage = _StageState(flow.table())
     stage.stripped = bytearray(masked_seg)
     parts: list[bytes] = []
     cursor = 0

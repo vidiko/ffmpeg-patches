@@ -306,15 +306,24 @@ _R11_ALLOW_PROBES = (
     ("k04_body_escaped_arith_literal", "body", ': "\\$(("\necho ok\n'),
     ("k06_body_heredoc_data_one_mark", "body", "cat <<'EOF'\n3<<<x\nEOF\n"),
 )
+_READ_REASON = "saved here-string input may already be read before its duplication"
 _R11_MOVE_ROWS = (
-    ("m01", "exec 3<<<moved; cat <&3-; echo rc=$?; cat <&3 2>&1; echo rc2=$?", "moved"),
-    ("m02", "exec 3<<<moved; cat 0<&3-; cat <&3 2>&1; echo rc2=$?", "moved"),
+    (
+        "m01",
+        "exec 3<<<moved; cat <&3-; echo rc=$?; cat <&3 2>&1; echo rc2=$?",
+        _READ_REASON,
+    ),
+    (
+        "m02",
+        "exec 3<<<moved; cat 0<&3-; cat <&3 2>&1; echo rc2=$?",
+        _READ_REASON,
+    ),
     ("m03", "cat 3<<<moved 0<&3-", "moved"),
     ("m04", "cat 0<&3- 3<<<moved 2>&1; echo rc=$?", None),
     ("m05", "exec 3<<<moved; cat <&3 -; echo rc=$?", "moved"),
     ("m06", "exec 3<<<moved; exec 4<&3-; cat <&3", None),
     ("m07", "exec 3<<<moved; exec 4<&3-; cat <&4", "moved"),
-    ("m08", "exec 3<<<moved; cat 4<&3- <&4; cat <&3", "moved"),
+    ("m08", "exec 3<<<moved; cat 4<&3- <&4; cat <&3", _READ_REASON),
     ("m09", "exec 3<<<moved; cat 4<&3- <&3", None),
 )
 _R11_SPACED_ROWS = (
@@ -537,8 +546,8 @@ _R12_ARITH_ROWS = (
     (b": $(( x ) )", []),
 )
 _R12_SECOND_CAT_ROWS = (
-    ("c01", "exec 3<<<moved; cat <&3-; cat <&3", ["moved", "moved"]),
-    ("c02", "exec 3<<<moved; cat 0<&3-; cat <&3", ["moved", "moved"]),
+    ("c01", "exec 3<<<moved; cat <&3-; cat <&3", [_READ_REASON]),
+    ("c02", "exec 3<<<moved; cat 0<&3-; cat <&3", [_READ_REASON]),
     ("c03", "exec 3<<<moved; exec 0<&3-; cat <&3", [None]),
 )
 _R13_UNSTABLE_ROWS = (
@@ -1617,6 +1626,93 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
             with self.subTest(surface=surface.__name__):
                 self.assertEqual(_first(surface(command)), lex_mod._STALE.reason)
 
+    def test_printf_option_known_only_at_run_time_counts_as_assigning(self) -> None:
+        """printf assigns when its first word may become -v after expansion or quote removal."""
+        for word in ("$opt", '"$opt"', '"-v"', "\\-v", "{-v,d}", "`o`", "-v"):
+            with self.subTest(word=word):
+                self.assertTrue(lex_mod._stage_assigns(["printf", word, "d", "x"], False))
+                command = f'opt=-v; d=x; exec 3<<<"$d"; printf {word} d y; cat <&3'
+                for surface in (self._cat_stdin_from_tokens, self._cat_stdin_from_bytes):
+                    self.assertEqual(_first(surface(command)), lex_mod._STALE.reason)
+        for args in (["'%s'", "$d"], ["--", "'%s'", "$d"], ["x-v"], []):
+            with self.subTest(args=args):
+                self.assertFalse(lex_mod._stage_assigns(["printf", *args], False))
+        self.assertTrue(lex_mod._stage_assigns(["printf", "--", "$f", "d"], False))
+
+    def test_unquoted_tilde_in_a_saved_word_refuses_a_later_dup(self) -> None:
+        """HOME may change after the save; a quoted or inner tilde stays literal."""
+        rows = (
+            ("HOME=/a; exec 3<<<~; HOME=/b; cat <&3", True),
+            ("exec 3<<<~/x; cat <&3", True),
+            ("exec 3<<<a=~; cat <&3", True),
+            ("exec 3<<<'~'; cat <&3", False),
+            ('exec 3<<<"~/x"; cat <&3', False),
+            ("exec 3<<<a~b; cat <&3", False),
+        )
+        for command, refused in rows:
+            for surface in (self._cat_stdin_from_tokens, self._cat_stdin_from_bytes):
+                with self.subTest(command=command, surface=surface.__name__):
+                    found = _first(surface(command))
+                    self.assertEqual(found == lex_mod._STALE.reason, refused)
+                    self.assertIn("~" if not refused else "word", found or "")
+
+    def test_saved_input_is_unknown_after_a_command_may_read_it(self) -> None:
+        """Refuse a dup after a reader of the same here-string, in any form that shares it."""
+        refused = (
+            "exec 3<<<w; cat <&3; cat <&3",
+            "exec 3<<<w; { cat; } <&3; cat <&3",
+            "exec 3<<<w; (cat <&3); cat <&3",
+            "exec 3<<<w; cat <&3 | cat; cat <&3",
+            "exec 3<<<w; exec 4<&3; cat <&4; cat <&3",
+            "exec 3<<<w; exec 0<&3; cat; cat <&3",
+            "exec 3<<<w; read -u 3 x; cat <&3",
+            "exec 3<<<w; builtin read -ru3 x; cat <&3",
+            "exec 3<<<w; mapfile $opts x; cat <&3",
+            "exec 3<<<w; bash -c 'cat <&3'; cat <&3",
+            "exec 3<<<w; cat /dev/fd/3; cat <&3",
+        )
+        kept = (
+            "exec 3<<<w; cat <&3",
+            "exec 3<<<w; echo a; export b=1; cat f; cat <&3",
+            "exec 3<<<w; read x; ./tool -u; cat <&3",
+            "exec 3<<<w; exec 0<&3; echo a; cat <&3",
+            "exec 3<<<v; cat <&3; exec 3<<<w; cat <&3",
+            "exec 3<<<w 4<<<v; cat <&4; cat <&3",
+        )
+        for command in refused + kept:
+            for surface in (self._cat_stdin_from_tokens, self._cat_stdin_from_bytes):
+                with self.subTest(command=command, surface=surface.__name__):
+                    want = [_READ_REASON] if command in refused else "w"
+                    found = surface(command)
+                    self.assertEqual(found if command in refused else found[-1], want)
+
+    def test_parser_budget_refusal_reaches_the_twin_and_the_probe(self) -> None:
+        """Refuse a twin or redirect probe whose parse ran out of repair budget."""
+        real = body_mod.bash_parser()
+        cut = unittest.mock.Mock()
+        cut.parse = lambda raw: real.parse(raw)._replace(refusal=body_mod.REPAIR_BUDGET_REFUSAL)
+        context = self._shape_context()
+        body = 'cat 3<<<"$d"\n'
+        scan = body_mod._Scan(context, BodyBudget(), dir_changed=False)
+        self.assertTrue(body_mod._probe_clean_redirect_target("y", context, BodyBudget()))
+        self.assertIsNone(body_mod._descriptor_plain_twin_refusal(body, context, BodyBudget())[0])
+        with unittest.mock.patch.object(body_mod, "bash_parser", return_value=cut):
+            self.assertFalse(body_mod._probe_clean_redirect_target("y", context, BodyBudget()))
+            reason = body_mod._descriptor_plain_twin_refusal(body, context, BodyBudget())[0]
+            self.assertIsNone(body_mod._inline_twin_node(body.encode(), scan))
+        self.assertIn(body_mod.REPAIR_BUDGET_REFUSAL, reason or "")
+        self.assertEqual(scan.refusal, body_mod.REPAIR_BUDGET_REFUSAL)
+
+    def test_arithmetic_spans_are_computed_once_per_line(self) -> None:
+        """Scan each line once however many shifts it holds and keep the occurrence limit."""
+        line = b": " + b"$((1<<2)) " * 100 + b"\n"
+        real = lex_mod._line_arith_spans
+        with unittest.mock.patch.object(lex_mod, "_line_arith_spans", side_effect=real) as spans:
+            self.assertFalse(lex_mod.script_blocks_fd_herestring_allowlist(line * 3))
+            self.assertEqual(spans.call_count, 3)
+            self.assertTrue(lex_mod.script_blocks_fd_herestring_allowlist(line * 41))
+        self.assertTrue(lex_mod.script_blocks_fd_herestring_allowlist(line[:-1] + b"; cat <<X\n"))
+
     def test_exec_that_may_be_skipped_is_not_committed(self) -> None:
         """An exec after && or || or inside a branch, loop or group refuses a later dup."""
         refused = (
@@ -1640,15 +1736,17 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
                     self.assertEqual(_first(surface(command)), want)
 
     def test_descriptor_rewrite_is_bounded_before_allocation(self) -> None:
-        """Copies of one long saved word past the inspection limit refuse; short copies rewrite."""
+        """A copy of a long saved word past the inspection limit refuses; short copies rewrite."""
         limit = body_mod.MAX_SCRIPT_BYTES
         word = b"x" * (limit // 2)
-        raw = b"exec 3<<<" + word + b"; cat <&3; cat <&3"
+        raw = b"exec 3<<<" + word + b"; cat <&3"
         out, refusal = lex_mod.rewrite_descriptor_dups_checked(raw)
         self.assertIsNotNone(refusal)
         self.assertIn("would exceed", str(refusal))
         self.assertLessEqual(len(out), limit)
-        out, refusal = lex_mod.rewrite_descriptor_dups_checked(b"exec 3<<<ab; cat <&3; cat <&3")
+        out, refusal = lex_mod.rewrite_descriptor_dups_checked(
+            b"exec 3<<<ab; cat <&3; exec 3<<<ab; cat <&3"
+        )
         self.assertIsNone(refusal)
         self.assertEqual(out.count(b"<<< ab"), 2)
         self.assertEqual(lex_mod.MAX_SCRIPT_BYTES, limit)
@@ -1738,9 +1836,9 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
         self.assertEqual(_first(self._cat_stdin_from_bytes("cat 3<<<moved <&3")), "moved")
         self.assertEqual(_first(self._cat_stdin_from_tokens("cat 3<<<moved <&3-")), "moved")
         self.assertEqual(_first(self._cat_stdin_from_bytes("cat 3<<<moved <&3-")), "moved")
-        m08_bytes = lex_mod.rewrite_descriptor_dups(b"exec 3<<<moved; cat 4<&3- <&4; cat <&3")
-        self.assertTrue(m08_bytes.endswith(b"cat <<< moved"))
-        m08_scanned, _, _ = lex_mod._scan_herestrings("exec 3<<<moved; cat 4<&3- <&4; cat <&3")
+        m08_bytes = lex_mod.rewrite_descriptor_dups(b"exec 3<<<moved; cat 4<&3- <&4")
+        self.assertTrue(m08_bytes.endswith(b"cat 4<&3- <<< moved"))
+        m08_scanned, _, _ = lex_mod._scan_herestrings("exec 3<<<moved; cat 4<&3- <&4")
         self.assertTrue((lex_mod._tokens(m08_scanned) or [""])[-1].startswith("__RCG_HS_0_"))
         for bad_dup in ("<&3x", "<&3."):
             with self.subTest(bad_dup=bad_dup):
@@ -2038,14 +2136,21 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
         opener = b"cat <<X\nx\nX\n"
         tail = b'd=x\ncat 3<<< "$d" 0<&3\n'
         cases = (
-            ("mark_count", lex_mod.descriptor_tail_mark_count, (8_000, 256_000), opener, tail),
-            ("rewrite_scripts", lex_mod.rewrite_descriptor_dups, (2_000, 32_000), opener, tail),
+            ("mark_count", lex_mod.descriptor_tail_mark_count, (8_000, 64_000), opener, tail),
+            ("rewrite_scripts", lex_mod.rewrite_descriptor_dups, (2_000, 16_000), opener, tail),
             (
                 "rewrite_redirects",
                 lex_mod.rewrite_descriptor_dups,
-                (1_000, 16_000),
+                (1_000, 8_000),
                 b"2>/dev/null ",
                 b"0<&3",
+            ),
+            (
+                "shifts_on_one_line",
+                lex_mod.script_blocks_fd_herestring_allowlist,
+                (125, 2_000),
+                b"$((1<<1)) ",
+                b"",
             ),
         )
         for name, call, (small, large), unit, end in cases:
@@ -2103,13 +2208,9 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
         self.assertIsNotNone(hit)
 
     def test_r12_move_rows_check_the_second_cat(self) -> None:
-        """Keep a temporary move from closing the descriptor for the next command."""
+        """Refuse a second reader; the first one may have used the saved input."""
         for label, command, want in _R12_SECOND_CAT_ROWS:
             with self.subTest(label=label, surface="tokens"):
                 self.assertEqual(self._cat_stdin_from_tokens(command), want)
             with self.subTest(label=label, surface="bytes"):
                 self.assertEqual(self._cat_stdin_from_bytes(command), want)
-        for label, command, want in _R11_MOVE_ROWS[:2]:
-            with self.subTest(label=label, surface="second"):
-                self.assertEqual(self._cat_stdin_from_tokens(command)[1:], [want])
-                self.assertEqual(self._cat_stdin_from_bytes(command)[1:], [want])

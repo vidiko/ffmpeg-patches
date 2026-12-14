@@ -608,6 +608,7 @@ class _Marker:
 
 _UNKNOWN = _Marker("descriptor binding unknown at duplication")
 _STALE = _Marker("saved here-string word may change before its duplication")
+_CONDITIONAL = _Marker("descriptor bound by an exec that may not run before its duplication")
 _LEAD_WORDS = frozenset(
     (
         "if",
@@ -630,16 +631,24 @@ _ASSIGN_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 _FN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.:-]*$")
 _NON_ASSIGNING = frozenset(("cat", "echo", "true", ":", "test", "[", "printf"))
 _ARITH_MARKS = ("$((", "$[", "((", "${")
+# printf %n stores a count in a variable: flags, width, precision and length may precede n.
+_PRINTF_N = re.compile(r"%(?:\d+\$)?[-+ #0']*(?:\d+|\*)?(?:\.(?:\d+|\*)?)?[hlLqjzt]*n")
+# Reserved words that open or close a body that may run zero or more times.
+_COND_OPEN = frozenset(("if", "do"))
+_COND_CLOSE = frozenset(("fi", "done"))
 _PLAIN_EXPANSION = re.compile(
     r"\$(?:\{(?=[A-Za-z0-9_]*[a-z])[A-Za-z_][A-Za-z0-9_]*\}"
     r"|(?=[A-Za-z0-9_]*[a-z])[A-Za-z_][A-Za-z0-9_]*)"
 )
 _SUB_TAG = "__RCG_SUB_"
+# Inspection byte limit, shared with raw_configure_body; also bounds a rewritten twin.
+MAX_SCRIPT_BYTES = 262144
+_TWIN_TOO_LARGE = f"descriptor rewrite would exceed {MAX_SCRIPT_BYTES} bytes"
 _TERM_KIND = {
     ";": ";",
     "\n": ";",
-    "&&": ";",
-    "||": ";",
+    "&&": "?",
+    "||": "?",
     "|": "|",
     "&": "&",
     "(": "(",
@@ -688,6 +697,7 @@ class _Frame:
         self.case_level = case_level
         self.is_fn = False
         self.assigned = False
+        self.cond = False
 
 
 def _word_class(word: str | bytes) -> str:
@@ -736,7 +746,9 @@ def _stage_assigns(cmd: list[str], assigned: bool) -> bool:
         return False
     if cmd[0] not in _NON_ASSIGNING:
         return True
-    if cmd[0] == "printf" and any(word.startswith("-v") for word in cmd[1:]):
+    if cmd[0] == "printf" and any(
+        word.startswith("-v") or _PRINTF_N.search(word.replace("%%", "")) for word in cmd[1:]
+    ):
         return True
     return any(mark in word for word in cmd for mark in _ARITH_MARKS)
 
@@ -770,6 +782,18 @@ class _FdFlow:
         self.volatile = False
         self.sub_tag = False
         self.refusal: str | None = None
+        self.after_cond = False
+        self.cond_depth = 0
+        self.room = MAX_SCRIPT_BYTES
+
+    def conditional(self) -> bool:
+        """Return whether the current stage may be skipped: after && or ||, in a branch or loop."""
+        return (
+            self.after_cond
+            or self.cond_depth > 0
+            or self.case_level > 0
+            or any(frame.cond for frame in self.frames)
+        )
 
     def isolated(self, kind: str) -> bool:
         """Return whether a stage ending in kind runs in a child of the caller."""
@@ -796,6 +820,8 @@ class _FdFlow:
         if self.after_pipe:
             new.update(dict.fromkeys(_changed_fds(self.fds, new), _UNKNOWN))
         new.update(dict.fromkeys(self.sticky, _UNKNOWN))
+        if self.conditional():
+            new.update(dict.fromkeys(_changed_fds(self.fds, new), _CONDITIONAL))
         self.fds = dict.fromkeys(new, _UNKNOWN) if self.broken else new
         self.volatile = self.volatile or any(
             isinstance(val, _Bound) and val.volatile for val in new.values()
@@ -805,6 +831,7 @@ class _FdFlow:
         """Open a group, saving the table so an isolated group can restore it."""
         frame = _Frame(closer, dict(self.fds), self.after_pipe, self.case_level)
         frame.is_fn = self.pending_fn
+        frame.cond = self.conditional()
         self.pending_fn = False
         self.frames.append(frame)
         self.after_pipe = False
@@ -846,6 +873,7 @@ class _FdFlow:
         """Fold one finished stage into the table under the execution-context rule."""
         lead = _leading_words(words)
         self.sub_tag = any(_SUB_TAG in word for word in words)
+        self.cond_depth += sum(word in _COND_OPEN for word in lead)
         for _ in range(lead.count("{")):
             self.open("}")
         cmd, assigned = _command_words(words)
@@ -859,6 +887,7 @@ class _FdFlow:
         self.case_level = max(0, self.case_level + opens - lead.count("esac"))
         for _ in range(lead.count("}")):
             self.close("}", kind)
+        self.cond_depth = max(0, self.cond_depth - sum(word in _COND_CLOSE for word in lead))
 
     def advance(self, kind: str, fn_def: bool) -> None:
         """Apply the separator that ends a stage: group open or close, pipe position."""
@@ -871,6 +900,7 @@ class _FdFlow:
             self.close(")", kind)
         else:
             self.after_pipe = kind == "|"
+        self.after_cond = kind == "?"
 
 
 def _is_fn_def(words: list[str], events: list[_Event], idx: int) -> bool:
@@ -1485,6 +1515,11 @@ def _run_byte_stage(payload: tuple[bytes, bytes], flow: _FdFlow) -> _StageState:
             continue
         scan_pos, replacement = _step_segment_redirect(seg, masked_seg, match, stage)
         if replacement is not None:
+            grow = len(replacement) - (scan_pos - match.start())
+            if grow > flow.room:
+                stage.refusal = stage.refusal or _TWIN_TOO_LARGE
+                continue
+            flow.room -= grow
             parts.append(seg[cursor : match.start()])
             parts.append(replacement)
             cursor = scan_pos
@@ -1506,6 +1541,8 @@ def _byte_sep_kind(masked: bytes, match: re.Match[bytes]) -> str | None:
         return None
     if tok in (b"(", b")"):
         return tok.decode("ascii")
+    if tok in (b"&&", b"||"):
+        return "?"
     return "|" if tok in (b"|", b"|&") else ";"
 
 
@@ -1536,6 +1573,7 @@ def rewrite_descriptor_dups_checked(raw: bytes) -> tuple[bytes, str | None]:
         return raw, None
     events = _byte_events(raw, masked)
     flow = _FdFlow(b"lastpipe" in raw or b"shopt" in raw)
+    flow.room = MAX_SCRIPT_BYTES - len(raw)
     results = _drive_stages(events, _run_byte_stage, flow)
     out = [b"".join(res) + event.sep for event, res in zip(events, results, strict=True)]
     return b"".join(out), flow.refusal

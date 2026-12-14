@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from scripts.raw_configure_lex import (
+    MAX_SCRIPT_BYTES,
     _tokens,
     collect_error_nodes,
     descriptor_tail_mark_count,
@@ -46,7 +47,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-MAX_SCRIPT_BYTES = 262144
 MAX_SCRIPT_FILES = 16
 MAX_PROGRAM_PEEKS = 1024
 MAX_BODY_NODES = 4 * MAX_SCRIPT_BYTES
@@ -605,7 +605,9 @@ class _Scan:
     syntax_roots: dict[bytes, Any] = field(default_factory=dict)
     twin_raws: set[bytes] = field(default_factory=set)
     in_twin: bool = False
-    source_reads: dict[tuple[bool, str, bool], list[list[str] | str]] = field(default_factory=dict)
+    source_reads: dict[tuple[bool, str, bool, tuple[str, ...]], list[list[str] | str]] = field(
+        default_factory=dict
+    )
     merge_refusal: str | None = None
     prepass_merge_refusal: str | None = None
 
@@ -1307,12 +1309,13 @@ def _read_source_once(
     key: tuple[str, bool],
     scan: _Scan,
 ) -> tuple[list[str] | str, bool]:
-    """Read one source statement, reusing the texts the other walk already read for it."""
-    theirs = scan.source_reads.setdefault((not scan.in_twin, *key), [])
+    """Read one source statement, reusing texts the other walk read under the same cd targets."""
+    targets = tuple(scan.cd_targets)
+    theirs = scan.source_reads.setdefault((not scan.in_twin, *key, targets), [])
     if theirs:
         return theirs.pop(0), True
     texts = reader(key[0], key[1], scan.context, scan.cd_targets)
-    scan.source_reads.setdefault((scan.in_twin, *key), []).append(texts)
+    scan.source_reads.setdefault((scan.in_twin, *key, targets), []).append(texts)
     return texts, False
 
 

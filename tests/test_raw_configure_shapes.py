@@ -322,7 +322,6 @@ _R11_SPACED_ROWS = (
     ("s02", "exec 3<<<kept; cat - 3</dev/null 0<&3 2>&1; echo rc=$?", None),
     ("s03", "cat - 3<<<kept 3 </dev/null 0<&3 2>&1", "kept"),
     ("s04", "cat - 3<<<kept 3</dev/null 0<&3 2>&1; echo rc=$?", None),
-    ("s05", "printf '[%s]' 3 </dev/null; echo", None),
 )
 _R11_FD0_ROWS = (
     ("z01", "cat 0<<<first", "first"),
@@ -453,6 +452,7 @@ _R12_ALLOW_PROBES = (
 )
 _STALE_REASON = "saved here-string word may change before its duplication"
 _UNKNOWN_REASON = "descriptor binding unknown at duplication"
+_CONDITIONAL_REASON = "descriptor bound by an exec that may not run before its duplication"
 _R12_CONTEXT_ROWS = (
     ("p01", "exec 3<<<parent; exec 3<<<stage | cat >/dev/null; cat <&3", "parent"),
     ("p02", "exec 3<<<parent; cat </dev/null | exec 3<<<stage; cat <&3", "parent"),
@@ -474,13 +474,13 @@ _R12_CONTEXT_ROWS = (
     ("l04", "exec 3<<<parent; exec 3<<<bg & wait; cat <&3", "parent"),
     ("l05", "exec 3<<<parent; x=$(exec 3<<<cs); cat <&3", "parent"),
     ("l06", "exec 3<<<parent; { exec 3<<<grp; } | cat; cat <&3", "parent"),
-    ("l07", "exec 3<<<parent; if true; then exec 3<<<if; fi; cat <&3", "if"),
-    ("l08", "exec 3<<<parent; for i in 1; do exec 3<<<loop; done; cat <&3", "loop"),
-    ("l09", "exec 3<<<parent; true && exec 3<<<and; cat <&3", "and"),
+    ("l07", "exec 3<<<parent; if true; then exec 3<<<if; fi; cat <&3", _CONDITIONAL_REASON),
+    ("l08", "exec 3<<<parent; for i in 1; do exec 3<<<loop; done; cat <&3", _CONDITIONAL_REASON),
+    ("l09", "exec 3<<<parent; true && exec 3<<<and; cat <&3", _CONDITIONAL_REASON),
     ("l10", "exec 3<<<parent; cat <(exec 3<<<ps) >/dev/null; cat <&3", "parent"),
     ("u01", "exec 3<<<a; }; cat <&3", _UNKNOWN_REASON),
     ("u02", "function g { exec 3<<<z; }; exec 3<<<a; cat <&3", _UNKNOWN_REASON),
-    ("u03", "case x in a) exec 3<<<y ;; esac; cat <&3", "y"),
+    ("u03", "case x in a) exec 3<<<y ;; esac; cat <&3", _CONDITIONAL_REASON),
     ("u04", "echo $((1+2)); exec 3<<<a; cat <&3", "a"),
 )
 _R12_SAVED_ROWS = (
@@ -567,8 +567,10 @@ _R13_STABLE_ROWS = (
 
 
 def _first(items: list[str | None]) -> str | None:
-    """Return the first stdin word of a cat list, or None when no cat was found."""
-    return items[0] if items else None
+    """Return the first stdin word of a cat list; a missing cat fails the calling test."""
+    if not items:
+        raise AssertionError("no cat stage found")
+    return items[0]
 
 
 def _best_seconds(call: Callable[[], object], repeats: int = 3) -> float:
@@ -1595,6 +1597,82 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
                 self.assertEqual(_first(self._cat_stdin_from_tokens(command)), want)
             with self.subTest(label=label, surface="bytes"):
                 self.assertEqual(_first(self._cat_stdin_from_bytes(command)), want)
+
+    def test_first_requires_a_cat_stage(self) -> None:
+        """A row expecting unresolved stdin fails when no cat stage was found at all."""
+        with self.assertRaises(AssertionError):
+            _first([])
+        self.assertIsNone(_first([None]))
+
+    def test_printf_percent_n_counts_as_assigning(self) -> None:
+        """printf assigns through %n with flags, width, precision or a position."""
+        for word in ("'%n'", "%5n", "%-n", '"%.2n"', "%1$n", "%ln", "x%n"):
+            with self.subTest(word=word):
+                self.assertTrue(lex_mod._stage_assigns(["printf", word, "d"], False))
+        for word in ("%%n", "%s", "%d", "n"):
+            with self.subTest(word=word):
+                self.assertFalse(lex_mod._stage_assigns(["printf", word, "d"], False))
+        command = "d=x; exec 3<<<\"$d\"; printf '%n' d; cat <&3"
+        for surface in (self._cat_stdin_from_tokens, self._cat_stdin_from_bytes):
+            with self.subTest(surface=surface.__name__):
+                self.assertEqual(_first(surface(command)), lex_mod._STALE.reason)
+
+    def test_exec_that_may_be_skipped_is_not_committed(self) -> None:
+        """An exec after && or || or inside a branch, loop or group refuses a later dup."""
+        refused = (
+            "exec 3<<<first; false && exec 3<<<second; cat <&3",
+            "false || exec 3<<<second; cat <&3",
+            "if false; then exec 3<<<second; fi; cat <&3",
+            "while false; do exec 3<<<second; done; cat <&3",
+            "false && { exec 3<<<second; }; cat <&3",
+        )
+        kept = (
+            ("exec 3<<<first; cat <&3 && true", "first"),
+            ("exec 3<<<first && cat <&3", "first"),
+            ("if true; then :; fi; exec 3<<<after; cat <&3", "after"),
+        )
+        for surface in (self._cat_stdin_from_tokens, self._cat_stdin_from_bytes):
+            for command in refused:
+                with self.subTest(surface=surface.__name__, command=command):
+                    self.assertEqual(_first(surface(command)), _CONDITIONAL_REASON)
+            for command, want in kept:
+                with self.subTest(surface=surface.__name__, command=command):
+                    self.assertEqual(_first(surface(command)), want)
+
+    def test_descriptor_rewrite_is_bounded_before_allocation(self) -> None:
+        """Copies of one long saved word past the inspection limit refuse; short copies rewrite."""
+        limit = body_mod.MAX_SCRIPT_BYTES
+        word = b"x" * (limit // 2)
+        raw = b"exec 3<<<" + word + b"; cat <&3; cat <&3"
+        out, refusal = lex_mod.rewrite_descriptor_dups_checked(raw)
+        self.assertIsNotNone(refusal)
+        self.assertIn("would exceed", str(refusal))
+        self.assertLessEqual(len(out), limit)
+        out, refusal = lex_mod.rewrite_descriptor_dups_checked(b"exec 3<<<ab; cat <&3; cat <&3")
+        self.assertIsNone(refusal)
+        self.assertEqual(out.count(b"<<< ab"), 2)
+        self.assertEqual(lex_mod.MAX_SCRIPT_BYTES, limit)
+
+    def test_source_read_reuse_needs_the_same_cd_targets(self) -> None:
+        """A walk reads a source again when a cd added a directory since the other walk read it."""
+        calls: list[tuple[str, ...]] = []
+
+        def reader(_operand: str, _changed: bool, _ctx: object, targets: list[str]) -> list[str]:
+            """Record the directory targets of each read."""
+            calls.append(tuple(targets))
+            return [f"text {len(calls)}"]
+
+        scan = unittest.mock.NonCallableMock(
+            source_reads={}, in_twin=False, context=None, cd_targets=["a"]
+        )
+        key = ("./lib.sh", True)
+        body_mod._read_source_once(reader, key, scan)
+        scan.cd_targets.append("b")
+        scan.in_twin = True
+        self.assertEqual(body_mod._read_source_once(reader, key, scan), (["text 2"], False))
+        scan.in_twin = False
+        self.assertEqual(body_mod._read_source_once(reader, key, scan), (["text 2"], True))
+        self.assertEqual(calls, [("a",), ("a", "b")])
 
     def test_whole_body_descriptor_marks_past_256_lines(self) -> None:
         """Count marks and reject qualification across lines beyond the former 256-line cap."""

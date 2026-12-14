@@ -4768,11 +4768,12 @@ class DocReferenceTest(unittest.TestCase):
                 self.assertEqual(len(self.findings(text, {12})), 1)
 
     def test_reference_to_external_manual_passes(self) -> None:
-        """A non-empty fourth argument makes each reference command external."""
+        """A non-empty fourth or fifth argument makes each reference command external."""
         for command in ("ref", "xref", "pxref"):
             for arguments in (
                 ",,,othermanual",
                 ",,,othermanual,Printed Manual",
+                ",,,,Printed Manual",
                 ",,libaom @option{qpfile}, othermanual ",
             ):
                 with self.subTest(command=command, arguments=arguments):
@@ -4781,9 +4782,9 @@ class DocReferenceTest(unittest.TestCase):
                     self.assertEqual(self.findings("\n".join(lines)), [])
 
     def test_reference_with_empty_manual_is_found(self) -> None:
-        """An empty fourth argument or fewer arguments keeps the reference local."""
+        """Empty manual arguments or fewer arguments keep the reference local."""
         for command in ("ref", "xref", "pxref"):
-            for arguments in ("", ",,,", ",,, ", ",,,,Printed Manual", ",,libaom @option{qpfile},"):
+            for arguments in ("", ",,,", ",,, ", ",,,,", ",,,, ", ",,libaom @option{qpfile},"):
                 with self.subTest(command=command, arguments=arguments):
                     lines = REFERENCE_TEXT.splitlines()
                     lines[10] = f"the @{command}{{libaom-av1-qpfile{arguments}}} for details."
@@ -4834,12 +4835,12 @@ class DocReferenceTest(unittest.TestCase):
         self.assertEqual(self.findings("\n".join(lines)), [])
 
     def test_reference_unclosed_empty_manual_is_found(self) -> None:
-        """An empty or whitespace-only fourth argument keeps an unclosed reference local."""
+        """Empty or whitespace-only manual arguments keep an unclosed reference local."""
         for manual in ("", " "):
             with self.subTest(manual=manual):
                 lines = REFERENCE_TEXT.splitlines()[:11]
                 lines[10] = f"the @ref{{libaom-av1-qpfile,,,{manual},"
-                lines.extend(["Printed", "Manual", "Title", "} for details."])
+                lines.extend(["", " ", "", "} for details."])
                 self.assertEqual(self.findings("\n".join(lines)), self.findings(REFERENCE_TEXT))
 
     def test_reference_unclosed_first_argument_is_found(self) -> None:
@@ -4993,6 +4994,69 @@ class DocReferenceTest(unittest.TestCase):
         self.assertEqual(
             upstream_lint.texi_sections(["a", "@section b c", "d"]), ["", "b c", "b c"]
         )
+
+    def test_cr345_i1_two_anchors_in_item(self) -> None:
+        """Two consecutive anchors inside one item both inspect the library prose after them."""
+        base = REFERENCE_TEXT.replace(
+            "@anchor{libaom-av1-qpfile}\n@item qpfile @var{filename}",
+            "@item qpfile @var{filename}\n@anchor{old-qpfile}\n@anchor{qpfile}",
+        )
+        for target in ("old-qpfile", "qpfile"):
+            with self.subTest(target=target):
+                text = base.replace("@ref{libaom-av1-qpfile,", f"@ref{{{target},")
+                self.assertEqual(len(self.findings(text, {12})), 1)
+        peer = base.replace(
+            "Read per-frame offsets; libaom reads a missing offset as 0.",
+            "Read per-frame offsets.\n@anchor{next-qpfile}\n@item cpu-used\nlibaom preset.",
+        ).replace("@ref{libaom-av1-qpfile,", "@ref{qpfile,")
+        self.assertEqual(len(self.findings(peer, {15})), 0)
+
+    def test_cr345_i2_verb_literal_spans(self) -> None:
+        """Literal @verb spans neither count as references nor start Texinfo comments."""
+        for line, expected in (
+            ("The format is described in @verb{|@ref{libaom-av1-qpfile}|}.", 0),
+            ("Use @verb{|@c example|}, in the format described for @ref{libaom-av1-qpfile}.", 1),
+        ):
+            with self.subTest(expected=expected):
+                lines = REFERENCE_TEXT.splitlines()
+                lines[10] = line
+                self.assertEqual(len(self.findings("\n".join(lines))), expected)
+
+    def test_cr345_i3_inline_item_anchor(self) -> None:
+        """An inline anchor in table-item prose associates with the open item."""
+        text = REFERENCE_TEXT.replace(
+            "@anchor{libaom-av1-qpfile}\n"
+            "@item qpfile @var{filename}\n"
+            "Read per-frame offsets; libaom reads a missing offset as 0.",
+            "@item qpfile @var{filename}\n"
+            "The @anchor{qpfile}libaom format uses one offset per line.",
+        ).replace("@ref{libaom-av1-qpfile,", "@ref{qpfile,")
+        self.assertEqual(len(self.findings(text, {10})), 1)
+        before_peer = REFERENCE_TEXT.replace(
+            "@anchor{libaom-av1-qpfile}\n"
+            "@item qpfile @var{filename}\n"
+            "Read per-frame offsets; libaom reads a missing offset as 0.",
+            "@item first\n"
+            "The @anchor{qpfile}format uses one offset per line.\n"
+            "@item qpfile @var{filename}\n"
+            "libaom reads a missing offset as 0.",
+        ).replace("@ref{libaom-av1-qpfile,", "@ref{qpfile,")
+        self.assertEqual(len(self.findings(before_peer, {12})), 0)
+
+    def test_cr345_i4_continuation_target_unclosed(self) -> None:
+        """A complete target on an added continuation line survives a close past lookahead."""
+        lines = REFERENCE_TEXT.splitlines()[:11]
+        lines[10] = "the @ref{"
+        lines.extend(
+            ["libaom-av1-qpfile,,", "libaom-av1", "@option{qpfile}", "option}.", "@end table"]
+        )
+        self.assertEqual(len(self.findings("\n".join(lines), {12})), 1)
+
+    def test_cr345_i5_printed_manual_argument(self) -> None:
+        """A non-empty fifth manual argument marks the reference external."""
+        lines = REFERENCE_TEXT.splitlines()
+        lines[10] = "the @ref{libaom-av1-qpfile,,,,Printed Manual} for details."
+        self.assertEqual(len(self.findings("\n".join(lines))), 0)
 
 
 class TestProgramTest(unittest.TestCase):

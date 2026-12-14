@@ -2770,13 +2770,13 @@ TEXI_RAW_END = re.compile(r"\s*@end\s+([A-Za-z][\w-]*)")
 TEXI_FIRST_WORD = re.compile(r"@[A-Za-z]+\{[^}]*\}\S*|\S+")
 WRAP_MIN_NEIGHBOUR = 50
 SENTENCE_END = re.compile(r"(?:[.:;!?]|@\*)\s*$")
-TEXI_ANCHOR = re.compile(r"@anchor\{([^}]+)\}")
+TEXI_ANCHOR = re.compile(r"(?<!@)((?:@@)*)@anchor\{([^}]+)\}")
 TEXI_SECTION = re.compile(r"@section\s+(.+?)\s*$")
 TEXI_CHAPTER = re.compile(
     r"@(?:chapter|unnumbered|appendix|top|part|majorheading|chapheading|centerchap)\b"
 )
 TEXI_ITEM = re.compile(r"@itemx?\b")
-TEXI_ANCHOR_METADATA = re.compile(r"@(?:anchor\{|(?:[cfkptv]|op)index(?:\s|$))")
+TEXI_ANCHOR_METADATA = re.compile(r"@(?:(?:anchor\{[^}]+\}\s*)+$|(?:[cfkptv]|op)index(?:\s|$))")
 TEXI_ITEM_END = re.compile(r"@(?:itemx?|end|section|subsection|chapter|anchor)\b")
 TEXI_ITEM_BLOCKS = (
     "example",
@@ -2794,7 +2794,7 @@ TEXI_ITEM_BLOCKS = (
     "multitable",
 )
 TEXI_REF = re.compile(r"(?<!@)(?:@@)*(?P<reference>@(?:ref|xref|pxref)\{)")
-TEXI_COMMENT = re.compile(r"(?<!@)(?:@@)*@(?:c|comment)(?=\s|$)")
+TEXI_COMMENT = re.compile(r"(?<!@)(?:@@)*(?P<comment>@(?:c|comment))(?=\s|$)")
 DEFER_WORDING = re.compile(
     r"\b(?:(?:described|documented|defined|specified|explained)\s+(?:for|in|under|by|with)"
     r"|(?:same|identical)\s+(?:format|syntax)\s+as)\b(?:(?![.!?]\s)[^;])*$",
@@ -3488,18 +3488,19 @@ def _anchor_boundary(line: str, stack: list[str]) -> bool:
     return all(name.startswith("if") for name in stack) and bool(TEXI_ITEM_END.match(line))
 
 
-def _anchor_body(lines: list[str], anchor: int | None = None) -> list[str]:
-    """Collect a bounded item body, skipping its own anchor until a peer boundary."""
+def _anchor_body(lines: list[str], anchors: frozenset[int] = frozenset()) -> list[str]:
+    """Collect a bounded item body, stripping same-item anchors until a peer boundary."""
     blocks = _texi_blocks(lines) | frozenset(TEXI_ITEM_BLOCKS)
     body: list[str] = []
     stack: list[str] = []
     for index, line in enumerate(lines[:ANCHOR_ITEM_LIMIT]):
-        if index == anchor:
+        cleaned = TEXI_ANCHOR.sub(r"\1", line) if index in anchors else line
+        if index in anchors and not cleaned.strip():
             continue
-        if _anchor_boundary(line, stack):
+        if _anchor_boundary(cleaned, stack):
             break
-        _texi_prose_line(line, blocks, stack)
-        body.append(line)
+        _texi_prose_line(cleaned, blocks, stack)
+        body.append(cleaned)
     return body
 
 
@@ -3511,21 +3512,27 @@ def _anchor_next_line(lines: list[str], start: int) -> int | None:
     return None
 
 
-def _anchor_item(lines: list[str], start: int, item: int | None = None) -> list[str]:
+def _anchor_item(
+    lines: list[str],
+    start: int,
+    item: int | None = None,
+    same: frozenset[int] = frozenset(),
+) -> list[str]:
     """Read the indexed item, preserving anchor-before-item bounds and skipping aliases."""
-    if item is not None and item > start:
-        item = None
-    next_line = _anchor_next_line(lines, start) if item is None else item
+    owner = None if item is not None and item > start else item
+    next_line = _anchor_next_line(lines, start) if owner is None else owner
     if next_line is None:
         return []
     first = next_line + 1 if TEXI_ITEM.match(lines[next_line]) else start + 1
     index = first
-    stop = (start if item is None else item) + 1 + ANCHOR_ITEM_LIMIT
+    stop = (start if owner is None else owner) + 1 + ANCHOR_ITEM_LIMIT
     for index in range(first, min(len(lines), stop)):
         if not re.match(r"@itemx\b", lines[index]):
             break
+    offsets = same or (frozenset({start}) if owner is not None else frozenset())
     return _anchor_body(
-        lines[index : index + ANCHOR_ITEM_LIMIT], start - index if item is not None else None
+        lines[index : index + ANCHOR_ITEM_LIMIT],
+        frozenset(at - index for at in offsets if at >= index),
     )
 
 
@@ -3567,8 +3574,32 @@ def _reference_context(lines: list[str], index: int, comments: set[int]) -> str:
     return " ".join(reversed(before))
 
 
+def _texi_verb_spans(line: str) -> list[tuple[int, int]]:
+    """Return half-open spans of unescaped @verb commands on one line."""
+    spans: list[tuple[int, int]] = []
+    index, limit = 0, len(line)
+    for _ in range(limit):
+        if index >= limit:
+            break
+        if line[index] != "@":
+            index += 1
+        elif line.startswith("@@", index):
+            index += 2
+        elif (verb_end := _texi_verb_end(line, index)) is not None:
+            spans.append((index, verb_end))
+            index = verb_end
+        else:
+            index += 1
+    return spans
+
+
+def _in_spans(at: int, spans: list[tuple[int, int]]) -> bool:
+    """Return whether index at falls within any half-open span."""
+    return any(start <= at < end for start, end in spans)
+
+
 def _reference_lines(lines: list[str]) -> tuple[list[str], set[int]]:
-    """Blank raw blocks and split comments once by escape parity, marking comment-only lines."""
+    """Blank raw blocks and split comments outside @verb, marking comment-only lines."""
     visible: list[str] = []
     comments: set[int] = set()
     stack: list[str] = []
@@ -3577,7 +3608,11 @@ def _reference_lines(lines: list[str]) -> tuple[list[str], set[int]]:
             _texi_raw_line(line, stack)
             visible.append("")
             continue
-        comment = TEXI_COMMENT.search(line)
+        spans = _texi_verb_spans(line)
+        comment = next(
+            (m for m in TEXI_COMMENT.finditer(line) if not _in_spans(m.start("comment"), spans)),
+            None,
+        )
         prose = line[: comment.start()] if comment else line
         if comment and not prose.strip() and not comment[0].startswith("@@"):
             comments.add(len(visible))
@@ -3589,34 +3624,64 @@ def _reference_lines(lines: list[str]) -> tuple[list[str], set[int]]:
     return visible, comments
 
 
-def _anchor_owner(lines: list[str], index: int, frame: int, items: dict[int, int]) -> int | None:
-    """Prefer an item after anchor metadata, otherwise use the open non-conditional frame."""
-    next_line = _anchor_next_line(lines, index)
-    if next_line is not None and TEXI_ITEM.match(lines[next_line]):
-        return next_line
-    return items.get(frame)
+def _anchor_owner(lines: list[str], index: int, item: int | None) -> int | None:
+    """Prefer an item after standalone anchor metadata, else use the open frame item."""
+    line = lines[index]
+    if line.startswith("@anchor{") and not TEXI_ANCHOR.sub(r"\1", line).strip():
+        next_line = _anchor_next_line(lines, index)
+        if next_line is not None and TEXI_ITEM.match(lines[next_line]):
+            return next_line
+    return item
 
 
-def _table_anchors(lines: list[str]) -> dict[str, tuple[int, int | None]]:
-    """Index anchors to following items first, otherwise their open non-conditional frame."""
+def _is_item_alias(lines: list[str], index: int, owner: int | None) -> bool:
+    """Return whether line index is a contiguous @itemx alias of owner."""
+    return (
+        owner is not None
+        and bool(re.match(r"@itemx\b", lines[index]))
+        and all(TEXI_ITEM.match(lines[at]) for at in range(owner, index))
+    )
+
+
+def _index_line_anchors(
+    lines: list[str],
+    index: int,
+    item: int | None,
+    raw: dict[str, tuple[int, int]],
+    owned: dict[int, set[int]],
+) -> None:
+    """Record all unescaped anchors outside @verb on one table line against their item."""
+    line = lines[index]
+    spans = _texi_verb_spans(line)
+    matches = [
+        match
+        for match in TEXI_ANCHOR.finditer(line)
+        if not _in_spans(match.start() + len(match[1]), spans)
+    ]
+    if matches and (owner := _anchor_owner(lines, index, item)) is not None:
+        owned.setdefault(owner, set()).add(index)
+        for match in matches:
+            raw.setdefault(match[2].strip(), (index, owner))
+
+
+def _table_anchors(lines: list[str]) -> dict[str, tuple[int, int, frozenset[int]]]:
+    """Index table anchors to following items for metadata lines, else the open item."""
     blocks = _texi_blocks(lines)
     stack: list[str] = []
     items: dict[int, int] = {}
-    anchors: dict[str, tuple[int, int | None]] = {}
+    raw: dict[str, tuple[int, int]] = {}
+    owned: dict[int, set[int]] = {}
     for index, line in enumerate(lines):
         containers = [name for name in stack if not name.startswith("if")]
         frame = len(containers)
         if containers and containers[-1] in ("table", "ftable", "vtable"):
-            if TEXI_ITEM.match(line):
+            if TEXI_ITEM.match(line) and not _is_item_alias(lines, index, items.get(frame)):
                 items[frame] = index
-            elif (match := TEXI_ANCHOR.match(line)) and (
-                item := _anchor_owner(lines, index, frame, items)
-            ) is not None:
-                anchors.setdefault(match[1].strip(), (index, item))
+            _index_line_anchors(lines, index, items.get(frame), raw, owned)
         _texi_prose_line(line, blocks, stack)
         depth = sum(not name.startswith("if") for name in stack)
         items = {frame: item for frame, item in items.items() if frame <= depth}
-    return anchors
+    return {name: (at, item, frozenset(owned[item])) for name, (at, item) in raw.items()}
 
 
 def _reference_arguments(lines: list[str], index: int, start: int) -> tuple[list[str], int]:
@@ -3626,7 +3691,8 @@ def _reference_arguments(lines: list[str], index: int, start: int) -> tuple[list
         args, closed = _texi_ref_arguments(" ".join([text, *lines[index + 1 : stop + 1]]))
         if closed:
             return args, stop + 1
-    args[0] = re.split(r"[,}]", text, maxsplit=1)[0].strip()
+    if len(args) == 1:
+        args[0] = re.split(r"[,}]", text, maxsplit=1)[0].strip()
     return args, stop + 1
 
 
@@ -3634,12 +3700,12 @@ def _item_libraries(
     lines: list[str],
     sections: list[str],
     source: int,
-    target: tuple[int, int | None],
+    target: tuple[int, int | None, frozenset[int]],
     libraries: frozenset[str],
 ) -> list[str]:
     """Match library names in the owning item body, excluding citing families."""
-    anchor, item = target
-    body = "\n".join(_anchor_item(lines, anchor, item))
+    anchor, item, same = target
+    body = "\n".join(_anchor_item(lines, anchor, item, same))
     citing = {name.split("-")[0].lower() for name in section_names(sections[source], libraries)}
     others = {
         name
@@ -3654,7 +3720,7 @@ def _item_libraries(
 
 
 def _added_references(lines: list[str], added: set[int]) -> list[tuple[int, int, list[str]]]:
-    """Collect unescaped references with an added line in each bounded span once."""
+    """Collect unescaped references outside @verb with an added line in each bounded span."""
     numbers = {
         start
         for number in added
@@ -3662,7 +3728,11 @@ def _added_references(lines: list[str], added: set[int]) -> list[tuple[int, int,
     }
     references: list[tuple[int, int, list[str]]] = []
     for number in sorted(numbers):
-        for ref in TEXI_REF.finditer(lines[number - 1]):
+        line = lines[number - 1]
+        spans = _texi_verb_spans(line)
+        for ref in TEXI_REF.finditer(line):
+            if _in_spans(ref.start("reference"), spans):
+                continue
             args, last = _reference_arguments(lines, number - 1, ref.end())
             if not added.isdisjoint(range(number, last + 1)):
                 references.append((number, ref.start("reference"), args))
@@ -3683,7 +3753,7 @@ def _reference_finding(
     for number, column, args in _added_references(lines, added):
         index = number - 1
         before = _reference_context(lines, index, comments)
-        if len(args) > 3 and args[3]:
+        if any(args[3:5]):
             continue
         target = anchors.get(args[0])
         if target is None or not sections[index]:

@@ -154,6 +154,41 @@ class CommandExpansionTest(unittest.TestCase):
                     self.assertEqual(command, f"run tests/x {before}")
                     self.assertEqual(upstream_lint_fate_refs.accepted(command, FUNCTIONS), accepted)
 
+    def test_simple_file_assignment_freezes_both_reference_spellings(self) -> None:
+        """Freeze a simple file value at its line; a recursive one follows later values."""
+        for reference in ("$(X)", "${X}"):
+            for operator, value, accepted in ((":=", "; true", False), ("=", "-n 3", True)):
+                with self.subTest(reference=reference, operator=operator):
+                    command = _expand_args(f"X = ; true\nARGS {operator} {reference}\nX = -n 3")
+                    self.assertEqual(command, f"run tests/x {value}")
+                    self.assertEqual(upstream_lint_fate_refs.accepted(command, FUNCTIONS), accepted)
+
+    def test_simple_target_assignment_reads_earlier_target_values(self) -> None:
+        """Expand a simple target value from the target's earlier assignments."""
+        cases = (
+            ("X = -n 3\nfate-t: X = ; true\nfate-t: ARGS := $(X)", "; true"),
+            ("X = -n 3\nfate-t: ARGS := $(X)\nfate-t: X = ; true", "-n 3"),
+            ("X = -n 3\nfate-u: X = ; true\nfate-t: ARGS := $(X)", "-n 3"),
+            ("X = -n\nfate-t: X += 3\nfate-t: ARGS := $(X)", "-n 3"),
+            ("X = -n 3\nfate-t: X = ; true\nfate-t: ARGS := -v\nfate-t: ARGS += ${X}", "-v ; true"),
+        )
+        for assignments, value in cases:
+            with self.subTest(assignments=assignments):
+                self.assertEqual(_expand_args(assignments), f"run tests/x {value}")
+
+    def test_simple_target_assignment_keeps_target_dependencies(self) -> None:
+        """Reject a simple value whose target or inherited file value reads an unread name."""
+        for middle in (
+            "fate-t: ALIAS := $(X)",
+            "ALIAS := $(X)\nfate-t: ALIAS += -v",
+        ):
+            with self.subTest(middle=middle):
+                command = _expand_args(
+                    f"X = -n 3\noverride X = ; true\n{middle}\nfate-t: ARGS := $(ALIAS)"
+                )
+                self.assertEqual(command, "run tests/x $(ARGS)")
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
     def test_unread_assignments_leave_references_unknown(self) -> None:
         """Reject references to names assigned outside the parser's allow-list."""
         assignments = (

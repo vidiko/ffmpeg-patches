@@ -1329,16 +1329,12 @@ def _fate_branch(conditions: list[list[FateCondition]], kind: str, line: FateLin
             conditions[-1].append(_fate_condition(FateLine(tail, line.first, line.last)))
 
 
-def _fate_freeze(
-    token: FateToken, variables: dict[str, list[FateToken]], embedded: re.Pattern[str]
-) -> FateToken:
+def _fate_freeze(token: FateToken, variables: dict[str, list[FateToken]]) -> FateToken:
     """Freeze undefined references while retaining unresolved target syntax and provenance."""
-    text = embedded.sub(
+    text = MAKE_DOLLAR.sub(
         lambda match: (
             match[0]
-            if not match[1]
-            or match[1] in variables
-            or (embedded is MAKE_DOLLAR and match[1] in HARNESS_VARIABLES)
+            if not match[1] or match[1] in variables or match[1] in HARNESS_VARIABLES
             else f"$(:={match[1]})"
         ),
         token.text,
@@ -1346,16 +1342,32 @@ def _fate_freeze(
     return FateToken(text, token.lines)
 
 
+def _fate_overlay(
+    variables: dict[str, list[FateToken]], values: dict[str, FateTargetValue]
+) -> dict[str, list[FateToken]]:
+    """Put target values over file values; an inherited append follows its file value."""
+    return variables | {
+        name: (variables.get(name, []) if value.inherit else []) + value.tokens
+        for name, value in values.items()
+    }
+
+
 def _fate_simple_value(
-    parsed: FateFile, tokens: list[FateToken], embedded: re.Pattern[str] = FATE_VARIABLE
+    parsed: FateFile, tokens: list[FateToken], values: dict[str, FateTargetValue]
 ) -> tuple[list[FateToken], frozenset[str]]:
-    """Expand a simple value now and keep the names that informed it."""
+    """Expand a simple value now, target values first, and keep the names that informed it."""
     reads: set[str] = set()
-    tokens = _fate_expand(
-        tokens, parsed.variables, parsed.overflows, embedded=embedded, reads=reads
+    variables = _fate_overlay(parsed.variables, values)
+    tokens = _fate_expand(tokens, variables, parsed.overflows, embedded=MAKE_DOLLAR, reads=reads)
+    dependencies = frozenset(reads).union(
+        *(values[name].reads for name in reads if name in values),
+        *(
+            parsed.variable_reads.get(name, ())
+            for name in reads
+            if name not in values or values[name].inherit
+        ),
     )
-    dependencies = frozenset(reads).union(*(parsed.variable_reads.get(name, ()) for name in reads))
-    return [_fate_freeze(token, parsed.variables, embedded) for token in tokens], dependencies
+    return [_fate_freeze(token, variables) for token in tokens], dependencies
 
 
 def _fate_join_value(
@@ -1378,7 +1390,7 @@ def _fate_assign(parsed: FateFile, line: FateLine, groups: tuple[str, ...]) -> N
         parsed.simple.add(name)
     tokens = _fate_tokens(value, line)
     if name in parsed.simple:
-        tokens, reads = _fate_simple_value(parsed, tokens)
+        tokens, reads = _fate_simple_value(parsed, tokens, {})
         previous_reads = parsed.variable_reads.get(name, frozenset())
         parsed.variable_reads[name] = reads | previous_reads if operator == "+=" else reads
     else:
@@ -1403,7 +1415,7 @@ def _fate_assign_target(parsed: FateFile, line: FateLine, groups: tuple[str, ...
         inherit = operator == "+=" and (previous is None or previous.inherit)
         assigned, reads = tokens, frozenset()
         if simple:
-            assigned, reads = _fate_simple_value(parsed, tokens, MAKE_DOLLAR)
+            assigned, reads = _fate_simple_value(parsed, tokens, values)
         if previous is not None:
             assigned = _fate_join_value(parsed, line, name, previous.tokens, assigned)
             reads |= previous.reads
@@ -1789,13 +1801,14 @@ def _fate_expand_command(entry: FateEntry, target: str, parsed: FateFile) -> str
         for name, tokens in parsed.variables.items()
         if name not in HARNESS_VARIABLES and name not in unavailable and name not in unread_file
     }
-    variables.update(
-        (name, (variables.get(name, []) if value.inherit else []) + value.tokens)
+    readable = {
+        name: value
         for name, value in target_values.items()
         if name not in HARNESS_VARIABLES
         and name not in unavailable
         and not (value.inherit and name in unread_file)
-    )
+    }
+    variables = _fate_overlay(variables, readable)
     tokens = _fate_expand(_fate_tokens(entry.command, entry.line), variables, embedded=MAKE_DOLLAR)
     return " ".join(token.text for token in tokens)
 

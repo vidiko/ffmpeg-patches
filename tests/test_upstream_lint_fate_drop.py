@@ -130,6 +130,15 @@ class RecordTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
 
+    def test_drop_mode_reads_quoted_values(self) -> None:
+        """Quoted on values count; quoted off values and mismatched quotes do not."""
+        for command in ("\"x,find_rect=discard='1'\"", "drop='on'", 'a:discard="true":b'):
+            with self.subTest(command=command):
+                self.assertTrue(upstream_lint_fate_drop.drop_mode([command]))
+        for command in ("discard='0'", "drop='off'", "discard='1\"", "discard='1"):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
+
 
 class FindingsTest(unittest.TestCase):
     """Decide the change-level finding from drop-mode references."""
@@ -152,6 +161,18 @@ class FindingsTest(unittest.TestCase):
         """One drop-mode reference with a late first frame clears the change."""
         refs = {"a-discard": probe_ref(1, 2), "b-discard": HEADER}
         self.assertEqual(upstream_lint_fate_drop.findings(refs, self.COMMANDS), [])
+
+    def test_every_reference_is_bounded_before_one_passes(self) -> None:
+        """An overlong reference raises whether it sorts before or after a passing one."""
+        bound = upstream_lint_fate_drop.MAX_RECORD_LINES
+        over = probe_ref(*range(bound), bound + 1)
+        passing = probe_ref(1, 2)
+        for order, refs in (
+            ("overlong after", {"a-discard": passing, "b-discard": over}),
+            ("overlong first", {"a-discard": over, "b-discard": passing}),
+        ):
+            with self.subTest(order=order), self.assertRaises(ValueError):
+                upstream_lint_fate_drop.findings(refs, self.COMMANDS)
 
     def test_no_drop_mode_reference_gives_no_finding(self) -> None:
         """References of tests without a drop option, or without a command, are out of scope."""

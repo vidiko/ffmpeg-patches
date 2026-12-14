@@ -15,7 +15,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from itertools import pairwise
 
 MAX_RECORD_LINES = 100000
-DROP_OPTION = re.compile(r"(?<![A-Za-z0-9_])(?:discard|drop)=(?:1|true|yes|on)(?![A-Za-z0-9_])")
+DROP_OPTION = re.compile(
+    r"(?<![A-Za-z0-9_])(?:discard|drop)="
+    r"(?:(['\"])(?:1|true|yes|on)\1|(?:1|true|yes|on)(?![A-Za-z0-9_]))"
+)
 PROBE_RECORD = re.compile(r"(?:^|\|)pts=(-?\d+)(?=\||$)")
 FRAMECRC_RECORD = re.compile(r"^0,\s*-?\d+,\s*(-?\d+),")
 ADVICE = (
@@ -64,6 +67,7 @@ def drop_tests(names: Iterable[str], commands: Mapping[str, Sequence[str]]) -> l
 def findings(references: Mapping[str, str], commands: Mapping[str, Sequence[str]]) -> list[str]:
     """Return one finding when changed drop-mode references never keep a frame after a drop."""
     names = drop_tests(references, commands)
-    if not names or any(keeps_after_drop(record_pts(references[name])) for name in names):
+    records = [record_pts(references[name]) for name in names]
+    if not names or any(keeps_after_drop(pts) for pts in records):
         return []
     return [", ".join(f"fate-{name}" for name in names) + f": {ADVICE}"]

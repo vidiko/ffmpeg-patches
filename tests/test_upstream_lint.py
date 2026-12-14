@@ -2023,6 +2023,34 @@ class FateDepsTest(unittest.TestCase):
             step.output,
         )
 
+    def test_top_of_file_deletion_before_multiline_mixed_target_path_passes(self) -> None:
+        """Deleting the first line keeps an unchanged CMD starting on line 1 pre-existing."""
+        for label, unchanged in (
+            (
+                "two lines",
+                (
+                    "fate-x: CMD = mkdir -p tests/data/x && \\\n"
+                    "    run $(FFMPEG) -i $(SAMPLES)/x.raw $(TARGET_PATH)/tests/data/x/out.nut\n"
+                ),
+            ),
+            (
+                "one line",
+                (
+                    "fate-x: CMD = mkdir -p tests/data/x && "
+                    "run $(FFMPEG) -i $(SAMPLES)/x.raw $(TARGET_PATH)/tests/data/x/out.nut\n"
+                ),
+            ),
+        ):
+            with self.subTest(label=label):
+                step = self.check_diff("# deleted comment\n" + unchanged, unchanged)
+                self.assertEqual(step.rc, 0, step.output)
+                self.assertNotIn("finding:", step.output)
+                self.assertIn(
+                    "pre-existing (untouched): tests/fate/x.mak:1: fate-x: "
+                    "tests/data/x named with and without $(TARGET_PATH)/",
+                    step.output,
+                )
+
     def test_target_provenance_deletion_mixed_target_path_fails(self) -> None:
         """Deleting a target override makes its reassigned mixed-root CMD a finding."""
         command = "$(TARGETS): CMD = mkdir -p tests/data/x $(TARGET_PATH)/tests/data/x\n"

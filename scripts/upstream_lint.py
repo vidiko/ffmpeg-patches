@@ -889,13 +889,13 @@ def _added_lines(patch: str) -> set[int]:
     return added
 
 
-def _deleted_lines(patch: str) -> set[int]:
-    """Map deletion-only hunks to their preceding new-file line, or 1 at top of file."""
+def _deleted_lines(patch: str, floor: int = 1) -> set[int]:
+    """Map deletion-only hunks to their preceding new-file line, at least floor at top of file."""
     deleted = set()
     for line in patch.splitlines():
         match = HUNK.match(line)
         if match and match[2] == "0":
-            deleted.add(max(1, int(match[1])))
+            deleted.add(max(floor, int(match[1])))
     return deleted
 
 
@@ -1589,7 +1589,8 @@ def _fate_check(
 ) -> FateReport:
     """Check paths against base commands and video registrations against changed lines."""
     added, deleted = changes
-    touched = added | deleted
+    # Git anchors a top-of-file deletion at 0; only the path check keeps that position.
+    touched = added | {max(1, line) for line in deleted}
     report = FateReport()
     _fate_diagnostics(path, parsed, touched, report)
     for name, variants in parsed.commands.items():
@@ -1703,7 +1704,7 @@ def _fate_deps(tree: Path, base: str, head: str) -> Step:
             )
             if sources is None and needs_sources:
                 sources = _fate_sources(_git(tree, "show", f"{head}:libavfilter/allfilters.c"))
-            changes = (_added_lines(patch), _deleted_lines(patch))
+            changes = (_added_lines(patch), _deleted_lines(patch, 0))
             old_parsed = _fate_parse(old, macros or frozenset()) if old is not None else None
             _fate_merge(report, _fate_check(name, parsed, changes, sources or {}, old_parsed))
     except (OSError, RuntimeError, ValueError) as error:

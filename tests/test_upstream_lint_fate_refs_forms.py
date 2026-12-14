@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 from itertools import product
 from pathlib import Path
 
-from scripts import upstream_lint, upstream_lint_fate_refs
+from scripts import upstream_lint_fate_refs
 from scripts.upstream_lint_fate_refs import accepted, findings
 
 FIXTURE = Path(__file__).parent / "fixtures/fate_refs/real_forms.mak"
@@ -54,11 +54,7 @@ STUB_FILES = (
     "ffprobe",
 )
 MAKE_TOKEN = re.compile(r"\$\$|\$\(([A-Za-z0-9_]+)\)")
-REAL_ASSIGNMENTS = (
-    ("fate-filter-overlay_yuv420_yuva420", "FILTER"),
-    ("fate-flac-16-fixed", "OPTS"),
-    ("fate-utvideoenc_rgba_left", "OPTS"),
-)
+FIXTURE_NAME = "tests/fate/real.mak"
 
 
 def _expand(command: str, values: Mapping[str, str]) -> str:
@@ -150,16 +146,12 @@ def _violations(checker: Callable[[str], bool]) -> dict[str, dict[int, int]]:
 
 
 def _file_commands(source: str) -> dict[str, list[str]]:
-    """Collect the command texts from a parsed FATE makefile."""
-    return upstream_lint._fate_file_commands(upstream_lint._fate_parse(source))
-
-
-def _target_value(source: str, target: str, name: str) -> str:
-    """Read one target-specific assignment from the controlled fixture."""
-    match = re.search(rf"^{re.escape(target)}:\s+{name} = (.+)$", source, re.MULTILINE)
-    if match is None:
-        raise ValueError(f"missing fixture assignment for {target}: {name}")
-    return match[1]
+    """Read the literal CMD texts of a captured FFmpeg makefile fixture."""
+    commands: dict[str, list[str]] = {}
+    for literal in upstream_lint_fate_refs.read_files({FIXTURE_NAME: source}).literals:
+        for target in literal.targets:
+            commands.setdefault(target, []).append(literal.text)
+    return commands
 
 
 @unittest.skipIf(shutil.which("sh") is None, "POSIX sh is required for the shell oracle")
@@ -200,61 +192,31 @@ class FateRefsFormsTest(unittest.TestCase):
 
     def test_real_ffmpeg_forms(self) -> None:
         """Check the three captured empty-reference commands and replay the accepted two."""
-        commands = _file_commands(FIXTURE.read_text(encoding="utf-8"))
+        source = FIXTURE.read_text(encoding="utf-8")
+        commands = _file_commands(source)
         empty_refs = ("ffmpeg-error-rate-fail", "ffmpeg-error-rate-pass", "swr-resample-realloc")
-        reports = findings(empty_refs, commands, FUNCTIONS)
+        reports = findings(empty_refs, {FIXTURE_NAME: source}, FUNCTIONS)
         self.assertEqual(len(reports), 1)
         self.assertTrue(reports[0].startswith("fate-ffmpeg-error-rate-pass: empty reference, but "))
+        self.assertIn(f"{FIXTURE_NAME}:5", reports[0])
         for target in ("fate-ffmpeg-error-rate-fail", "fate-swr-resample-realloc"):
             for command in commands[target]:
                 with self.subTest(target=target, command=command):
                     self.assertIsNone(_unsafe_verdict(command, {}))
 
     def test_real_exit_status_forms_stay_accepted(self) -> None:
-        """Keep all captured FFmpeg exit-status commands accepted after expansion."""
-        commands = _file_commands(EXIT_FIXTURE.read_text(encoding="utf-8"))
+        """Keep all captured FFmpeg exit-status commands accepted as literal lines."""
+        source = EXIT_FIXTURE.read_text(encoding="utf-8")
+        commands = _file_commands(source)
         self.assertEqual(sum(map(len, commands.values())), 13)
         for option in ("skip_threshold", "skip_factor"):
             target = f"fate-mpeg2-seq-end-{option.replace('_', '-')}"
             self.assertIn(f"-{option}", commands[target][0].split())
+        names = [target.removeprefix("fate-") for target in commands]
+        self.assertEqual(findings(names, {FIXTURE_NAME: source}, FUNCTIONS), [])
         for target, variants in commands.items():
             for command in variants:
                 with self.subTest(target=target, command=command):
                     self.assertTrue(accepted(command, FUNCTIONS))
-                    names = {name for name in MAKE_TOKEN.findall(command) if name}
-                    self.assertLessEqual(names, upstream_lint_fate_refs.HARNESS_VARIABLES)
-
-    def test_variable_values_are_expanded_before_the_check(self) -> None:
-        """Require findings for unsafe assignments and preserve the intent of accepted values."""
-        fixture = FIXTURE.read_text(encoding="utf-8")
-        source = fixture + "".join(
-            f"{target}: CMD = run tests/api/x$(EXESUF) $({name})\n"
-            for target, name in REAL_ASSIGNMENTS
-        )
-        commands = _file_commands(source)
-        for target, name in REAL_ASSIGNMENTS:
-            values = {name: _target_value(fixture, target, name)}
-            for command in commands[target]:
-                if accepted(command, FUNCTIONS):
-                    self.assertIsNone(_unsafe_verdict(command, values), target)
-
-        target_assignment = (
-            "fate-a: ARGS = ; true\nfate-a: CMD = run tests/api/x$(EXESUF) $(ARGS)\n"
-        )
-        both_scopes = (
-            "ARGS = || true\n"
-            + target_assignment
-            + "fate-b: CMD = run tests/api/x$(EXESUF) $(ARGS)\n"
-        )
-        for reference in ("$(ARGS)", "${ARGS}"):
-            with self.subTest(reference=reference):
-                unsafe_commands = _file_commands(both_scopes.replace("$(ARGS)", reference))
-                self.assertEqual(set(unsafe_commands), {"fate-a", "fate-b"})
-                reports = findings(("a", "b"), unsafe_commands, FUNCTIONS)
-                self.assertEqual([item.split(":", 1)[0] for item in reports], ["fate-a", "fate-b"])
-                self.assertEqual(unsafe_commands["fate-a"], ["run tests/api/x$(EXESUF) ; true"])
-                self.assertEqual(unsafe_commands["fate-b"], ["run tests/api/x$(EXESUF) || true"])
-        target_commands = _file_commands(target_assignment)
-        self.assertEqual(set(target_commands), {"fate-a"})
-        target_reports = findings(("a",), target_commands, FUNCTIONS)
-        self.assertEqual([item.split(":", 1)[0] for item in target_reports], ["fate-a"])
+                    references = {name for name in MAKE_TOKEN.findall(command) if name}
+                    self.assertLessEqual(references, upstream_lint_fate_refs.HARNESS_VARIABLES)

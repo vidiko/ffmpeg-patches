@@ -89,8 +89,225 @@ REVIEWED = METADATA + "".join(
 )
 
 
+class CommandExpansionTest(unittest.TestCase):
+    """Check make expansion before the empty-reference classifier runs."""
+
+    def test_target_assignment_exposes_shell_syntax(self) -> None:
+        """Expand a target assignment before checking for shell syntax."""
+        commands = _expand_commands("fate-a: ARGS = ; true", "fate-a")
+        self.assertEqual(commands["fate-a"], ["run tests/api/x$(EXESUF) ; true"])
+        self.assertFalse(upstream_lint_fate_refs.accepted(commands["fate-a"][0], FUNCTIONS))
+
+    def test_braced_target_assignment_expands(self) -> None:
+        """Check the expanded brace form for both shell syntax and plain arguments."""
+        for value, accepted in (("; true", False), ("-n 3", True)):
+            with self.subTest(value=value):
+                commands = _expand_commands(
+                    f"fate-a: ARGS = {value}", "fate-a", reference="${ARGS}"
+                )
+                self.assertEqual(commands["fate-a"], [f"run tests/api/x$(EXESUF) {value}"])
+                self.assertEqual(
+                    upstream_lint_fate_refs.accepted(commands["fate-a"][0], FUNCTIONS), accepted
+                )
+
+    def test_target_assignment_overrides_file_value_locally(self) -> None:
+        """Use the target assignment for its target and the file assignment elsewhere."""
+        assignments = "ARGS = -n 3\nTARGETS = fate-a fate-b\n$(TARGETS): ARGS := -n 7"
+        commands = _expand_commands(assignments, "fate-a", "fate-b", "fate-c")
+        self.assertEqual(
+            commands,
+            {
+                "fate-a": ["run tests/api/x$(EXESUF) -n 7"],
+                "fate-b": ["run tests/api/x$(EXESUF) -n 7"],
+                "fate-c": ["run tests/api/x$(EXESUF) -n 3"],
+            },
+        )
+
+    def test_target_assignment_appends(self) -> None:
+        """Join appended target values with one space."""
+        commands = _expand_commands("fate-a: ARGS = -n\nfate-a: ARGS += 3", "fate-a")
+        self.assertEqual(commands["fate-a"], ["run tests/api/x$(EXESUF) -n 3"])
+
+    def test_target_append_starts_from_file_value(self) -> None:
+        """Include shell syntax inherited from the file value in the check."""
+        commands = _expand_commands("ARGS = ; true\nfate-t: ARGS += -n 3", "fate-t")
+        self.assertEqual(commands["fate-t"], ["run tests/api/x$(EXESUF) ; true -n 3"])
+        self.assertFalse(upstream_lint_fate_refs.accepted(commands["fate-t"][0], FUNCTIONS))
+
+    def test_target_append_without_earlier_value(self) -> None:
+        """Use the appended value alone when the variable has no earlier value."""
+        commands = _expand_commands("fate-t: ARGS += -n 3", "fate-t")
+        self.assertEqual(commands["fate-t"], ["run tests/api/x$(EXESUF) -n 3"])
+
+    def test_target_append_uses_final_file_value(self) -> None:
+        """Append to the final file value even when it comes later."""
+        command = _expand_args("fate-t: ARGS += -n 3\nARGS = ; true")
+        self.assertEqual(command, "run tests/x ; true -n 3")
+        self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_simple_target_assignment_uses_current_file_values(self) -> None:
+        """Freeze simple assignments and their appends at their own lines."""
+        for before, after, accepted in (("; true", "-n 3", False), ("-n 3", "; true", True)):
+            for assignment in ("ARGS := $(X)", "ARGS :=\nfate-t: ARGS += $(X)"):
+                with self.subTest(before=before, assignment=assignment):
+                    command = _expand_args(f"X = {before}\nfate-t: {assignment}\nX = {after}")
+                    self.assertEqual(command, f"run tests/x {before}")
+                    self.assertEqual(upstream_lint_fate_refs.accepted(command, FUNCTIONS), accepted)
+
+    def test_unread_assignments_leave_references_unknown(self) -> None:
+        """Reject references to names assigned outside the parser's allow-list."""
+        assignments = (
+            "ARGS ?= x",
+            "ARGS != printf x",
+            "ARGS ::= x",
+            "ARGS :::= x",
+            "override ARGS = x",
+            "export ARGS = x",
+            "fate-t: ARGS ?= x",
+            "fate-t: ARGS != printf x",
+            "fate-t: private ARGS = x",
+            "fate-t: override ARGS = x",
+            "fate-t%: ARGS = x",
+            "$(TARGET): ARGS = x",
+            "define ARGS\nx\nendef",
+            "define OTHER\nARGS = x\nendef",
+            "ifdef CONFIG_X\nARGS = x\nendif",
+            "ifdef CONFIG_X\nfate-t: ARGS = x\nendif",
+        )
+        for assignment in assignments:
+            with self.subTest(assignment=assignment):
+                command = _expand_args(assignment)
+                self.assertEqual(command, "run tests/x $(ARGS)")
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_plain_assignment_and_registration_keep_value_known(self) -> None:
+        """Expand a supported file assignment with or without a registration."""
+        for registration in ("", "FATE_T-yes += fate-t"):
+            with self.subTest(registration=registration):
+                command = _expand_args(registration)
+                self.assertEqual(command, "run tests/x -n 3")
+                self.assertTrue(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_simple_target_assignment_freezes_undefined_references(self) -> None:
+        """Keep unresolved references fixed when a simple target value is read."""
+        for reference in ("$(X)", "${X}"):
+            with self.subTest(reference=reference):
+                command = _expand_args(f"fate-t: ARGS := {reference}\nX = -n 3")
+                self.assertEqual(command, "run tests/x $(:=X)")
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_simple_assignments_do_not_hide_unread_references(self) -> None:
+        """Reject unread values consumed while expanding simple assignments."""
+        for assignment in ("ARGS := $(ALIAS)", "fate-t: ARGS := $(ALIAS)"):
+            with self.subTest(assignment=assignment):
+                command = _expand_args(
+                    f"X = -n 3\noverride X = ; true\nALIAS := $(X)\n{assignment}"
+                )
+                self.assertEqual(command, "run tests/x $(ARGS)")
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_real_utvideo_brace_reference_expands(self) -> None:
+        """Expand the real utvideo options when the command has a literal target."""
+        command = (
+            "framemd5 -f image2 -c:v pgmyuv -i $(TARGET_PATH)/tests/vsynth1/%02d.pgm -c:v utvideo "
+            "-slices 1 -sws_flags +accurate_rnd+bitexact ${OPTS} -vf scale"
+        )
+        source = f"fate-utvideoenc_x: OPTS = -pred left\nfate-utvideoenc_x: CMD = {command}\n"
+        commands = upstream_lint._fate_file_commands(upstream_lint._fate_parse(source))
+        self.assertEqual(commands["fate-utvideoenc_x"], [command.replace("${OPTS}", "-pred left")])
+
+    def test_nested_assignment_resolves(self) -> None:
+        """Resolve a chain of make references before accepting plain arguments."""
+        commands = _expand_commands("ARGS = $(A)\nA = $(B)\nB = -n 3", "fate-a")
+        self.assertEqual(commands["fate-a"], ["run tests/api/x$(EXESUF) -n 3"])
+        self.assertTrue(upstream_lint_fate_refs.accepted(commands["fate-a"][0], FUNCTIONS))
+
+    def test_self_referencing_assignment_stays_bounded(self) -> None:
+        """Reject a self-referencing value that remains after the bounded passes."""
+        commands = _expand_commands("ARGS = $(A)\nA = x $(A)", "fate-a")
+        command = commands["fate-a"][0]
+        self.assertIn(" x $(A)", command)
+        self.assertLessEqual(command.split().count("x"), 8)
+        self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_only_harness_references_are_accepted(self) -> None:
+        """Reject residual make references and keep the five harness placeholders."""
+        residuals = ("$(UNRESOLVED)", "$(:=NAME)", "$(EXPANSION_OVER_BUDGET)")
+        for reference in residuals:
+            with self.subTest(reference=reference):
+                self.assertFalse(
+                    upstream_lint_fate_refs.accepted(f"run tests/api/x {reference}", FUNCTIONS)
+                )
+                self.assertFalse(
+                    upstream_lint_fate_refs.accepted(
+                        f"""ffmpeg '{reference}' ; test $$? -ne 0""", FUNCTIONS
+                    )
+                )
+        for name in ("TARGET_PATH", "TARGET_SAMPLES", "EXESUF", "PROGSSUF", "FFMPEG"):
+            with self.subTest(harness=name):
+                self.assertTrue(
+                    upstream_lint_fate_refs.accepted(f"run tests/api/x $({name})", FUNCTIONS)
+                )
+
+    def test_double_dollar_preserves_shell_substitution(self) -> None:
+        """Skip a shell substitution but inspect a make reference after an escaped dollar."""
+        command = 'ffmpeg "$$(ECHO)" ; test $$? -ne 0'
+        source = f"ECHO = false\nfate-a: CMD = {command}\n"
+        commands = upstream_lint._fate_file_commands(upstream_lint._fate_parse(source))
+        self.assertEqual(commands["fate-a"], [command])
+        self.assertTrue(
+            upstream_lint_fate_refs.accepted('ffmpeg "$$(echo x)" ; test $$? -ne 0', FUNCTIONS)
+        )
+        self.assertFalse(
+            upstream_lint_fate_refs.accepted('ffmpeg "$$$(NAME)" ; test $$? -ne 0', FUNCTIONS)
+        )
+        self.assertFalse(
+            upstream_lint_fate_refs.accepted("./$$(echo exit) ; test $$? -ne 0", FUNCTIONS)
+        )
+
+
+def _expand_commands(
+    assignments: str, *targets: str, reference: str = "$(ARGS)"
+) -> dict[str, list[str]]:
+    """Parse assignments and one test-program command per target."""
+    commands = "".join(
+        f"{target}: CMD = run tests/api/x$(EXESUF) {reference}\n" for target in targets
+    )
+    parsed = upstream_lint._fate_parse(f"{assignments}\n{commands}")
+    return upstream_lint._fate_file_commands(parsed)
+
+
+def _expand_args(assignments: str) -> str:
+    """Expand a test program command with a default file argument value."""
+    source = f"ARGS = -n 3\n{assignments}\nfate-t: CMD = run tests/x $(ARGS)\n"
+    return upstream_lint._fate_file_commands(upstream_lint._fate_parse(source))["fate-t"][0]
+
+
 class AcceptedTest(unittest.TestCase):
     """Bound the allow-list of commands whose empty reference still proves something."""
+
+    def test_residual_brace_and_single_character_references_are_rejected(self) -> None:
+        """Reject unresolved make syntax before accepting an exit-status test."""
+        for reference in ("${UNKNOWN}", "${X", "$A", "$@"):
+            with self.subTest(reference=reference):
+                command = f"ffprobe -i x {reference}; test $$? -ne 0"
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_braced_harness_paths_and_suffixes_are_accepted(self) -> None:
+        """Accept harness path and suffix placeholders in brace form."""
+        for command in (
+            "run ${TARGET_PATH}/tests/x",
+            "run tests/x${EXESUF}",
+            "${TARGET_PATH}/ffprobe${EXESUF} -i x; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
+    def test_escaped_one_character_reference_keeps_shell_verdict(self) -> None:
+        """Keep the exit-status verdict for a dollar escaped for the shell."""
+        self.assertTrue(
+            upstream_lint_fate_refs.accepted("ffprobe -i x $$A; test $$? -ne 0", FUNCTIONS)
+        )
 
     def test_test_programs_run_by_path_are_accepted(self) -> None:
         """A C test program run by path fails FATE through its exit status."""
@@ -250,7 +467,7 @@ class AcceptedTest(unittest.TestCase):
             "ffprobe -i x; test $$? -ne 0",
             "  ffmpeg -i $(TARGET_SAMPLES)/a.mkv -c:v copy -f null -; test $$? -eq 69",
             "$(TARGET_PATH)/ffprobe -i x; test $$? -ne 0",
-            'run_with_patched_temp "$(A)" "$(B)" mov; test $$? -ne 0',
+            'run_with_patched_temp "$(FFMPEG) -y" "ffprobe$(EXESUF)" mov; test $$? -ne 0',
             "tools/x$(EXESUF) a; test $$? -ne 0",
         ):
             with self.subTest(command=command):
@@ -265,7 +482,10 @@ class AcceptedTest(unittest.TestCase):
             "ffmpeg -i $(TARGET_SAMPLES)/mkv/tta.mkv -c:v copy -f null -; test $$? -eq 69",
             "ffmpeg -threads 1 -c:v libastcenc -f ktx - ;  test $$? -ne 0",
             'ffmpeg -bsf:v "jpegapp=sidecar=00000000" -f null -;  test $$? -ne 0',
-            'run_with_patched_temp "$(A)" "$(B)" mov 489 "\\0177\\0370\\0000" ; test $$? -ne 0',
+            (
+                'run_with_patched_temp "$(FFMPEG) -y" "ffprobe$(EXESUF) -v error" '
+                'mov 489 "\\0177\\0370\\0000" ; test $$? -ne 0'
+            ),
             "ffmpeg -i 'a;b' -f null -; test $$? -ne 0",
             "ffmpeg -metadata title=a\\;b -f null -; test $$? -ne 0",
             'ffmpeg -metadata "title=a\\"b;c" -f null -; test $$? -ne 0',
@@ -385,7 +605,7 @@ class FateRefsStepTest(unittest.TestCase):
             self.finding_targets(step),
             [f"fate-filter-find_rect-{name}" for name in sorted(DROPS)],
         )
-        self.assertIn("`run $(FILTER_METADATA_COMMAND)`", step.output)
+        self.assertIn("`run ffprobe$(PROGSSUF)$(EXESUF)`", step.output)
         self.assertIn("3 empty reference(s) checked, 3 finding(s)", step.output)
 
     def test_framecrc_xerror_shape_passes(self) -> None:

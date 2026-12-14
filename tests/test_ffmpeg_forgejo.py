@@ -34,6 +34,7 @@ STALE = "c1f8e9c2a0"
 BODY = "new body\nline two\n"
 NOW = "2026-11-06T09:00:00Z"
 OVERLAP_FILE = "libavfilter/vf_find_rect.c"
+PULL_1 = "/api/v1/repos/FFmpeg/FFmpeg/pulls/1"
 HELPER_SUBCOMMANDS = frozenset(
     {
         "close",
@@ -612,15 +613,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         stub = self.stub()
         stub.requests.append(("PATCH", self.path, data))
         payload = json.loads(data)
-        # Only the served pull keeps a title, so a PATCH to another pull fails read-back.
-        if self.path.endswith("/pulls/1") and "title" in payload and not stub.ignore_title_patch:
+        # Only the served pull of the served repository keeps a title; other PATCHes fail read-back.
+        if self.path == PULL_1 and "title" in payload and not stub.ignore_title_patch:
             stub.title = payload["title"]
             stub.titles = None
-        if (
-            self.path.endswith("/pulls/1")
-            and payload.get("state") == "closed"
-            and not stub.ignore_close
-        ):
+        if self.path == PULL_1 and payload.get("state") == "closed" and not stub.ignore_close:
             stub.pull_state = "closed"
         self.reply(200, {"html_url": "stub/pulls/1"})
 
@@ -1096,6 +1093,7 @@ class EditTitleTest(ForgejoTest):
         proc = self.edit_title(stub, "new title", "--apply")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(self.patches(stub), [{"title": "new title"}])
+        self.assertEqual([path for method, path, _ in stub.requests if method == "PATCH"], [PULL_1])
         self.assertEqual(proc.stdout, "stub/pulls/1\nffmpeg-forgejo: title read back: new title\n")
         self.assertEqual(stub.requests[-1][:2], ("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/1"))
         patch_index = next(i for i, (method, _, _) in enumerate(stub.requests) if method == "PATCH")
@@ -1148,6 +1146,15 @@ class EditTitleTest(ForgejoTest):
         self.assertEqual(proc.returncode, 76, proc.stderr)
         self.assertIn(A[:12], proc.stderr)
         self.assertIn(B, proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_head_moves_before_final_read_without_wait(self) -> None:
+        """Without --wait, a head moved at the Autolabel recheck exits 75 unpatched."""
+
+        stub = Stub([A, A, B], {A: [[label("success")]]})
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertIn("superseded by a new push", proc.stderr)
         self.assertEqual(self.patches(stub), [])
 
     def test_full_head_moves_within_tested_prefix(self) -> None:
@@ -5549,8 +5556,8 @@ class EditTitleMutantTest(unittest.TestCase):
             ),
             (
                 'elif [ "$(head_sha "$1")" = "$sha" ]; then',
-                "elif true; then",
-                "test_head_moves_during_wait",
+                'elif [ -n "$(head_sha "$1")" ]; then',
+                "test_head_moves_before_final_read_without_wait",
             ),
             ('if [ "$apply" = 0 ]; then', "if false; then", "test_dry_run"),
             ('if [ "$actual" != "$title" ]; then', "if false; then", "test_readback_mismatch"),
@@ -5577,6 +5584,11 @@ class EditTitleMutantTest(unittest.TestCase):
             (
                 'out="$(api PATCH "/repos/$REPO/pulls/$number" "$body")" || exit 1',
                 'out="$(api PATCH "/repos/$REPO/pulls/2" "$body")" || exit 1',
+                "test_apply",
+            ),
+            (
+                'out="$(api PATCH "/repos/$REPO/pulls/$number" "$body")" || exit 1',
+                'out="$(api PATCH "/repos/other/FFmpeg/pulls/$number" "$body")" || exit 1',
                 "test_apply",
             ),
         )

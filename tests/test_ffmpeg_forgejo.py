@@ -1103,6 +1103,14 @@ class EditTitleTest(ForgejoTest):
             if method == "GET" and path.endswith("/pulls/1")
         ]
         self.assertEqual(len(pull_reads), 5)
+        guard_read = next(
+            i for i, (method, path, _) in enumerate(stub.requests) if path == "/api/v1/user"
+        )
+        self.assertIn(
+            ("GET", PULL_1),
+            [(m, pth) for m, pth, _ in stub.requests[guard_read + 1 : patch_index]][1:],
+            "the tested-head read must follow the ownership read",
+        )
 
     def test_title_uses_tested_head_response(self) -> None:
         """The accepted head's matching title ends the edit before a changed-head response."""
@@ -1115,12 +1123,12 @@ class EditTitleTest(ForgejoTest):
         self.assertEqual(self.patches(stub), [])
 
     def test_title_ignores_unchecked_response(self) -> None:
-        """Reads 1 and 4 hold the old title; wait reads 2 and 3 and read-back 5 hold the new."""
+        """Reads 1 and 5 hold the old title; reads 2 to 4 and read-back 6 hold the new."""
 
         stub = Stub(
             [A],
             {A: [[label("success")]]},
-            titles=["old title", "new title", "new title", "old title", "new title"],
+            titles=["old title", "new title", "new title", "new title", "old title", "new title"],
         )
         proc = self.edit_title(stub, "new title", "--apply")
         self.assertEqual(proc.returncode, 0, proc.stderr)

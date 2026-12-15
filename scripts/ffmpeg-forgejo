@@ -43,7 +43,7 @@
 #                          exits 80 when the new body names a base commit other than the live merge base (scripts/base_claims.py)
 #                          the PATCH sends the body file as read once at start
 #   ffmpeg-forgejo edit-title [--apply] [--wait] [--title-file <file>] --head <sha> <number> [<title>]
-#                          dry run by default; --apply changes the title of an own open PR (exit 80 otherwise) and reads it back.
+#                          dry run by default; --apply changes the title of an own open PR (exit 80 for another author, 1 when not open) and reads it back.
 #                          Fires an "edited" event like edit-body, so waits for Autolabel before editing.
 #   ffmpeg-forgejo close   <number> <comment-file>
 #                          comment on an own open PR, then close it; refuses (exit 80) a PR whose author is not the token login,
@@ -474,6 +474,10 @@ edit_title() (
   require_tested_head "$number" "$head"
   title_unchanged "$number" "$title" && exit 0
   wait_autolabel_done "$number" "$wait"
+  if [ "$apply" = 1 ]; then
+    me="$(token_login)" || die "cannot read token login"
+    require_own_open_pull "$number" "$me" "title not changed"
+  fi
   require_tested_head "$number" "$head"
   # The tested head may be an abbreviated prefix, so the final read must name the same
   # full head as the Autolabel check; a push to a head sharing the prefix fails here.
@@ -488,8 +492,6 @@ edit_title() (
     printf 'ffmpeg-forgejo: dry run, to: %s\n' "$title"
     exit 0
   fi
-  me="$(token_login)" || die "cannot read token login"
-  require_own_open_pull "$number" "$me" "title not changed"
   body="$(mktemp)"
   trap 'rm -f "$body"' EXIT
   json_body "title=$title" >"$body"

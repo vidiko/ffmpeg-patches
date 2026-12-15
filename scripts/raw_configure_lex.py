@@ -700,6 +700,7 @@ class _StageState:
         self.sources: list[Any] = []
         self.stripped = bytearray()
         self.refusal: str | None = None
+        self.room: int | None = None
 
 
 class _Frame:
@@ -775,7 +776,9 @@ def _printf_assigns(args: list[str]) -> bool:
     if "$" in first or "`" in first or (rest is args and first[:1] in _PRINTF_OPTION_START):
         return True
     return any(
-        word.startswith("-v") or _PRINTF_N.search(word.replace("%%", "")) is not None
+        word.startswith("-v")
+        or _PRINTF_N.search(word.replace("%%", "")) is not None
+        or _PRINTF_N.search(word.translate(_DROP_QUOTES).replace("%%", "")) is not None
         for word in args
     )
 
@@ -1515,8 +1518,11 @@ def _byte_words(seg: bytes, stripped: bytearray) -> list[str]:
     ]
 
 
-def _dup_replacement(resolved: Any, seg: bytes, start: int, stage: _StageState) -> bytes | None:
+def _dup_replacement(
+    resolved: Any, seg: bytes, span: tuple[int, int], stage: _StageState
+) -> bytes | None:
     """Return the <<< word replacing a resolved fd 0 dup, or None when unresolved or refused."""
+    start, end = span
     if isinstance(resolved, _Marker):
         stage.refusal = stage.refusal or resolved.reason
         return None
@@ -1524,6 +1530,9 @@ def _dup_replacement(resolved: Any, seg: bytes, start: int, stage: _StageState) 
         return None
     word = resolved.word if isinstance(resolved, _Bound) else resolved
     lead = b"<<< " if start == 0 or seg[start - 1 : start] in b" \t" else b" <<< "
+    if stage.room is not None and len(lead) + len(word) - (end - start) > stage.room:
+        stage.refusal = stage.refusal or _TWIN_TOO_LARGE
+        return None
     return lead + word
 
 
@@ -1550,7 +1559,7 @@ def _step_segment_redirect(
         resolved = _apply_dup_or_close(
             stage.fds, match.group("dup_fd"), match.group("dup_op"), match.group("dup_rhs")
         )
-        return end, _dup_replacement(resolved, seg, start, stage)
+        return end, _dup_replacement(resolved, seg, (start, end), stage)
     word_span = _herestring_word_end_bytes(seg, masked_seg, end)
     stop = word_span[1] if word_span is not None else end
     stage.stripped[start:stop] = b" " * (stop - start)
@@ -1566,6 +1575,7 @@ def _run_byte_stage(payload: tuple[bytes, bytes], flow: _FdFlow) -> _StageState:
     seg, masked_seg = payload
     stage = _StageState(flow.table())
     stage.stripped = bytearray(masked_seg)
+    stage.room = flow.room
     parts: list[bytes] = []
     cursor = 0
     scan_pos = 0
@@ -1573,12 +1583,15 @@ def _run_byte_stage(payload: tuple[bytes, bytes], flow: _FdFlow) -> _StageState:
         if match.start() < scan_pos:
             continue
         scan_pos, replacement = _step_segment_redirect(seg, masked_seg, match, stage)
+        if stage.refusal == _TWIN_TOO_LARGE:
+            break
         if replacement is not None:
             grow = len(replacement) - (scan_pos - match.start())
             if grow > flow.room:
                 stage.refusal = stage.refusal or _TWIN_TOO_LARGE
-                continue
+                break
             flow.room -= grow
+            stage.room = flow.room
             parts.append(seg[cursor : match.start()])
             parts.append(replacement)
             cursor = scan_pos

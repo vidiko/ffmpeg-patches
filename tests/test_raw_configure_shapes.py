@@ -11,6 +11,8 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess  # nosec B404 - fixed bash argv for Bash reference measurements, no shell.
 import time
 import unittest.mock
 from collections.abc import Callable
@@ -1750,6 +1752,65 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
         self.assertIsNone(refusal)
         self.assertEqual(out.count(b"<<< ab"), 2)
         self.assertEqual(lex_mod.MAX_SCRIPT_BYTES, limit)
+
+    def test_descriptor_rewrite_projects_its_size_and_stops_after_a_refusal(self) -> None:
+        """A word that fits rewrites; one byte more refuses before any replacement exists."""
+        limit = lex_mod.MAX_SCRIPT_BYTES
+        head, tail = b"exec 3<<<", b"; cat <&3"
+        fit = (limit - len(head) - len(tail) - 1) // 2
+        made: list[bytes] = []
+        real = lex_mod._dup_replacement
+
+        def counting(*args: Any) -> bytes | None:
+            """Record each replacement the rewrite allocates."""
+            out = real(*args)
+            if out is not None:
+                made.append(out)
+            return out
+
+        with unittest.mock.patch.object(lex_mod, "_dup_replacement", counting):
+            out, refusal = lex_mod.rewrite_descriptor_dups_checked(head + b"x" * fit + tail)
+            self.assertIsNone(refusal)
+            self.assertEqual(len(made), 1)
+            self.assertLessEqual(len(out), limit)
+            made.clear()
+            out, refusal = lex_mod.rewrite_descriptor_dups_checked(
+                head + b"x" * (fit + 1) + tail + b"; cat <&3; cat <&3"
+            )
+        self.assertIn("would exceed", str(refusal))
+        self.assertEqual(made, [])
+        self.assertLessEqual(len(out), limit)
+
+    def test_printf_percent_n_follows_bash_stores(self) -> None:
+        """No printf format word reads as non-assigning while Bash stores through it."""
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash not found")
+        stores = ('"%"n', "'%'\"n\"", "'%'n", "%''n", "%\\n", "%n", '"%n"', "%5n", 'x"%"n', "%%%n")
+        none = ('"%\\n"', '"%%"n', "%%n", '%"%"n')
+        for word in stores + none:
+            proc = subprocess.run(  # nosec B603 - fixed bash argv, test-literal printf format word.
+                [
+                    bash,
+                    "--norc",
+                    "--noprofile",
+                    "-c",
+                    f'unset v; printf {word} v >/dev/null 2>&1; [ -n "${{v+x}}" ] && echo store',
+                ],
+                env={"PATH": os.defpath},
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            bash_stores = proc.stdout.strip() == "store"
+            with self.subTest(word=word):
+                self.assertEqual(bash_stores, word in stores, proc.stdout)
+                assigns = lex_mod._stage_assigns(["printf", word, "v"], False)
+                self.assertFalse(bash_stores and not assigns)
+        for word in none[1:]:
+            with self.subTest(word=word):
+                self.assertFalse(lex_mod._stage_assigns(["printf", word, "v"], False))
 
     def test_source_read_reuse_needs_the_same_cd_targets(self) -> None:
         """A walk reads a source again when a cd added a directory since the other walk read it."""

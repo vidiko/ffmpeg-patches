@@ -42,8 +42,8 @@
 #                          a failure status on the head: edit the body before pushing, or after Autolabel.
 #                          exits 80 when the new body names a base commit other than the live merge base (scripts/base_claims.py)
 #                          the PATCH sends the body file as read once at start
-#   ffmpeg-forgejo edit-title [--apply] [--wait] --head <sha> <number> <title>
-#                          dry run by default; --apply changes the title and reads it back.
+#   ffmpeg-forgejo edit-title [--apply] [--wait] [--title-file <file>] --head <sha> <number> [<title>]
+#                          dry run by default; --apply changes the title of an own open PR (exit 80 otherwise) and reads it back.
 #                          Fires an "edited" event like edit-body, so waits for Autolabel before editing.
 #   ffmpeg-forgejo close   <number> <comment-file>
 #                          comment on an own open PR, then close it; refuses (exit 80) a PR whose author is not the token login,
@@ -470,7 +470,7 @@ title_unchanged() {
 
 # edit_title NUMBER TITLE HEAD APPLY WAIT: guard a title edit, default to dry run and verify writes.
 edit_title() (
-  local number="$1" title="$2" head="$3" apply="$4" wait="$5" old actual body out
+  local number="$1" title="$2" head="$3" apply="$4" wait="$5" old actual body out me
   require_tested_head "$number" "$head"
   title_unchanged "$number" "$title" && exit 0
   wait_autolabel_done "$number" "$wait"
@@ -488,6 +488,8 @@ edit_title() (
     printf 'ffmpeg-forgejo: dry run, to: %s\n' "$title"
     exit 0
   fi
+  me="$(token_login)" || die "cannot read token login"
+  require_own_open_pull "$number" "$me" "title not changed"
   body="$(mktemp)"
   trap 'rm -f "$body"' EXIT
   json_body "title=$title" >"$body"
@@ -920,7 +922,7 @@ print(f"replied {url}")
 ' "$1" "$2" "$3" "$4"
 }
 
-# require_own_open_pull NUMBER LOGIN: exit 80 unless pull NUMBER is authored by LOGIN, 1 unless it is open.
+# require_own_open_pull NUMBER LOGIN [ACTION]: exit 80 unless pull NUMBER is authored by LOGIN, 1 unless it is open.
 require_own_open_pull() {
   local out
   out="$(api GET "/repos/$REPO/pulls/$1")" || die "cannot read pull #$1"
@@ -928,7 +930,7 @@ require_own_open_pull() {
 import json
 import sys
 
-number, me = sys.argv[1:]
+number, me, action = sys.argv[1:]
 try:
     pull = json.load(sys.stdin)
     author = pull["user"]["login"]
@@ -938,14 +940,14 @@ except (ValueError, KeyError, TypeError) as error:
     raise SystemExit(1)
 if not isinstance(author, str) or author != me:
     print(
-        f"ffmpeg-forgejo: pull #{number} is authored by {author}, not {me}; not closed",
+        f"ffmpeg-forgejo: pull #{number} is authored by {author}, not {me}; {action}",
         file=sys.stderr,
     )
     raise SystemExit(80)
 if state != "open":
-    print(f"ffmpeg-forgejo: pull #{number} is {state}; not closed", file=sys.stderr)
+    print(f"ffmpeg-forgejo: pull #{number} is {state}; {action}", file=sys.stderr)
     raise SystemExit(1)
-' "$1" "$2" <<<"$out"
+' "$1" "$2" "${3:-not closed}" <<<"$out"
 }
 
 # require_closed NUMBER: print the PR URL once pull NUMBER reads back closed; exit 1 otherwise.
@@ -1845,13 +1847,16 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     rm -f "$body"
     ;;
   edit-title)
-    usage='edit-title [--apply] [--wait] --head <sha> <number> <title>'
-    apply=0; wait=0; head=""
+    usage='edit-title [--apply] [--wait] [--title-file <file>] --head <sha> <number> [<title>]'
+    apply=0; wait=0; head=""; title_file=""
     title_argc=$#
     for ((title_i = 0; title_i < title_argc; title_i++)); do
       case "${1:-}" in
         --apply) apply=1; shift ;;
         --wait) wait=1; shift ;;
+        --title-file)
+          [ $# -ge 2 ] && [ -z "$title_file" ] || usage_error "$usage"
+          title_file="$2"; shift 2 ;;
         --head)
           [ $# -ge 2 ] && [ -z "$head" ] || usage_error "$usage"
           [[ "$2" =~ ^[0-9a-f]{7,40}$ ]] || usage_error "$usage"
@@ -1860,10 +1865,24 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
         *) break ;;
       esac
     done
-    [ $# -eq 2 ] && [ -n "$head" ] || usage_error "$usage"
+    [ -n "$head" ] || usage_error "$usage"
+    if [ -n "$title_file" ]; then
+      [ $# -eq 1 ] || usage_error "$usage"
+      [ -f "$title_file" ] || die "no title file $title_file"
+      title="$(cat -- "$title_file")" || die "cannot read title file $title_file"
+    else
+      [ $# -eq 2 ] || usage_error "$usage"
+      title="$2"
+    fi
     [[ "$1" =~ ^[0-9]+$ ]] || die "not a PR number: $1"
-    validate_title "$2"
-    edit_title "$1" "$2" "$head" "$apply" "$wait"
+    validate_title "$title"
+    title_snapshot="$(mktemp)"
+    trap 'rm -f "$title_snapshot"' EXIT
+    printf '%s\n' "$title" >"$title_snapshot"
+    require_forge_text "$title_snapshot"
+    rm -f "$title_snapshot"
+    trap - EXIT
+    edit_title "$1" "$title" "$head" "$apply" "$wait"
     ;;
   close)
     usage='close <number> <comment-file>'

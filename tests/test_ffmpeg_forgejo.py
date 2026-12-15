@@ -1087,7 +1087,7 @@ class EditTitleTest(ForgejoTest):
         self.assertEqual(self.patches(stub), [])
 
     def test_apply(self) -> None:
-        """Apply reads the pull four times before PATCH and verifies the title afterward."""
+        """Apply reads the pull five times before PATCH, the last for the own-pull guard."""
 
         stub = Stub([A], {A: [[label("success"), OTHER]]})
         proc = self.edit_title(stub, "new title", "--apply")
@@ -1102,7 +1102,7 @@ class EditTitleTest(ForgejoTest):
             for method, path, _ in stub.requests[:patch_index]
             if method == "GET" and path.endswith("/pulls/1")
         ]
-        self.assertEqual(len(pull_reads), 4)
+        self.assertEqual(len(pull_reads), 5)
 
     def test_title_uses_tested_head_response(self) -> None:
         """The accepted head's matching title ends the edit before a changed-head response."""
@@ -1223,6 +1223,67 @@ class EditTitleTest(ForgejoTest):
         self.assertEqual(self.patches(stub), [])
         self.assertEqual(len(stub.requests), 1)
         self.assertEqual(stub.poll_index[A], -1)
+
+    def test_other_author_is_refused(self) -> None:
+        """An applied title change on a pull of another login exits 80 without PATCH."""
+
+        stub = Stub([A], {A: [[label("success")]]}, pull_author="someone-else")
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 80, proc.stderr)
+        self.assertIn("authored by someone-else, not tester; title not changed", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_closed_pull_is_refused(self) -> None:
+        """An applied title change on a closed own pull exits 1 without PATCH."""
+
+        stub = Stub([A], {A: [[label("success")]]}, pull_state="closed")
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_title_file(self) -> None:
+        """A title file is read once and sent as the title field alone."""
+
+        (self.tmp / "title.txt").write_text("new title\n", encoding="utf-8")
+        stub = Stub([A], {A: [[label("success")]]})
+        proc = self.run_command(
+            stub,
+            "edit-title",
+            "--apply",
+            "--title-file",
+            str(self.tmp / "title.txt"),
+            "--head",
+            A[:12],
+            "1",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.patches(stub), [{"title": "new title"}])
+
+    def test_filler_title_is_refused_before_any_request(self) -> None:
+        """A title the forge text check refuses exits 81 before any request."""
+
+        stub = Stub()
+        proc = self.edit_title(stub, "Would you like me to add a test?", "--apply")
+        self.assertEqual(proc.returncode, 81, proc.stderr)
+        self.assertEqual(stub.requests, [])
+
+    def test_title_file_with_title_argument_is_a_usage_error(self) -> None:
+        """A title file and a title argument together are refused before any request."""
+
+        (self.tmp / "title.txt").write_text("new title\n", encoding="utf-8")
+        stub = Stub()
+        proc = self.run_command(
+            stub,
+            "edit-title",
+            "--title-file",
+            str(self.tmp / "title.txt"),
+            "--head",
+            A[:12],
+            "1",
+            "x",
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(stub.requests, [])
 
     def test_readback_mismatch(self) -> None:
         """An ignored title PATCH fails with both expected and actual titles."""

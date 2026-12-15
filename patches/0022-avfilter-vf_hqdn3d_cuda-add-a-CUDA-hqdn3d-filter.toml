@@ -18,18 +18,8 @@ reason = "test program of FFmpeg pull request 25879 at its head, which this patc
 [[exceptions]]
 rule = "HISS-04"
 path = "libavfilter/tests/hqdn3d_vulkan.c"
-function = "run_f1_step"
-lines = 77
-category = "D"
-entered = "2026-11-14"
-expires = "2027-03-14"
-reason = "test program of FFmpeg pull request 25879 at its head, which this patch extends with a cuda device; splitting the function would change the 25879 head form; category D, revisit at the 25879 merge or at a review round that touches the test program"
-
-[[exceptions]]
-rule = "HISS-04"
-path = "libavfilter/tests/hqdn3d_vulkan.c"
 function = "run_f4_step"
-lines = 115
+lines = 113
 category = "D"
 entered = "2026-11-14"
 expires = "2027-03-14"
@@ -49,7 +39,7 @@ reason = "test program of FFmpeg pull request 25879 at its head, which this patc
 rule = "HISS-04"
 path = "libavfilter/tests/hqdn3d_vulkan.c"
 function = "main"
-lines = 64
+lines = 87
 category = "D"
 entered = "2026-11-14"
 expires = "2027-03-14"

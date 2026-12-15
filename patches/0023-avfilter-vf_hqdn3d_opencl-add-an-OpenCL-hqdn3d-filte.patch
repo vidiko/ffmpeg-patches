@@ -47,10 +47,10 @@ index 99d3818db2c297a7eb0fb1c230c47c5b8221b96d..5f8d8063269a3b703070c03bb269919c
  iccdetect_filter_deps="lcms2"
  iccgen_filter_deps="lcms2"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index caae5e48526d14443f4fbe94820eb1a622539d91..59fbc1f9676f4be715562272850dd908aa0d6d59 100644
+index 4d6203449fce3a15e9a33e17275a424fcb74c199..0d80185dee48fbace792cfcd6ce1cd97ad4597b0 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -28730,6 +28730,39 @@ Apply dilation filter with threshold0 set to 30, threshold1 set 40, threshold2 s
+@@ -28738,6 +28738,39 @@ Apply dilation filter with threshold0 set to 30, threshold1 set 40, threshold2 s
  @end example
  @end itemize
  
@@ -91,7 +91,7 @@ index caae5e48526d14443f4fbe94820eb1a622539d91..59fbc1f9676f4be715562272850dd908
  @section nlmeans_opencl
  
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 66f629c175539cfb5c621cbda25cebf67fac1602..9205db20b4dd00dff535f382170793d9f4322486 100644
+index dad27cc6eda295af2b766f83d993f2e71864741a..2a9ff231f08b5a128dfee0f5979801d9084cd297 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -351,6 +351,7 @@ OBJS-$(CONFIG_HISTEQ_FILTER)                 += vf_histeq.o
@@ -102,7 +102,7 @@ index 66f629c175539cfb5c621cbda25cebf67fac1602..9205db20b4dd00dff535f382170793d9
  OBJS-$(CONFIG_HQDN3D_VULKAN_FILTER)          += vf_hqdn3d_vulkan.o hqdn3d_coefs.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_HQX_FILTER)                    += vf_hqx.o
  OBJS-$(CONFIG_HSTACK_FILTER)                 += vf_stack.o framesync.o
-@@ -702,6 +703,7 @@ TOOLS-$(CONFIG_LIBZMQ) += zmqsend
+@@ -704,6 +705,7 @@ TOOLS-$(CONFIG_LIBZMQ) += zmqsend
  
  # hqdn3d_vulkan also tests the other hqdn3d GPU filters; list it once.
  TESTPROGS-$(CONFIG_HQDN3D_CUDA_FILTER) += hqdn3d_vulkan
@@ -457,7 +457,7 @@ index 4a7b945e029fbff9a5795481d455dc5afd90d90b..65546425d65f6c3ffc71e9ffe7ad88c5
  extern const char *ff_source_nlmeans_cl;
  extern const char *ff_source_overlay_cl;
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
-index 5c79c953ca8758a8960e146c99f932995aaca999..f5f4ce23252b1708360559305a62964a9910c0e6 100644
+index ea0e8961726a687589960702cedb827d6a6cfd1d..4036ce5e76d9f75e2fd81ff1e1a3c4a473b3ea07 100644
 --- a/libavfilter/tests/hqdn3d_vulkan.c
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
 @@ -107,6 +107,10 @@ static enum AVPixelFormat get_gpu_pix_fmt(enum AVHWDeviceType hw_type)
@@ -482,7 +482,7 @@ index 5c79c953ca8758a8960e146c99f932995aaca999..f5f4ce23252b1708360559305a62964a
  #endif
      default:
          return NULL;
-@@ -1130,6 +1138,8 @@ static enum AVHWDeviceType get_default_hw_type(void)
+@@ -1098,6 +1106,8 @@ static enum AVHWDeviceType get_default_hw_type(void)
      return AV_HWDEVICE_TYPE_VULKAN;
  #elif CONFIG_HQDN3D_CUDA_FILTER
      return AV_HWDEVICE_TYPE_CUDA;
@@ -491,7 +491,7 @@ index 5c79c953ca8758a8960e146c99f932995aaca999..f5f4ce23252b1708360559305a62964a
  #else
      return AV_HWDEVICE_TYPE_NONE;
  #endif
-@@ -1159,6 +1169,17 @@ static int parse_device_arg(const char *arg, enum AVHWDeviceType *hw_type, const
+@@ -1127,6 +1137,17 @@ static int parse_device_arg(const char *arg, enum AVHWDeviceType *hw_type, const
  #endif
      }
  
@@ -509,15 +509,15 @@ index 5c79c953ca8758a8960e146c99f932995aaca999..f5f4ce23252b1708360559305a62964a
  #if CONFIG_HQDN3D_VULKAN_FILTER
      *hw_type = AV_HWDEVICE_TYPE_VULKAN;
      *dev_idx = strncmp(arg, "vk:", 3) == 0 ? arg + 3 : arg;
-@@ -1180,7 +1201,7 @@ int main(int argc, char **argv)
-     int first_same = 0;
-     int refused_10 = 0, refused_444 = 0;
-     if (argc > 2) {
--        fprintf(stderr, "Usage: %s [[vk:|cuda:]device index]\n", argv[0]);
-+        fprintf(stderr, "Usage: %s [[vk:|cuda:|ocl:]device index]\n", argv[0]);
+@@ -1154,7 +1175,7 @@ int main(int argc, char **argv)
+         arg++;
+     }
+     if (argc > arg + 1) {
+-        fprintf(stderr, "Usage: %s [--compare-only | --device-only] [[vk:|cuda:]device index]\n", argv[0]);
++        fprintf(stderr, "Usage: %s [--compare-only | --device-only] [[vk:|cuda:|ocl:]device index]\n", argv[0]);
          return 1;
      }
-     err = parse_device_arg(argc >= 2 ? argv[1] : NULL, &t.hw_type, &dev_idx);
+     err = parse_device_arg(argc > arg ? argv[arg] : NULL, &t.hw_type, &dev_idx);
 diff --git a/libavfilter/vf_hqdn3d_opencl.c b/libavfilter/vf_hqdn3d_opencl.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..c51e02be9de9e0c5c9885e97a80a503cacec900e

@@ -34,10 +34,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  create mode 100644 libavfilter/opencl/dovi_reshape.cl
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 9b5b3fdefb94ddef7168afc1d4492fcd0f36d697..b6b08ee607c51841b590dac1c68bec886bd192bf 100644
+index e2d04c4a97bda291978f5b23b4a9d017c27ffabf..01419839d1292b1c66cac7ce5bee2f0bf47ca3b1 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -29137,6 +29137,8 @@ With @code{bt2408_hable}, the output is in BT.709 primaries whatever
+@@ -29145,6 +29145,8 @@ With @code{bt2408_hable}, the output is in BT.709 primaries whatever
  @option{primaries} says, the options @option{param}, @option{desat} and
  @option{threshold} are ignored, and the peak comes from @option{peak} or the
  frame side data, without peak detection.
@@ -46,7 +46,7 @@ index 9b5b3fdefb94ddef7168afc1d4492fcd0f36d697..b6b08ee607c51841b590dac1c68bec88
  
  @item param
  Tune the tone mapping algorithm. same as param option in @ref{tonemap}.
-@@ -29226,6 +29228,11 @@ Tone map HDR10 to SDR BT.709 NV12 the way libplacebo does with @code{hable}.
+@@ -29234,6 +29236,11 @@ Tone map HDR10 to SDR BT.709 NV12 the way libplacebo does with @code{hable}.
  @example
  -init_hw_device opencl=ocl -filter_hw_device ocl -i INPUT -vf "format=p010,hwupload,tonemap_opencl=tonemap=bt2408_hable:m=bt709:r=tv,hwdownload,format=nv12" OUTPUT
  @end example
@@ -59,7 +59,7 @@ index 9b5b3fdefb94ddef7168afc1d4492fcd0f36d697..b6b08ee607c51841b590dac1c68bec88
  
  @section unsharp_opencl
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index c94d1880097eb265ae2fe66b6dfb5b5abbb287f2..5092d875325991867225d8ebab0adaa2779776c0 100644
+index a07046fce7b823747cb559b9127205db099e800a..0688a508669c90d70e524de3883a24eb7d0f8350 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -551,8 +551,10 @@ OBJS-$(CONFIG_TMIDEQUALIZER_FILTER)          += vf_tmidequalizer.o

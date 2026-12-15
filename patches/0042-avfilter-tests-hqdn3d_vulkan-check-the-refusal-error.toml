@@ -1,0 +1,22 @@
+status = "unsubmitted"
+upstream = ""
+consumers = ["vmafx", "pelorus"]
+origin = "refusal error and p012 checks for libavfilter/tests/hqdn3d_vulkan.c from the 2026-11-15 review round, kept apart from 0021 so that they follow FFmpeg pull request 25879 upstream after it merges"
+notes = """
+Adds to the test program of FFmpeg pull request 25879 (head 399a2d6e48) what that \
+head does not check: test_refusal returns a refusal error other than AVERROR(EINVAL), \
+and run_f4_step returns AVERROR_BUG unless frame 0 spans 0 to 0xFFF0, frames 1 and 2 \
+are 0xFFF0 throughout, and no low 4-bit sample bit is set. The 25879 head itself now \
+fails the run when the filter accepts a changed format, so that part of the earlier \
+patch 0043 is gone. Applies in both release and master modes. Its number was 0043 \
+until the above-depth case of the former 0042 moved into 0021 with that head."""
+
+[[exceptions]]
+rule = "HISS-04"
+path = "libavfilter/tests/hqdn3d_vulkan.c"
+function = "run_f4_step"
+lines = 114
+category = "D"
+entered = "2026-11-14"
+expires = "2027-03-14"
+reason = "test program of FFmpeg pull request 25879 at its head plus the p012 check of the 2026-11-15 review round, which goes upstream after 25879 merges; splitting the function would move it further from that form; category D, revisit at the 25879 merge or at a review round that touches the test program"

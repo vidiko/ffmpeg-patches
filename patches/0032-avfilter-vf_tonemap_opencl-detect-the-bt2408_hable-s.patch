@@ -22,10 +22,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  create mode 100644 libavfilter/opencl/tonemap_peak.cl
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 664e1ce8c466650959f9baebe6c105f07c5fb398..8180abe94751682ce3b4673f1713c04d682a8b9a 100644
+index 956908f671a192acb5f27b3bac57eec55ba83868..5ac60fad5fcab3618be75476eaa66246a5c2e036 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -29134,14 +29134,22 @@ It accepts the following parameters:
+@@ -29142,14 +29142,22 @@ It accepts the following parameters:
  @item tonemap
  Specify the tone-mapping operator to be used. Same as tonemap option in @ref{tonemap}.
  With @code{bt2408_hable}, the output is in BT.709 primaries whatever
@@ -52,7 +52,7 @@ index 664e1ce8c466650959f9baebe6c105f07c5fb398..8180abe94751682ce3b4673f1713c04d
  @item param
  Tune the tone mapping algorithm. same as param option in @ref{tonemap}.
  
-@@ -29160,6 +29168,17 @@ The tonemapping algorithm parameters is fine-tuned per each scene. And a thresho
+@@ -29168,6 +29176,17 @@ The tonemapping algorithm parameters is fine-tuned per each scene. And a thresho
  is used to detect whether the scene has changed or not. If the distance between
  the current frame average brightness and the current running average exceeds
  a threshold value, we would re-calculate scene average and peak brightness.
@@ -71,7 +71,7 @@ index 664e1ce8c466650959f9baebe6c105f07c5fb398..8180abe94751682ce3b4673f1713c04d
  
  @item format
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 37ca1b451f5664c0f78c07bb127d748d2baf1614..ce0d2c598acecb8dd27b701195530c77d1787649 100644
+index ac63cf2728c2e0a4e508b89f724586987bd80061..64d4c11450ab187ef2288ae5ee69d89b45ae083f 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -554,7 +554,8 @@ OBJS-$(CONFIG_TONEMAP_OPENCL_FILTER)         += vf_tonemap_opencl.o opencl.o bt2

@@ -30,10 +30,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  doc/filters.texi                  |  32 ++
  libavfilter/Makefile              |   5 +
  libavfilter/allfilters.c          |   1 +
- libavfilter/tests/hqdn3d_vulkan.c | 300 +++++++++--
+ libavfilter/tests/hqdn3d_vulkan.c | 305 +++++++++--
  libavfilter/vf_hqdn3d_cuda.c      | 805 ++++++++++++++++++++++++++++++
  libavfilter/vf_hqdn3d_cuda.cu     | 459 +++++++++++++++++
- 7 files changed, 1550 insertions(+), 54 deletions(-)
+ 7 files changed, 1555 insertions(+), 54 deletions(-)
  create mode 100644 libavfilter/vf_hqdn3d_cuda.c
  create mode 100644 libavfilter/vf_hqdn3d_cuda.cu
 
@@ -51,10 +51,10 @@ index f8e76494e1fa00e7f390cc8b9520217bcafe9d5a..99d3818db2c297a7eb0fb1c230c47c5b
  iccdetect_filter_deps="lcms2"
  iccgen_filter_deps="lcms2"
 diff --git a/doc/filters.texi b/doc/filters.texi
-index cc9bfab5a92dc8170d543c962367839254cb5e2c..caae5e48526d14443f4fbe94820eb1a622539d91 100644
+index 959223d373654cc399b97762c08a7d5679ec6608..4d6203449fce3a15e9a33e17275a424fcb74c199 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -27910,6 +27910,38 @@ JPEG (full) range
+@@ -27918,6 +27918,38 @@ JPEG (full) range
  
  @end table
  
@@ -94,7 +94,7 @@ index cc9bfab5a92dc8170d543c962367839254cb5e2c..caae5e48526d14443f4fbe94820eb1a6
  @section overlay_cuda
  
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 641cb5e3eb7426b51efeb59fe5c938efe24914b0..66f629c175539cfb5c621cbda25cebf67fac1602 100644
+index 7e0658b675cb5da223af8ae440627291fe14f702..dad27cc6eda295af2b766f83d993f2e71864741a 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -350,6 +350,7 @@ OBJS-$(CONFIG_HFLIP_VULKAN_FILTER)           += vf_flip_vulkan.o vulkan.o
@@ -105,7 +105,7 @@ index 641cb5e3eb7426b51efeb59fe5c938efe24914b0..66f629c175539cfb5c621cbda25cebf6
  OBJS-$(CONFIG_HQDN3D_VULKAN_FILTER)          += vf_hqdn3d_vulkan.o hqdn3d_coefs.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_HQX_FILTER)                    += vf_hqx.o
  OBJS-$(CONFIG_HSTACK_FILTER)                 += vf_stack.o framesync.o
-@@ -699,6 +700,10 @@ TESTPROGS-$(CONFIG_HQDN3D_VULKAN_FILTER) += hqdn3d_vulkan
+@@ -701,6 +702,10 @@ endif
  
  TOOLS-$(CONFIG_LIBZMQ) += zmqsend
  
@@ -129,7 +129,7 @@ index 3f140085151d416b5f2c80bedbba46fcf2dc007c..ba076a13283e38194df46224aa958b81
  extern const FFFilter ff_vf_hqx;
  extern const FFFilter ff_vf_hstack;
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
-index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f932995aaca999 100644
+index 5316a3906e44bd275b4a136a1da566e6e9be1ed1..ea0e8961726a687589960702cedb827d6a6cfd1d 100644
 --- a/libavfilter/tests/hqdn3d_vulkan.c
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
 @@ -22,11 +22,15 @@
@@ -351,16 +351,16 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
      AVBufferRef *vk_device_ref;
      AVBufferRef *upload_ctxs[5];
      AVFilterGraph *cpu_graph, *gpu_graph;
-@@ -554,7 +602,7 @@ static int run_format_step(ResetTest *t, int n, enum AVPixelFormat fmt,
-             memset(sw_f->data[p] + y * sw_f->linesize[p], 0, FFABS(sw_f->linesize[p]));
+@@ -547,7 +595,7 @@ static int test_refusal(AVFilterContext *src, AVFilterContext *sink,
+             memset(sw->data[p] + y * sw->linesize[p], 0, sw->linesize[p]);
      }
  
--    err = upload_vk_frame(frames_ref, sw_f, &gpu_in_vk);
-+    err = upload_gpu_frame(frames_ref, sw_f, &gpu_in_vk);
-     av_frame_free(&sw_f);
-     if (err < 0) {
-         av_frame_free(&out);
-@@ -601,7 +649,8 @@ static int run_first_frame_step(ResetTest *t, int n, uint32_t *seed, int *is_sam
+-    err = upload_vk_frame(frames_ref, sw, &vk);
++    err = upload_gpu_frame(frames_ref, sw, &vk);
+     if (err < 0)
+         goto end;
+ 
+@@ -586,7 +634,8 @@ static int run_first_frame_step(ResetTest *t, int n, uint32_t *seed, int *is_sam
      if (err < 0)
          goto end;
  
@@ -370,7 +370,7 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
      if (err < 0)
          goto end;
  
-@@ -631,6 +680,77 @@ end:
+@@ -616,6 +665,77 @@ end:
      return err;
  }
  
@@ -445,35 +445,34 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
 +    return err;
 +}
 +
- /* Test whether a first frame with format mismatch against link format is refused. */
- static int run_f1_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx_444)
- {
-@@ -641,11 +761,13 @@ static int run_f1_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx_444)
-     const AVPixFmtDescriptor *desc;
-     int err, refused_err = 0, refused = 0;
+ /* Run a refusal case on the first frame of a fresh yuv420p graph. */
+ static int run_refuse_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx,
+                            const char *label, int *refused_out)
+@@ -625,9 +745,11 @@ static int run_refuse_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx,
+     AVBufferRef *link_frames_ref = NULL;
+     int err;
  
 -    err = create_vk_frames_ctx(vk_device_ref, 160, 96, AV_PIX_FMT_YUV420P, &link_frames_ref);
 +    err = create_gpu_frames_ctx(vk_device_ref, 160, 96, AV_PIX_FMT_YUV420P,
 +                                AV_HWDEVICE_TYPE_VULKAN, &link_frames_ref);
-     if (err < 0)
-         goto end;
+     if (err >= 0)
+-        err = init_gpu_graph(&graph, &gpu_src, &gpu_sink, vk_device_ref, link_frames_ref);
++        err = init_gpu_graph(&graph, &gpu_src, &gpu_sink, vk_device_ref, link_frames_ref,
++                             AV_HWDEVICE_TYPE_VULKAN);
+     if (err >= 0)
+         err = test_refusal(gpu_src, gpu_sink, upload_ctx, label, 0, refused_out);
  
--    err = init_gpu_graph(&graph, &gpu_src, &gpu_sink, vk_device_ref, link_frames_ref);
-+    err = init_gpu_graph(&graph, &gpu_src, &gpu_sink, vk_device_ref, link_frames_ref,
-+                         AV_HWDEVICE_TYPE_VULKAN);
-     if (err < 0)
-         goto end;
- 
-@@ -671,7 +793,7 @@ static int run_f1_step(AVBufferRef *vk_device_ref, AVBufferRef *upload_ctx_444)
-             memset(sw_f->data[p] + y * sw_f->linesize[p], 0, FFABS(sw_f->linesize[p]));
+@@ -649,7 +771,8 @@ static int run_dev_step(AVBufferRef *vk_device_ref, const char *dev_idx, int *di
+         return 0;
      }
  
--    err = upload_vk_frame(upload_ctx_444, sw_f, &gpu_in_vk);
-+    err = upload_gpu_frame(upload_ctx_444, sw_f, &gpu_in_vk);
-     av_frame_free(&sw_f);
-     if (err < 0)
-         goto end;
-@@ -720,11 +842,13 @@ static int run_f4_step(AVBufferRef *vk_device_ref)
+-    err = create_vk_frames_ctx(dev2_ref, 160, 96, AV_PIX_FMT_YUV420P, &frames_ref);
++    err = create_gpu_frames_ctx(dev2_ref, 160, 96, AV_PIX_FMT_YUV420P,
++                                AV_HWDEVICE_TYPE_VULKAN, &frames_ref);
+     if (err >= 0)
+         err = run_refuse_step(vk_device_ref, frames_ref, "dev", &refused);
+     if (err >= 0 && !refused)
+@@ -671,11 +794,13 @@ static int run_f4_step(AVBufferRef *vk_device_ref)
      AVFrame *sw_f = NULL, *gpu_in_vk = NULL, *gpu_out_vk = NULL, *sw_out = NULL;
      int err;
  
@@ -489,7 +488,7 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
      if (err < 0)
          goto end;
  
-@@ -765,7 +889,7 @@ static int run_f4_step(AVBufferRef *vk_device_ref)
+@@ -716,7 +841,7 @@ static int run_f4_step(AVBufferRef *vk_device_ref)
          }
  
          sw_f->pts = n;
@@ -498,7 +497,7 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
          if (err < 0)
              goto end;
  
-@@ -883,14 +1007,16 @@ static int run_edge_step(AVBufferRef *vk_device_ref, const char *label, int nb_f
+@@ -850,14 +975,16 @@ static int run_edge_step(AVBufferRef *vk_device_ref, const char *label, int nb_f
      AVFilterContext *gpu_src = NULL, *gpu_sink = NULL;
      AVFrame *sw_f = NULL, *cpu_out = NULL, *gpu_out = NULL;
      int err;
@@ -517,7 +516,7 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
      if (err < 0)
          goto end;
  
-@@ -934,7 +1060,7 @@ end:
+@@ -901,7 +1028,7 @@ end:
      return err;
  }
  
@@ -526,7 +525,7 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
  static void cleanup_all(ResetTest *t)
  {
      for (int i = 0; i < 5; i++)
-@@ -942,49 +1068,109 @@ static void cleanup_all(ResetTest *t)
+@@ -909,49 +1036,109 @@ static void cleanup_all(ResetTest *t)
      avfilter_graph_free(&t->cpu_graph);
      avfilter_graph_free(&t->gpu_graph);
      av_buffer_unref(&t->vk_device_ref);
@@ -597,7 +596,7 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
      return 0;
  }
  
--/* Verify resets, larger first frame, format rejection, negative result, upper-bit and F1/F4 cases. */
+-/* Verify resets, larger first frame, format and device refusal, negative result, upper bits, F1 and F4. */
 +/* Return the first built backend in the default device preference order. */
 +static enum AVHWDeviceType get_default_hw_type(void)
 +{
@@ -649,23 +648,27 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
  int main(int argc, char **argv)
  {
      ResetTest t = { 0 };
-@@ -994,11 +1180,12 @@ int main(int argc, char **argv)
-     int first_same = 0;
-     int refused_10 = 0, refused_444 = 0;
-     if (argc > 2) {
--        fprintf(stderr, "Usage: %s [vulkan device index]\n", argv[0]);
-+        fprintf(stderr, "Usage: %s [[vk:|cuda:]device index]\n", argv[0]);
-         return 1;
+@@ -967,11 +1154,16 @@ int main(int argc, char **argv)
+         arg++;
      }
--    if (argc >= 2)
--        dev_idx = (strncmp(argv[1], "vk:", 3) == 0) ? argv[1] + 3 : argv[1];
-+    err = parse_device_arg(argc >= 2 ? argv[1] : NULL, &t.hw_type, &dev_idx);
+     if (argc > arg + 1) {
+-        fprintf(stderr, "Usage: %s [--compare-only | --device-only] [vulkan device index]\n", argv[0]);
++        fprintf(stderr, "Usage: %s [--compare-only | --device-only] [[vk:|cuda:]device index]\n", argv[0]);
++        return 1;
++    }
++    err = parse_device_arg(argc > arg ? argv[arg] : NULL, &t.hw_type, &dev_idx);
 +    if (err < 0)
 +        return 1;
++    if (device_only && t.hw_type != AV_HWDEVICE_TYPE_VULKAN) {
++        fprintf(stderr, "--device-only needs a Vulkan device\n");
+         return 1;
+     }
+-    if (argc > arg)
+-        dev_idx = (strncmp(argv[arg], "vk:", 3) == 0) ? argv[arg] + 3 : argv[arg];
      av_log_set_level(AV_LOG_ERROR);
-     err = setup_all(dev_idx, &t);
-     if (err < 0) {
-@@ -1013,8 +1200,13 @@ int main(int argc, char **argv)
+     if (device_only) {
+         err = av_hwdevice_ctx_create(&t.vk_device_ref, AV_HWDEVICE_TYPE_VULKAN, dev_idx, NULL, 0);
+@@ -992,8 +1184,13 @@ int main(int argc, char **argv)
              goto end;
      }
      err = run_first_frame_step(&t, 14, &seed, &first_same);
@@ -673,11 +676,11 @@ index e7e5e4e4c2bdaa8b8e6990c6db652c249a33ec37..5c79c953ca8758a8960e146c99f93299
 +        err = run_cuda_change_step(&t, 15, &seed);
      if (err < 0)
          goto end;
-+    /* The format, f1, f4 and edge steps build Vulkan-only graphs. */
++    /* The refusal, f4 and edge steps build Vulkan-only graphs. */
 +    if (t.hw_type != AV_HWDEVICE_TYPE_VULKAN)
 +        goto end;
-     /* Test yuv420p10 first and abort if accepted, avoiding chroma buffer overflow from yuv444p on unpatched filters. */
-     err = run_format_step(&t, 12, AV_PIX_FMT_YUV420P10, t.upload_ctxs[3], &refused_10);
+     /* A failure of the first refusal check need not send more mismatched frames. */
+     err = test_refusal(t.gpu_src, t.gpu_sink, t.upload_ctxs[3], "12", 12, &refused);
      if (err < 0)
 diff --git a/libavfilter/vf_hqdn3d_cuda.c b/libavfilter/vf_hqdn3d_cuda.c
 new file mode 100644

@@ -17,10 +17,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
  3 files changed, 23 insertions(+), 3 deletions(-)
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index 977db7832000312d4e95ca5cdd728e90eb1fe25a..664e1ce8c466650959f9baebe6c105f07c5fb398 100644
+index 937f398c53e755d611ad38eb2c966fbd07c4d1ed..956908f671a192acb5f27b3bac57eec55ba83868 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -29547,7 +29547,9 @@ and @option{matrix} say; @option{format} must be an 8-bit RGB format such as
+@@ -29555,7 +29555,9 @@ and @option{matrix} say; @option{format} must be an 8-bit RGB format such as
  
  @item peak
  Override the signal peak for @code{tonemap=bt2408_hable}, in units of
@@ -32,7 +32,7 @@ index 977db7832000312d4e95ca5cdd728e90eb1fe25a..664e1ce8c466650959f9baebe6c105f0
  @end table
  
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index d2394ebd22e10cb467cdf44bade7c7e266e272bf..37ca1b451f5664c0f78c07bb127d748d2baf1614 100644
+index 81b53167a67195dfb9a3997a86abb89984e45114..ac63cf2728c2e0a4e508b89f724586987bd80061 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -555,7 +555,7 @@ OBJS-$(CONFIG_TONEMAP_OPENCL_FILTER)         += vf_tonemap_opencl.o opencl.o bt2

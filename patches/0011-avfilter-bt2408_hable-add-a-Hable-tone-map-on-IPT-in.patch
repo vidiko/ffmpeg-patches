@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: lusoris <lusoris@proton.me>
-Date: Sat, 17 Oct 2026 18:52:31 +0200
+Date: Tue, 10 Nov 2026 13:16:42 +0100
 Subject: [PATCH] avfilter/bt2408_hable: add a Hable tone map on IPT intensity
 
 Port the libplacebo v7.360.1 colour map for its default-like Hable
@@ -8,24 +8,34 @@ setting: the Hable curve is applied to the PQ-encoded intensity of IPT,
 chroma is scaled towards the intensity axis as the curve compresses it,
 and the result is clipped into BT.709 and encoded for a BT.1886 display
 with a 1000:1 contrast. The tone curve is a 256-entry table built once
-per peak, so the per-pixel work is two 3x3 matrices, six PQ conversions
-and one table lookup.
+per peak, so the per-pixel work is four 3x3 matrix-vector
+multiplications, six PQ conversions, one interpolated table lookup, and
+BT.1886 encoding and relinearization.
 
 The context struct holds only 32-bit members so that GPU filters can
-upload it unchanged. A unit test checks seven colours against a
-separate double precision model, a planted wrong peak, the clamp of
-peaks below 100 cd/m^2 and the refusal of bad peaks and non-D65
-primaries.
+upload it unchanged. A unit test prints the results for seven colours,
+for a second peak, for peaks below 100 cd/m^2 and for the refusal of bad
+peaks and non-D65 primaries. FATE compares them with tests/ref through
+tests/refcmp-metadata.awk at a relative tolerance of 2e-3. The reference
+agrees within 2e-4 with a separate double precision model; a build with
+fused multiply-add contraction stays within 3.4e-4 of it. The new
+run_refcmp_metadata helper in tests/fate-run.sh writes the program
+output to a file before that comparison, so a nonzero exit status fails
+the test also on shells without pipefail. On such a failure it prints
+the program output and returns the exit status, so the failed-test
+report shows the output and GEN=1 writes it to the reference instead
+of an empty file.
 
 Signed-off-by: lusoris <lusoris@proton.me>
 ---
  libavfilter/Makefile               |   2 +-
- libavfilter/bt2408_hable.c         | 229 +++++++++++++++++++++++++++++
+ libavfilter/bt2408_hable.c         | 239 +++++++++++++++++++++++++++++
  libavfilter/bt2408_hable.h         |  62 ++++++++
- libavfilter/tests/bt2408_hable.c   | 127 ++++++++++++++++
- tests/fate/filter-video.mak        |   4 +
- tests/ref/fate/filter-bt2408-hable |  13 ++
- 6 files changed, 436 insertions(+), 1 deletion(-)
+ libavfilter/tests/bt2408_hable.c   | 118 ++++++++++++++
+ tests/fate-run.sh                  |  14 ++
+ tests/fate/filter-video.mak        |   5 +
+ tests/ref/fate/filter-bt2408-hable |  34 ++++
+ 7 files changed, 473 insertions(+), 1 deletion(-)
  create mode 100644 libavfilter/bt2408_hable.c
  create mode 100644 libavfilter/bt2408_hable.h
  create mode 100644 libavfilter/tests/bt2408_hable.c
@@ -46,10 +56,10 @@ index ec9814a1bf588b4382547a61aaa5cfa642b0a0e5..aeb33af91dc96f6a65e2e44faffa3638
  
 diff --git a/libavfilter/bt2408_hable.c b/libavfilter/bt2408_hable.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..6425ece06d13ca3a81ca0072a3016a93cd4ace25
+index 0000000000000000000000000000000000000000..cd25bc1491739efea20a12c3b055a088a1b30510
 --- /dev/null
 +++ b/libavfilter/bt2408_hable.c
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,239 @@
 +/*
 + * HDR to SDR tone mapping with the Hable curve on the intensity of IPT
 + *
@@ -121,24 +131,28 @@ index 0000000000000000000000000000000000000000..6425ece06d13ca3a81ca0072a3016a93
 +    { 1.0f,  0.0326151f, -0.676887f },
 +};
 +
++/* SMPTE ST 2084 inverse EOTF: luminance in cd/m^2 to a PQ signal in [0, 1]. */
 +static double pq_oetf(double nits)
 +{
 +    double y = pow(FFMAX(nits, 0.0) / PQ_MAX, PQ_M1);
 +    return pow((PQ_C1 + PQ_C2 * y) / (1.0 + PQ_C3 * y), PQ_M2);
 +}
 +
++/* SMPTE ST 2084 EOTF: PQ signal in [0, 1] to luminance in cd/m^2. */
 +static double pq_eotf(double x)
 +{
 +    double p = pow(FFMAX(x, 0.0), 1.0 / PQ_M2);
 +    return pow(FFMAX(p - PQ_C1, 0.0) / (PQ_C2 - PQ_C3 * p), 1.0 / PQ_M1) * PQ_MAX;
 +}
 +
++/* Single-precision pq_oetf() for the per-pixel path. */
 +static float pq_oetf_f(float nits)
 +{
 +    float y = powf(FFMAX(nits, 0.0f) * (float)(1.0 / PQ_MAX), (float)PQ_M1);
 +    return powf(((float)PQ_C1 + (float)PQ_C2 * y) / (1.0f + (float)PQ_C3 * y), (float)PQ_M2);
 +}
 +
++/* Single-precision pq_eotf() for the per-pixel path. */
 +static float pq_eotf_f(float x)
 +{
 +    float p = powf(FFMAX(x, 0.0f), (float)(1.0 / PQ_M2));
@@ -146,24 +160,28 @@ index 0000000000000000000000000000000000000000..6425ece06d13ca3a81ca0072a3016a93
 +                (float)(1.0 / PQ_M1)) * (float)PQ_MAX;
 +}
 +
++/* Hable filmic curve, as in libplacebo; the caller normalises it to the peak. */
 +static double hable(double x)
 +{
 +    const double a = 0.15, b = 0.50, c = 0.10, d = 0.20, e = 0.02, f = 0.30;
 +    return (x * (a * x + c * b) + d * e) / (x * (a * x + b) + d * f) - e / f;
 +}
 +
++/* ITU-R BT.1886 EOTF: signal in [0, 1] to linear light, for black level min and white level max. */
 +static double bt1886_eotf(double x, double min, double max)
 +{
 +    const double lb = pow(min, 1 / 2.4), lw = pow(max, 1 / 2.4);
 +    return pow((lw - lb) * x + lb, 2.4);
 +}
 +
++/* Inverse of bt1886_eotf(). */
 +static double bt1886_oetf(double x, double min, double max)
 +{
 +    const double lb = pow(min, 1 / 2.4), lw = pow(max, 1 / 2.4);
 +    return (pow(FFMAX(x, 0.0), 1 / 2.4) - lb) / (lw - lb);
 +}
 +
++/* RGB of prim to LMS with crosstalk; ENOTSUP unless prim is known and has a D65 white point. */
 +static int rgb_to_lms(enum AVColorPrimaries prim, double out[3][3])
 +{
 +    const AVColorPrimariesDesc *desc = av_csp_primaries_desc_from_id(prim);
@@ -228,12 +246,14 @@ index 0000000000000000000000000000000000000000..6425ece06d13ca3a81ca0072a3016a93
 +    return 0;
 +}
 +
++/* out = m * in for a 3x3 matrix and a column vector. */
 +static void mul3(const float m[3][3], const float in[3], float out[3])
 +{
 +    for (int i = 0; i < 3; i++)
 +        out[i] = m[i][0] * in[0] + m[i][1] * in[1] + m[i][2] * in[2];
 +}
 +
++/* Interpolate the tone curve table linearly at the PQ intensity i. */
 +static float lut_lookup(const FFBT2408Hable *s, float i)
 +{
 +    float pos = (i - s->lut_min) / (s->lut_max - s->lut_min) * (FF_BT2408_HABLE_LUT_SIZE - 1);
@@ -349,10 +369,10 @@ index 0000000000000000000000000000000000000000..8ca93e6f000f67e82a8129a93f2a66f7
 +#endif /* AVFILTER_BT2408_HABLE_H */
 diff --git a/libavfilter/tests/bt2408_hable.c b/libavfilter/tests/bt2408_hable.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..52edc725b8528815211f9cc24bae67eda8bf1d7b
+index 0000000000000000000000000000000000000000..41e1515f18bc4be9126cdd14660fd797c1462c62
 --- /dev/null
 +++ b/libavfilter/tests/bt2408_hable.c
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,118 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -379,138 +399,176 @@ index 0000000000000000000000000000000000000000..52edc725b8528815211f9cc24bae67ed
 +#include "libavfilter/bt2408_hable.c"
 +
 +#define PEAK 1000.0
-+#define TOL  2e-4f
 +
-+/*
-+ * BT.2020 input, 1.0 = 100 cd/m^2, peak 1000 cd/m^2. The expected values
-+ * come from a double precision model of the libplacebo v7.360.1 colour map,
-+ * written separately from this port.
-+ */
++/* Inputs are BT.2020, 1.0 = 100 cd/m^2, peak 1000 cd/m^2. The FATE reference agrees within
++ * 2e-4 with a separate double precision model of the libplacebo v7.360.1 colour map. */
 +static const struct {
-+    float in[3], out[3];
++    const char *name;
++    float in[3];
 +} cases[] = {
-+    { { 0.5f,  0.5f,  0.5f  }, { 0.1159569f, 0.1159569f, 0.1159570f } }, /* grey */
-+    { { 2.03f, 2.03f, 2.03f }, { 0.3907243f, 0.3907245f, 0.3907246f } }, /* reference white */
-+    { { 3.0f,  2.0f,  1.5f  }, { 0.7225472f, 0.3582895f, 0.2667108f } }, /* warm highlight */
-+    { { 0.8f,  1.2f,  2.5f  }, { 0.0841885f, 0.2574010f, 0.5698625f } }, /* sky blue */
-+    { { 0.05f, 0.3f,  4.0f  }, { 0.0000000f, 0.0704900f, 1.0000000f } }, /* clipped blue */
-+    { { 6.0f,  5.5f,  5.8f  }, { 0.8534305f, 0.7344222f, 0.7876654f } }, /* near the peak */
-+    { { 0.0f,  0.0f,  0.0f  }, { 0.0000000f, 0.0000000f, 0.0000000f } }, /* black */
++    { "grey",         { 0.5f,  0.5f,  0.5f  } },
++    { "white",        { 2.03f, 2.03f, 2.03f } },
++    { "warm",         { 3.0f,  2.0f,  1.5f  } },
++    { "sky",          { 0.8f,  1.2f,  2.5f  } },
++    { "clipped_blue", { 0.05f, 0.3f,  4.0f  } },
++    { "near_peak",    { 6.0f,  5.5f,  5.8f  } },
++    { "black",        { 0.0f,  0.0f,  0.0f  } },
 +};
 +
-+static int near(const float *got, const float *want)
++/* Print an RGB triplet as three key=value lines. */
++static void print_rgb(const char *name, const float rgb[3])
 +{
-+    for (int i = 0; i < 3; i++)
-+        if (!(fabsf(got[i] - want[i]) <= TOL))
-+            return 0;
-+    return 1;
++    printf("%s.r=%.7f\n", name, rgb[0]);
++    printf("%s.g=%.7f\n", name, rgb[1]);
++    printf("%s.b=%.7f\n", name, rgb[2]);
 +}
 +
-+static int check_cases(const FFBT2408Hable *s)
++/* Return the cross-platform name for an FFmpeg error return code. */
++static const char *ret_name(int ret)
 +{
-+    int fails = 0;
-+
-+    for (size_t n = 0; n < FF_ARRAY_ELEMS(cases); n++) {
-+        float out[3];
-+        ff_bt2408_hable_pixel(s, cases[n].in, out);
-+        if (near(out, cases[n].out))
-+            printf("case %zu: ok\n", n);
-+        else
-+            printf("case %zu: WRONG %.7f %.7f %.7f\n", n, out[0], out[1], out[2]);
-+        fails += !near(out, cases[n].out);
-+    }
-+    return fails;
++    if (ret >= 0)
++        return "ok";
++    if (ret == AVERROR(EINVAL))
++        return "EINVAL";
++    if (ret == AVERROR(ENOTSUP))
++        return "ENOTSUP";
++    return "other";
 +}
 +
-+/* The planted error: a peak four times too high must miss the expected colour. */
-+static int check_planted(void)
-+{
-+    FFBT2408Hable s;
-+    float out[3];
-+    int detected;
-+
-+    ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, 4 * PEAK);
-+    ff_bt2408_hable_pixel(&s, cases[2].in, out);
-+    detected = !near(out, cases[2].out);
-+    printf("planted wrong peak: %s\n", detected ? "detected" : "MISSED");
-+    return !detected;
-+}
-+
-+/* A peak below 100 cd/m^2 is not expanded: it maps like a 100 cd/m^2 peak. */
-+static int check_low_peak(void)
-+{
-+    FFBT2408Hable low, ref;
-+    float a[3], b[3];
-+    const float in[3] = { 0.6f, 0.4f, 0.3f };
-+    int ok;
-+
-+    ff_bt2408_hable_init(&low, AVCOL_PRI_BT2020, 50.0);
-+    ff_bt2408_hable_init(&ref, AVCOL_PRI_BT2020, 100.0);
-+    ff_bt2408_hable_pixel(&low, in, a);
-+    ff_bt2408_hable_pixel(&ref, in, b);
-+    ok = a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
-+    printf("peak below 100 cd/m^2 clamps: %s\n", ok ? "ok" : "WRONG");
-+    return !ok;
-+}
-+
-+static int expect_refusal(enum AVColorPrimaries prim, double peak, const char *what, int want)
-+{
-+    FFBT2408Hable s;
-+    int ret = ff_bt2408_hable_init(&s, prim, peak);
-+
-+    printf("%s: %s\n", what, ret == want ? "refused" : "ACCEPTED");
-+    return ret != want;
-+}
-+
++/* Run the BT.2408 Hable tone mapping unit test and print actual values. */
 +int main(void)
 +{
++    const float low_in[3] = { 0.6f, 0.4f, 0.3f };
 +    FFBT2408Hable s;
-+    int fails = 0;
++    float out[3];
++    int ret;
 +
-+    if (ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, PEAK) < 0) {
-+        printf("init failed\n");
++    ret = ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, PEAK);
++    if (ret < 0) {
++        printf("init=%s\n", ret_name(ret));
 +        return 1;
 +    }
-+    fails += check_cases(&s);
-+    fails += check_planted();
-+    fails += check_low_peak();
-+    fails += expect_refusal(AVCOL_PRI_BT2020, 0.0, "zero peak", AVERROR(EINVAL));
-+    fails += expect_refusal(AVCOL_PRI_BT2020, NAN, "NaN peak", AVERROR(EINVAL));
-+    fails += expect_refusal(AVCOL_PRI_UNSPECIFIED, PEAK, "unspecified primaries", AVERROR(ENOTSUP));
-+    fails += expect_refusal(AVCOL_PRI_SMPTE431, PEAK, "DCI white point", AVERROR(ENOTSUP));
-+    return fails != 0;
++    for (size_t n = 0; n < FF_ARRAY_ELEMS(cases); n++) {
++        ff_bt2408_hable_pixel(&s, cases[n].in, out);
++        print_rgb(cases[n].name, out);
++    }
++
++    ret = ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, 4 * PEAK);
++    if (ret < 0) {
++        printf("init=%s\n", ret_name(ret));
++        return 1;
++    }
++    ff_bt2408_hable_pixel(&s, cases[2].in, out);
++    print_rgb("warm.peak4000", out);
++
++    ret = ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, 50.0);
++    if (ret < 0) {
++        printf("init=%s\n", ret_name(ret));
++        return 1;
++    }
++    ff_bt2408_hable_pixel(&s, low_in, out);
++    print_rgb("low.peak50", out);
++
++    ret = ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, 100.0);
++    if (ret < 0) {
++        printf("init=%s\n", ret_name(ret));
++        return 1;
++    }
++    ff_bt2408_hable_pixel(&s, low_in, out);
++    print_rgb("low.peak100", out);
++
++    ret = ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, 0.0);
++    printf("zero_peak=%s\n", ret_name(ret));
++
++    ret = ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, NAN);
++    printf("nan_peak=%s\n", ret_name(ret));
++
++    ret = ff_bt2408_hable_init(&s, AVCOL_PRI_UNSPECIFIED, PEAK);
++    printf("unspecified_primaries=%s\n", ret_name(ret));
++
++    ret = ff_bt2408_hable_init(&s, AVCOL_PRI_SMPTE431, PEAK);
++    printf("dci_white_point=%s\n", ret_name(ret));
++
++    return 0;
 +}
+diff --git a/tests/fate-run.sh b/tests/fate-run.sh
+index b23dc8d5eafae6782038043583a5afb675239e46..e79b16c7c693216aaed2668bba21a7d16bd1ce78 100755
+--- a/tests/fate-run.sh
++++ b/tests/fate-run.sh
+@@ -99,6 +99,20 @@ run(){
+     $target_exec $target_path/"$@"
+ }
+ 
++# Preserve the program's exit status before normalizing floating-point output.
++run_refcmp_metadata(){
++    cmp_raw="${outdir}/${test}.raw"
++    cleanfiles="$cleanfiles $cmp_raw"
++    run "$@" >"$cmp_raw"
++    cmp_status=$?
++    if [ "$cmp_status" -ne 0 ]; then
++        cat "$cmp_raw"
++        return "$cmp_status"
++    fi
++    tr -d '\r' <"$cmp_raw" |
++        awk -v ref="$ref" -v fuzz="$fuzz" -f "${base}/refcmp-metadata.awk" -
++}
++
+ runecho(){
+     test "${V:-0}" -gt 0 && echo "$target_exec" $target_path/"$@" >&3
+     $target_exec $target_path/"$@" >&3
 diff --git a/tests/fate/filter-video.mak b/tests/fate/filter-video.mak
-index aba36a5b537ba52196d81b92e31f73eca9e1c960..4391db43c20703e6cafe3069bc174be028aef2ae 100644
+index aba36a5b537ba52196d81b92e31f73eca9e1c960..988b48e5f38d2ff89df6b59089aae0f7e4d0c221 100644
 --- a/tests/fate/filter-video.mak
 +++ b/tests/fate/filter-video.mak
-@@ -540,6 +540,10 @@ fate-filter-nlmeans-integral: libavfilter/tests/integral$(EXESUF)
- fate-filter-nlmeans-integral: CMD = run libavfilter/tests/integral$(EXESUF)
- fate-filter-nlmeans-integral: CMP = null
+@@ -531,6 +531,11 @@ FATE_FILTER-$(call FILTERFRAMECRC, FPS TESTSRC2 SETPTS SETTB) += fate-filter-fps
+ fate-filter-fps-single-cross-start: CMD = framecrc -lavfi testsrc2=s=16x16:r=25/2:d=0.08,settb=1/25,setpts=PTS-1,fps=1:start_time=0
+ fate-filter-fps-single-cross-start: REF = $(SRC_PATH)/tests/ref/fate/filter-fps-single
  
-+FATE_FILTER-yes += fate-filter-bt2408-hable
++FATE_LIBAVFILTER-yes += fate-filter-bt2408-hable
 +fate-filter-bt2408-hable: libavfilter/tests/bt2408_hable$(EXESUF)
-+fate-filter-bt2408-hable: CMD = run libavfilter/tests/bt2408_hable$(EXESUF)
++fate-filter-bt2408-hable: CMD = run_refcmp_metadata libavfilter/tests/bt2408_hable$(EXESUF)
++fate-filter-bt2408-hable: FUZZ = 0.002
 +
- DRAWVG_SCRIPT_ALL = $(SRC_PATH)/tests/ref/lavf/drawvg.all
- 
- FATE_FILTER-$(CONFIG_DRAWVG_FILTER) += fate-filter-drawvg-interpreter
+ FATE_LIBAVFILTER-yes += fate-filter-drawutils
+ fate-filter-drawutils: libavfilter/tests/drawutils$(EXESUF)
+ fate-filter-drawutils: CMD = run libavfilter/tests/drawutils$(EXESUF)
 diff --git a/tests/ref/fate/filter-bt2408-hable b/tests/ref/fate/filter-bt2408-hable
 new file mode 100644
-index 0000000000000000000000000000000000000000..e8613d010c5bc9ddfdafa7ec0d55597d86c2a41c
+index 0000000000000000000000000000000000000000..87b9a792a7dc89e6aa4893bfedff8964fd24f3d9
 --- /dev/null
 +++ b/tests/ref/fate/filter-bt2408-hable
-@@ -0,0 +1,13 @@
-+case 0: ok
-+case 1: ok
-+case 2: ok
-+case 3: ok
-+case 4: ok
-+case 5: ok
-+case 6: ok
-+planted wrong peak: detected
-+peak below 100 cd/m^2 clamps: ok
-+zero peak: refused
-+NaN peak: refused
-+unspecified primaries: refused
-+DCI white point: refused
+@@ -0,0 +1,34 @@
++grey.r=0.1159553
++grey.g=0.1159567
++grey.b=0.1159577
++white.r=0.3907311
++white.g=0.3907358
++white.b=0.3907388
++warm.r=0.7224485
++warm.g=0.3583310
++warm.b=0.2667013
++sky.r=0.0842569
++sky.g=0.2573591
++sky.b=0.5698795
++clipped_blue.r=0.0000000
++clipped_blue.g=0.0704822
++clipped_blue.b=1.0000000
++near_peak.r=0.8532771
++near_peak.g=0.7344868
++near_peak.b=0.7876622
++black.r=0.0000000
++black.g=0.0000000
++black.b=0.0000000
++warm.peak4000.r=0.5074549
++warm.peak4000.g=0.2523239
++warm.peak4000.b=0.1877993
++low.peak50.r=0.4096268
++low.peak50.g=0.2026764
++low.peak50.b=0.1511901
++low.peak100.r=0.4096268
++low.peak100.g=0.2026764
++low.peak100.b=0.1511901
++zero_peak=EINVAL
++nan_peak=EINVAL
++unspecified_primaries=ENOTSUP
++dci_white_point=ENOTSUP

@@ -29,7 +29,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  4 files changed, 184 insertions(+), 10 deletions(-)
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index e402c907fe1c718c86599078aea7670a197f130b..33d28b5de88f19803fb211ce30482f6b0f4303b4 100644
+index 7766f632e9bb5c4866be6d292d8c9475c87c6817..c6bc66c0f8a41c4b62fa7847ed0762b3c67e2939 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
 @@ -12526,7 +12526,29 @@ frame metadata.

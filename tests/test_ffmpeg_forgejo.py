@@ -1267,6 +1267,25 @@ class EditTitleTest(ForgejoTest):
         self.assertEqual(proc.returncode, 81, proc.stderr)
         self.assertEqual(stub.requests, [])
 
+    def test_refused_title_leaves_no_temporary_file(self) -> None:
+        """A title the forge text check refuses removes its temporary copy before exit 81."""
+
+        clean_tmp = self.tmp / "clean-tmp"
+        clean_tmp.mkdir()
+        stub = Stub()
+        proc = self.run_command(
+            stub,
+            "edit-title",
+            "--apply",
+            "--head",
+            A[:12],
+            "1",
+            "Would you like me to add a test?",
+            env_updates={"TMPDIR": str(clean_tmp)},
+        )
+        self.assertEqual(proc.returncode, 81, proc.stderr)
+        self.assertEqual(sorted(p.name for p in clean_tmp.iterdir()), [])
+
     def test_title_file_with_title_argument_is_a_usage_error(self) -> None:
         """A title file and a title argument together are refused before any request."""
 

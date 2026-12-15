@@ -701,6 +701,13 @@ class _StageState:
         self.stripped = bytearray()
         self.refusal: str | None = None
         self.room: int | None = None
+        self.size_stop = False
+
+    def refuse_size(self) -> None:
+        """Stop the stage on excess growth while preserving the first refusal."""
+        self.size_stop = True
+        if self.refusal is None:
+            self.refusal = _TWIN_TOO_LARGE
 
 
 class _Frame:
@@ -767,6 +774,15 @@ def _names_other_fd(cmd: list[str]) -> bool:
     )
 
 
+def _printf_brace_format(word: str) -> bool:
+    """Return whether brace expansion could assemble a printf directive."""
+    if "%" not in word or "{" not in word:
+        return False
+    masked = _mask_quoted_bytes(word.encode("utf-8", "surrogatepass"))
+    interior = masked.partition(b"{")[2].rpartition(b"}")[0]
+    return b"," in interior or b".." in interior
+
+
 def _printf_assigns(args: list[str]) -> bool:
     """Return whether printf may store a variable: -v, %n, or a first word known only when run."""
     rest = args[1:] if args[:1] == ["--"] else args
@@ -777,6 +793,7 @@ def _printf_assigns(args: list[str]) -> bool:
         return True
     return any(
         word.startswith("-v")
+        or _printf_brace_format(word)
         or _PRINTF_N.search(word.replace("%%", "")) is not None
         or _PRINTF_N.search(word.translate(_DROP_QUOTES).replace("%%", "")) is not None
         for word in args
@@ -1531,7 +1548,7 @@ def _dup_replacement(
     word = resolved.word if isinstance(resolved, _Bound) else resolved
     lead = b"<<< " if start == 0 or seg[start - 1 : start] in b" \t" else b" <<< "
     if stage.room is not None and len(lead) + len(word) - (end - start) > stage.room:
-        stage.refusal = stage.refusal or _TWIN_TOO_LARGE
+        stage.refuse_size()
         return None
     return lead + word
 
@@ -1583,12 +1600,12 @@ def _run_byte_stage(payload: tuple[bytes, bytes], flow: _FdFlow) -> _StageState:
         if match.start() < scan_pos:
             continue
         scan_pos, replacement = _step_segment_redirect(seg, masked_seg, match, stage)
-        if stage.refusal == _TWIN_TOO_LARGE:
+        if stage.size_stop:
             break
         if replacement is not None:
             grow = len(replacement) - (scan_pos - match.start())
             if grow > flow.room:
-                stage.refusal = stage.refusal or _TWIN_TOO_LARGE
+                stage.refuse_size()
                 break
             flow.room -= grow
             stage.room = flow.room

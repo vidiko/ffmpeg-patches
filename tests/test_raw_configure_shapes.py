@@ -1623,6 +1623,21 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
         for word in ("%%n", "%s", "%d", "n"):
             with self.subTest(word=word):
                 self.assertFalse(lex_mod._stage_assigns(["printf", word, "d"], False))
+        for word in ("x%{1..3}", "x{'%',v}n"):
+            with self.subTest(word=word):
+                self.assertTrue(lex_mod._stage_assigns(["printf", "--", word], False))
+        for word in (
+            "x{a,b}n",
+            "x{%}n",
+            "x{%,v",
+            "x'{%,v}'n",
+            r"x\{%,v}n",
+            r"x{%\,v}n",
+            'x{%".."v}n',
+            r"x{%,v\}n",
+        ):
+            with self.subTest(word=word):
+                self.assertFalse(lex_mod._stage_assigns(["printf", "--", word], False))
         command = "d=x; exec 3<<<\"$d\"; printf '%n' d; cat <&3"
         for surface in (self._cat_stdin_from_tokens, self._cat_stdin_from_bytes):
             with self.subTest(surface=surface.__name__):
@@ -1756,46 +1771,70 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
     def test_descriptor_rewrite_projects_its_size_and_stops_after_a_refusal(self) -> None:
         """A word that fits rewrites; one byte more refuses before any replacement exists."""
         limit = lex_mod.MAX_SCRIPT_BYTES
-        head, tail = b"exec 3<<<", b"; cat <&3"
-        fit = (limit - len(head) - len(tail) - 1) // 2
-        made: list[bytes] = []
+        head = b"exec 3<<<"
+        allocated: list[bool] = []
         real = lex_mod._dup_replacement
 
         def counting(*args: Any) -> bytes | None:
-            """Record each replacement the rewrite allocates."""
+            """Record every dup attempt, including refusals and unbound descriptors."""
             out = real(*args)
-            if out is not None:
-                made.append(out)
+            allocated.append(out is not None)
             return out
 
-        with unittest.mock.patch.object(lex_mod, "_dup_replacement", counting):
-            out, refusal = lex_mod.rewrite_descriptor_dups_checked(head + b"x" * fit + tail)
-            self.assertIsNone(refusal)
-            self.assertEqual(len(made), 1)
-            self.assertLessEqual(len(out), limit)
-            made.clear()
-            out, refusal = lex_mod.rewrite_descriptor_dups_checked(
-                head + b"x" * (fit + 1) + tail + b"; cat <&3; cat <&3"
-            )
-        self.assertIn("would exceed", str(refusal))
-        self.assertEqual(made, [])
-        self.assertLessEqual(len(out), limit)
+        for prior, reason in ((b"", None), (b'4<<<"$@x" ', lex_mod._STALE.reason)):
+            tail = b"; cat " + prior + b"<&4 <&3 <&5 <&6"
+            fit = (limit - len(head) - len(tail) - 1) // 2
+            with (
+                self.subTest(prior=prior),
+                unittest.mock.patch.object(lex_mod, "_dup_replacement", counting),
+            ):
+                allocated.clear()
+                out, refusal = lex_mod.rewrite_descriptor_dups_checked(head + b"x" * fit + tail)
+                self.assertEqual(refusal, reason)
+                self.assertEqual(allocated, [False, True, False, False])
+                self.assertEqual(len(out), limit - 1)
+                allocated.clear()
+                raw = head + b"x" * (fit + 1) + tail
+                out, refusal = lex_mod.rewrite_descriptor_dups_checked(raw)
+                self.assertEqual(refusal, reason or lex_mod._TWIN_TOO_LARGE)
+                self.assertEqual(allocated, [False, False])
+                self.assertEqual(out, raw)
+
+    def test_descriptor_size_stop_preserves_an_earlier_refusal(self) -> None:
+        """An oversized dup stops the stage even when a stale dup supplied the first reason."""
+        flow = lex_mod._FdFlow(lastpipe=False)
+        flow.fds = {4: lex_mod._STALE, 3: b"x"}
+        flow.room = 0
+        seg = b"cat <&4 <&3 <&3 <&3"
+        with unittest.mock.patch.object(
+            lex_mod, "_dup_replacement", wraps=lex_mod._dup_replacement
+        ) as dup:
+            stage = lex_mod._run_byte_stage((seg, seg), flow)
+        self.assertEqual(stage.refusal, lex_mod._STALE.reason)
+        self.assertEqual(dup.call_count, 2)
+        self.assertTrue(stage.size_stop)
 
     def test_printf_percent_n_follows_bash_stores(self) -> None:
-        """No printf format word reads as non-assigning while Bash stores through it."""
+        """Each listed format word reads as assigning when Bash stores through it."""
         bash = shutil.which("bash")
         if bash is None:
             self.skipTest("bash not found")
         stores = ('"%"n', "'%'\"n\"", "'%'n", "%''n", "%\\n", "%n", '"%n"', "%5n", 'x"%"n', "%%%n")
         none = ('"%\\n"', '"%%"n', "%%n", '%"%"n')
-        for word in stores + none:
+        brace = "x{%,v}n"
+        for word in (*stores, *none, brace):
+            name = "xvn" if word == brace else "v"
+            args = [word] if word == brace else [word, name]
             proc = subprocess.run(  # nosec B603 - fixed bash argv, test-literal printf format word.
                 [
                     bash,
                     "--norc",
                     "--noprofile",
                     "-c",
-                    f'unset v; printf {word} v >/dev/null 2>&1; [ -n "${{v+x}}" ] && echo store',
+                    (
+                        f"unset {name}; printf -- {' '.join(args)} >/dev/null 2>&1; "
+                        f'[ -n "${{{name}+x}}" ] && echo store || echo none'
+                    ),
                 ],
                 env={"PATH": os.defpath},
                 capture_output=True,
@@ -1803,11 +1842,13 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
                 timeout=10,
                 check=False,
             )
-            bash_stores = proc.stdout.strip() == "store"
             with self.subTest(word=word):
-                self.assertEqual(bash_stores, word in stores, proc.stdout)
-                assigns = lex_mod._stage_assigns(["printf", word, "v"], False)
-                self.assertFalse(bash_stores and not assigns)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn(proc.stdout, ("store\n", "none\n"))
+                self.assertEqual(proc.stdout, "none\n" if word in none else "store\n")
+                if proc.stdout == "store\n":
+                    self.assertTrue(lex_mod._stage_assigns(["printf", "--", *args], False))
+                    self.assertTrue(lex_mod._stage_assigns(["printf", *args], False))
         for word in none[1:]:
             with self.subTest(word=word):
                 self.assertFalse(lex_mod._stage_assigns(["printf", word, "v"], False))

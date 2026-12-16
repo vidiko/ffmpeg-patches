@@ -204,7 +204,7 @@ def _guards_import(handler: ast.ExceptHandler) -> bool:
 
 def _children(node: ast.AST) -> Iterator[ast.AST]:
     """Visit runtime branches, including exception handlers and finally blocks."""
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return
     if isinstance(node, ast.If) and ast.unparse(node.test) in {
         "TYPE_CHECKING",
@@ -410,6 +410,28 @@ class CIJobImportsTest(unittest.TestCase):
     def test_function_import(self) -> None:
         """Ignore lazy imports inside functions."""
         self.assertEqual(self._scan({"tests/test_x.py": "def load():\n    import yaml"}), [])
+
+    def test_conditional_function_import(self) -> None:
+        """Ignore imports in functions defined inside a runtime branch."""
+        source = "if enabled:\n    def load():\n        import yaml"
+        self.assertEqual(self._scan({"tests/test_x.py": source}), [])
+
+    def test_class_body_import(self) -> None:
+        """Report imports executed when the module defines a class."""
+        self.assertEqual(
+            self._scan({"tests/test_x.py": "class C:\n    import yaml\n"}),
+            ["w.yml:scan runs tests/test_x.py: tests/test_x.py:2 imports yaml at module level"],
+        )
+
+    def test_method_import(self) -> None:
+        """Ignore lazy imports inside methods."""
+        source = "class C:\n    def load(self):\n        import yaml"
+        self.assertEqual(self._scan({"tests/test_x.py": source}), [])
+
+    def test_guarded_class_import(self) -> None:
+        """Allow class body imports guarded by an outer ImportError handler."""
+        source = "try:\n    class C:\n        import yaml\nexcept ImportError:\n    pass"
+        self.assertEqual(self._scan({"tests/test_x.py": source}), [])
 
     def test_runtime_branch(self) -> None:
         """Follow sibling imports in runtime conditions and skip type-only imports."""

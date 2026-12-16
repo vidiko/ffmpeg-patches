@@ -15,6 +15,8 @@ from typing import NamedTuple
 
 import yaml
 
+ACTION_FILES = ("action.yml", "action.yaml")
+
 
 class Entry(NamedTuple):
     workflow: str
@@ -116,9 +118,62 @@ def _paths(root: Path, args: list[str]) -> Iterator[Path]:
             yield _test_file(root, arg)
 
 
+def _local_actions(root: Path, steps: list[dict]) -> Iterator[Path]:
+    """Resolve local action manifests relative to the checkout."""
+    for step in steps:
+        uses = step.get("uses", "")
+        if not uses.startswith("./"):
+            continue
+        for name in ACTION_FILES:
+            path = (root / uses / name).resolve()
+            if not path.is_relative_to(root.resolve()):
+                raise ValueError(f"action outside repository: {uses}")
+            if path.is_file():
+                yield path
+                break
+        else:
+            raise ValueError(f"missing action: {uses}")
+
+
+def _action_steps(path: Path) -> list[dict]:
+    """Read the steps of a composite action without executing it."""
+    try:
+        with path.open(encoding="utf-8") as stream:
+            runs = yaml.safe_load(stream)["runs"]
+        steps = runs["steps"] if runs["using"] == "composite" else []
+        if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+            raise TypeError("expected a list of steps")
+        return steps
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as error:
+        raise ValueError(f"cannot read action {path}: {error}") from error
+
+
+def _job_steps(root: Path, steps: list[dict], action_count: int) -> Iterator[dict]:
+    """Include steps from each reachable local action once per job."""
+    yield from steps
+    pending = set(_local_actions(root, steps))
+    visited = set()
+    for _ in range(action_count + len(steps)):
+        if not pending:
+            break
+        path = pending.pop()
+        visited.add(path)
+        nested = _action_steps(path)
+        yield from nested
+        pending.update(set(_local_actions(root, nested)) - visited)
+    if pending:
+        raise ValueError(f"action traversal limit exceeded at {min(pending)}")
+
+
 def entry_points(root: Path) -> list[Entry]:
     """List distinct entry files per job without a development install."""
     entries = set()
+    action_count = sum(
+        1
+        for name in ACTION_FILES
+        for path in (root / ".github/actions").rglob(name)
+        if path.is_file()
+    )
     for workflow in sorted((root / ".github/workflows").glob("*.yml")):
         with workflow.open(encoding="utf-8") as stream:
             document = yaml.safe_load(stream)
@@ -126,7 +181,7 @@ def entry_points(root: Path) -> list[Entry]:
             try:
                 calls = [
                     _invocation(words)
-                    for step in config.get("steps", [])
+                    for step in _job_steps(root, config.get("steps", []), action_count)
                     for words in _commands(step.get("run", ""))
                 ]
                 if not any(_installs_dev(call) for call in calls):
@@ -240,17 +295,84 @@ def import_findings(root: Path, entry: Entry) -> list[str]:
 class CIJobImportsTest(unittest.TestCase):
     command = "python3 -B -m unittest -v tests.test_x"
 
-    def _scan(self, files: dict[str, str], *commands: str) -> list[str]:
+    def _scan(self, files: dict[str, str], *commands: str, uses: str = "") -> list[str]:
         """Check a workflow in a temporary checkout without executing its commands."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            steps = [{"run": command} for command in commands or (self.command,)]
+            if uses:
+                steps = [{"uses": uses}]
+            else:
+                steps = [{"run": command} for command in commands or (self.command,)]
             workflow = yaml.safe_dump({"jobs": {"scan": {"steps": steps}}})
             for name, text in {".github/workflows/w.yml": workflow, **files}.items():
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
             return [msg for entry in entry_points(root) for msg in import_findings(root, entry)]
+
+    def _scan_action(self, uses: str, **actions: list[dict[str, str]]) -> list[str]:
+        """Create local composite actions and scan a job calling one action."""
+        files = {"scripts/tool.py": "import yaml\n"}
+        for name, steps in actions.items():
+            files[f".github/actions/{name}/action.yaml"] = yaml.safe_dump(
+                {"runs": {"using": "composite", "steps": steps}}
+            )
+        return self._scan(files, uses=uses)
+
+    def test_action_import(self) -> None:
+        """Report a module-level dependency in a script run by a local action."""
+        findings = self._scan_action(
+            "./.github/actions/prep", prep=[{"run": "python3 scripts/tool.py"}]
+        )
+        self.assertEqual(
+            findings,
+            ["w.yml:scan runs scripts/tool.py: scripts/tool.py:1 imports yaml at module level"],
+        )
+
+    def test_nested_action(self) -> None:
+        """Attribute a nested action's script to its calling job."""
+        findings = self._scan_action(
+            "./.github/actions/outer",
+            outer=[{"uses": "./.github/actions/inner"}],
+            inner=[{"run": "python3 scripts/tool.py"}],
+        )
+        self.assertEqual(
+            findings,
+            ["w.yml:scan runs scripts/tool.py: scripts/tool.py:1 imports yaml at module level"],
+        )
+
+    def test_action_install(self) -> None:
+        """Exempt a job when its action installs development requirements."""
+        steps = [{"run": "pip install -r requirements-dev.txt"}, {"run": "python3 scripts/tool.py"}]
+        self.assertEqual(self._scan_action("./.github/actions/prep", prep=steps), [])
+
+    def test_remote_action(self) -> None:
+        """Ignore actions outside the checkout."""
+        for uses in ("actions/checkout@v4", "docker://alpine"):
+            with self.subTest(uses=uses):
+                self.assertEqual(self._scan_action(uses), [])
+
+    def test_non_composite_action(self) -> None:
+        """Ignore local actions that run without composite steps."""
+        files = {".github/actions/js/action.yml": "runs: {using: node20, main: index.js}"}
+        self.assertEqual(self._scan(files, uses="./.github/actions/js"), [])
+
+    def test_action_cycle(self) -> None:
+        """Finish a cycle while retaining commands from its actions."""
+        findings = self._scan_action(
+            "./.github/actions/a",
+            a=[{"uses": "./.github/actions/b"}],
+            b=[{"uses": "./.github/actions/a"}, {"run": "python3 scripts/tool.py"}],
+        )
+        self.assertEqual(
+            findings,
+            ["w.yml:scan runs scripts/tool.py: scripts/tool.py:1 imports yaml at module level"],
+        )
+
+    def test_missing_action(self) -> None:
+        """Name the workflow, job and missing local action."""
+        with self.assertRaisesRegex(ValueError, r"w\.yml:scan: .*\./\.github/actions/missing"):
+            self._scan_action("./.github/actions/missing")
 
     def test_planted_import(self) -> None:
         """Reject a dependency available only on the workstation."""
@@ -371,5 +493,6 @@ class CIJobImportsTest(unittest.TestCase):
         entries = entry_points(root)
         semgrep = Entry("scanners.yml", "semgrep", Path("tests/test_semgrep_rules.py"))
         self.assertIn(semgrep, entries)
+        self.assertIn(Entry("consumers.yml", "consumers", Path("scripts/series.py")), entries)
         self.assertTrue(any(entry.path.parts[0] == "scripts" for entry in entries))
         self.assertEqual([msg for entry in entries for msg in import_findings(root, entry)], [])

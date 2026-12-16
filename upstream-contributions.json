@@ -1,5 +1,5 @@
 {
-  "checked": "2026-12-15",
+  "checked": "2026-12-16",
   "contributions": [
     {
       "number": 24045,
@@ -1854,6 +1854,14 @@
       "fixes_issues": [],
       "related": [
         {
+          "number": 23806,
+          "kind": "pull",
+          "author": "bcheng",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-16"
+        },
+        {
           "number": 26484,
           "kind": "pull",
           "author": "michaelni",
@@ -2898,6 +2906,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-08"
+        },
+        {
+          "number": 26892,
+          "kind": "pull",
+          "author": "Forgejo_Fairy",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-16"
         }
       ]
     },
@@ -3090,6 +3106,14 @@
           "reason": "same-files",
           "state": "merged",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26893,
+          "kind": "pull",
+          "author": "attu308",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-16"
         }
       ]
     },
@@ -5076,7 +5100,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-15"
         },
         {
@@ -5148,7 +5172,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-15"
         },
         {
@@ -5270,6 +5294,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-15"
+        },
+        {
+          "number": 26891,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-16"
+        },
+        {
+          "number": 26899,
+          "kind": "pull",
+          "author": "dongnguyenminhanh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-16"
         }
       ]
     },
@@ -7940,7 +7980,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-15"
         },
         {
@@ -8054,6 +8094,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-15"
+        },
+        {
+          "number": 26899,
+          "kind": "pull",
+          "author": "dongnguyenminhanh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-16"
         }
       ]
     },
@@ -9220,7 +9268,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-15"
         },
         {
@@ -9300,7 +9348,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-15"
         },
         {
@@ -9400,6 +9448,14 @@
           "seen": "2026-12-15"
         },
         {
+          "number": 26863,
+          "kind": "pull",
+          "author": "toots",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-16"
+        },
+        {
           "number": 26864,
           "kind": "pull",
           "author": "MarcosAsh",
@@ -9422,6 +9478,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-15"
+        },
+        {
+          "number": 26891,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-16"
+        },
+        {
+          "number": 26899,
+          "kind": "pull",
+          "author": "dongnguyenminhanh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-16"
         }
       ]
     }

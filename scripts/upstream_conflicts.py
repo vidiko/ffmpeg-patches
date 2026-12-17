@@ -3,12 +3,15 @@
 # SPDX-License-Identifier: EUPL-1.2
 """List own open FFmpeg forge pulls with merge conflicts or missing manifest rows.
 
-The live scan reads at most 5 pages of open pull requests filtered by
-poster=<login> with a 30 s deadline per HTTP GET; a listing longer than one
-page is read twice, the two reads are compared on pull number, mergeable,
-head.ref, URL and poster, and any difference or a repeated pull exits 2. With
---from-json FILE, FFMPEG_FORGEJO_LOGIN must be set; the script reads one
-regular file of at most 16 MiB and makes no network or keyring access.
+The live scan filters open pulls by poster=<login> with a 30 s deadline per
+HTTP GET. Each read ends at an empty page or exits 2 if none appears within
+5 pages. A full first page or multiple nonempty pages trigger a second read.
+Any difference in pull number, mergeable, head.ref, URL or poster, or a
+repeated pull, exits 2.
+
+With --from-json FILE, set FFMPEG_FORGEJO_LOGIN. The script reads one regular
+file of at most 16 MiB for the saved listing without network or keyring access.
+With --unrecorded it also reads the manifest as a second file.
 
 By default, print one tab-separated stdout line per non-mergeable pull:
 <number>\\tmergeable=false\\t<head.ref>\\t<html_url>
@@ -106,31 +109,27 @@ def _read_regular_bytes(path, max_bytes):
     return raw
 
 
-def _read_stub_file(path):
-    """Read and decode a bounded JSON pull listing from a regular stub file."""
-    try:
-        raw = _read_regular_bytes(path, MAX_STUB_BYTES)
-        return json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise RuntimeError(f"cannot read {path}: {error}") from error
-
-
 def _reject_constant(token: str) -> None:
     """Reject non-JSON numeric constants accepted by the default decoder."""
     raise ValueError(f"invalid JSON constant {token}")
 
 
-def _recorded_numbers(path: Path) -> set[int]:
-    """Collect pull numbers from all manifest rows regardless of state."""
+def _read_stub_file(path):
+    """Decode a bounded saved listing or manifest and reject duplicate keys."""
     try:
         raw = _read_regular_bytes(path, MAX_STUB_BYTES)
-        manifest = json.loads(
+        return json.loads(
             raw.decode("utf-8"),
             object_pairs_hook=series.refuse_duplicates,
             parse_constant=_reject_constant,
         )
     except (OSError, ValueError, RecursionError) as error:
         raise RuntimeError(f"cannot read {path}: {error}") from error
+
+
+def _recorded_numbers(path: Path) -> set[int]:
+    """Collect pull numbers from all manifest rows regardless of state."""
+    manifest = _read_stub_file(path)
     if not isinstance(manifest, dict) or not isinstance(manifest.get("contributions"), list):
         raise RuntimeError(f"{path}: contributions must be a list")
     numbers = set()
@@ -153,13 +152,12 @@ def _pull_fingerprint(row):
     )
 
 
-def _read_pull_snapshot(path, page_size):
+def _read_pull_snapshot(path):
     """Read one bounded pull listing and return rows with their fingerprints."""
-    pulls = fairy_unanswered.paginated(path, max_pages=MAX_PAGES, older="pulls")
-    if len(pulls) >= MAX_PAGES * page_size:
-        raise RuntimeError(
-            f"incomplete pull listing: reached {MAX_PAGES} full pages ({len(pulls)} pulls)"
-        )
+    try:
+        pulls = fairy_unanswered.paginated(path, max_pages=MAX_PAGES, until_empty=True)
+    except fairy_unanswered.IncompleteListing as error:
+        raise RuntimeError(f"incomplete pull listing: {error}") from error
     numbers = set()
     fingerprints = []
     for row in pulls:
@@ -178,10 +176,10 @@ def _read_forge_pulls(login):
     page_size = fairy_unanswered.discover_page_size()
     quoted = urllib.parse.quote(login, safe="")
     path = f"/pulls?state=open&poster={quoted}"
-    pulls, first_fingerprints = _read_pull_snapshot(path, page_size)
-    if len(pulls) < page_size:
+    pulls, first_fingerprints = _read_pull_snapshot(path)
+    if pulls.nonempty_pages <= 1 and len(pulls) < page_size:
         return pulls
-    second_pulls, second_fingerprints = _read_pull_snapshot(path, page_size)
+    second_pulls, second_fingerprints = _read_pull_snapshot(path)
     if second_fingerprints != first_fingerprints:
         raise RuntimeError("pull listing changed during the read; rerun upstream_conflicts")
     return second_pulls

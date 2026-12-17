@@ -603,14 +603,15 @@ Changes appear in its job summary and the `upstream-drift` artifact as
 remains. Apply the downloaded patch with `git apply upstream-drift.patch`,
 review it and submit the update through the usual pull request process.
 
-Run `python3 scripts/upstream_conflicts.py` to list the own open pull requests
-(filtered by poster for the configured login) that the FFmpeg forge marks as
-not mergeable. It prints one line per pull and exits 1 when any is found. The
-live scan reads at most 5 pages; a listing longer than one page is read twice,
-and the two reads are compared on pull number, `mergeable`, `head.ref`, URL and
-poster; any difference or a repeated pull exits 2, as do settings, network and
-incomplete-listing errors. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN`,
-reads one regular file of at most 16 MiB and makes no network or keyring
+Run `python3 scripts/upstream_conflicts.py` to list your open pull requests
+that the FFmpeg forge marks as unmergeable. It prints one line per pull and
+exits 1 when it finds any. The live scan filters by the configured login and
+reads until an empty page. If no empty page appears within 5 pages, it exits 2.
+A full first page or multiple nonempty pages trigger a second read. The scan
+exits 2 if the reads differ in pull number, `mergeable`, `head.ref`, URL or
+poster, if a pull appears twice in one read, or if a settings or network
+error occurs. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN` and reads the
+saved listing from a regular file of at most 16 MiB without network or keyring
 access. A pull read right after a push can transiently report `mergeable` as
 false while the forge still checks it, so rerun before rebasing. The upstream
 conflicts workflow (`upstream-conflicts.yml`) runs this check every six hours
@@ -621,7 +622,8 @@ Run `python3 scripts/upstream_conflicts.py --unrecorded` to list your open
 pull requests missing from `upstream-contributions.json`. A row in any state
 counts. Use `--manifest FILE` to check a different manifest. The command exits
 0 if every pull has a row and 1 if any row is missing. It exits 2 if the
-manifest is unreadable, malformed or larger than 16 MiB.
+manifest is unreadable, exceeds 16 MiB, is not valid JSON, lacks a
+`contributions` list or contains a row without an integer `number`.
 
 Each contribution record in `upstream-contributions.json` may also carry two
 optional lists that do not change the README table:

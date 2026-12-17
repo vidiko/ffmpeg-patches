@@ -54,6 +54,12 @@ def _write_json(directory, name, payload):
     return path
 
 
+def _write_open_manifest(directory, number):
+    """Record one pull as open in the fixture manifest."""
+    row = {"number": number, "state": "open"}
+    return _write_json(directory, "manifest.json", {"contributions": [row]})
+
+
 def _run_cli(*args, timeout=30):
     """Execute upstream_conflicts.py with an explicit environment and deadline."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("FFMPEG_FORGEJO_")}
@@ -118,7 +124,7 @@ class UpstreamConflictsTest(unittest.TestCase):
                 missing.stderr,
                 r"^open_pulls=1 unrecorded=1 login=lusoris read_from=\S+ read_to=\S+\n\Z",
             )
-            _write_json(tmp, "manifest.json", {"contributions": [{"number": 42}]})
+            _write_open_manifest(tmp, 42)
             recorded = _run_cli(*args)
             self.assertEqual((recorded.returncode, recorded.stdout), (0, ""), recorded.stderr)
             self.assertIn("open_pulls=1 unrecorded=0 login=lusoris ", recorded.stderr)
@@ -127,7 +133,7 @@ class UpstreamConflictsTest(unittest.TestCase):
         """Keep merge conflicts independent of missing manifest rows in both modes."""
         with tempfile.TemporaryDirectory() as tmp:
             listing = _write_json(tmp, "pulls.json", [_pull(42, False)])
-            manifest = _write_json(tmp, "manifest.json", {"contributions": [{"number": 42}]})
+            manifest = _write_open_manifest(tmp, 42)
             args = ("--from-json", str(listing))
             rc, stdout, stderr = _run_main(*args, "--unrecorded", "--manifest", str(manifest))
             self.assertEqual((rc, stdout), (0, ""), stderr)
@@ -143,9 +149,13 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertIn("open_pulls=1 mergeable_false=1 login=lusoris ", normal[2])
 
     def test_unrecorded_sorted_across_manifest_states(self) -> None:
-        """Count closed and merged rows and sort missing pull numbers numerically."""
-        rows = [{"number": 3, "state": "closed"}, {"number": 4, "state": "merged"}]
-        pulls = [_pull(11, True), _pull(3, True), _pull(4, False), _pull(2, False)]
+        """Report only pulls with merged or closed rows, sorted by pull number."""
+        rows = [
+            {"number": 3, "state": "open"},
+            {"number": 11, "state": "merged"},
+            {"number": 2, "state": "closed"},
+        ]
+        pulls = [_pull(11, True), _pull(3, True), _pull(2, False)]
         with tempfile.TemporaryDirectory() as tmp:
             listing = _write_json(tmp, "pulls.json", pulls)
             manifest = _write_json(tmp, "manifest.json", {"contributions": rows})
@@ -158,7 +168,23 @@ class UpstreamConflictsTest(unittest.TestCase):
             "2\tunrecorded\tbranch-2\thttps://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/2\n"
             "11\tunrecorded\tbranch-11\thttps://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/11\n",
         )
-        self.assertIn("open_pulls=4 unrecorded=2 login=lusoris ", stderr)
+        self.assertRegex(
+            stderr, r"^open_pulls=3 unrecorded=2 login=lusoris read_from=\S+ read_to=\S+\n\Z"
+        )
+
+    def test_unrecorded_accepts_open_row_alongside_closed_row(self) -> None:
+        """Accept an open row for the same number in either row order."""
+        rows = [{"number": 42, "state": "closed"}, {"number": 42, "state": "open"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = _write_json(tmp, "pulls.json", [_pull(42, True)])
+            for entries in (rows, rows[::-1]):
+                with self.subTest(entries=entries):
+                    manifest = _write_json(tmp, "manifest.json", {"contributions": entries})
+                    rc, stdout, stderr = _run_main(
+                        "--unrecorded", "--from-json", str(listing), "--manifest", str(manifest)
+                    )
+                    self.assertEqual((rc, stdout), (0, ""), stderr)
+                    self.assertIn("open_pulls=1 unrecorded=0 login=lusoris ", stderr)
 
     def test_unrecorded_empty_live_listing(self) -> None:
         """Read the repository manifest and succeed when the forge lists no pulls."""
@@ -189,14 +215,16 @@ class UpstreamConflictsTest(unittest.TestCase):
                 "oversized": '{"contributions":[]}'.ljust(conflicts.MAX_STUB_BYTES + 1),
                 "non-json": "{",
                 "non-json constant": '{"contributions":[],"extra":NaN}',
-                "duplicate key": '{"contributions":[{"number":true,"number":1}]}',
+                "duplicate key": '{"contributions":[{"number":true,"number":1,"state":"open"}]}',
                 "non-object root": "[]",
                 "missing contributions": "{}",
                 "non-list": '{"contributions":{}}',
                 "non-object row": '{"contributions":[1]}',
-                "missing number": '{"contributions":[{}]}',
-                "bool number": '{"contributions":[{"number":true}]}',
-                "string number": '{"contributions":[{"number":"1"}]}',
+                "missing number": '{"contributions":[{"state":"closed"}]}',
+                "bool number": '{"contributions":[{"number":true,"state":"open"}]}',
+                "string number": '{"contributions":[{"number":"1","state":"merged"}]}',
+                "missing state": '{"contributions":[{"number":1}]}',
+                "non-string state": '{"contributions":[{"number":2,"state":false}]}',
             }
             for name, contents in cases.items():
                 with self.subTest(case=name):
@@ -285,7 +313,7 @@ class UpstreamConflictsTest(unittest.TestCase):
                 fairy, "get", side_effect=[{"max_response_items": 50}, *pages, *pages]
             ) as get,
         ):
-            manifest = _write_json(tmp, "manifest.json", {"contributions": [{"number": 1}]})
+            manifest = _write_open_manifest(tmp, 1)
             rc, stdout, stderr = _run_main("--unrecorded", "--manifest", str(manifest))
         self.assertEqual(rc, 1, stderr)
         self.assertEqual(
@@ -730,7 +758,7 @@ class UpstreamConflictsTest(unittest.TestCase):
                 ],
             ),
         ):
-            manifest = _write_json(tmp, "manifest.json", {"contributions": [{"number": 41}]})
+            manifest = _write_open_manifest(tmp, 41)
             rc, stdout, stderr = _run_main("--unrecorded", "--manifest", str(manifest))
         self.assertEqual(rc, 2, stderr)
         self.assertEqual(stdout, "")

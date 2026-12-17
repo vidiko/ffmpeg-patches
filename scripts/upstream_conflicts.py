@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""List own open FFmpeg forge pulls with merge conflicts or missing manifest rows.
+"""List own open FFmpeg forge pulls with merge conflicts or no open manifest row.
 
 The live scan filters open pulls by poster=<login> and uses a 30 s timeout
 for each HTTP GET. Each read must reach an empty page within 5 pages or the
@@ -18,9 +18,10 @@ By default, print one tab-separated stdout line per non-mergeable pull:
 and one stderr summary line:
 open_pulls=N mergeable_false=M login=LOGIN read_from=T1 read_to=T2
 
-With --unrecorded, check only for missing pull numbers in the repository's
+With --unrecorded, report pulls without a matching row in state "open" in
 upstream-contributions.json or --manifest FILE (regular file, at most 16 MiB).
-Rows in any state count. The stdout lines and stderr summary become:
+Every row must have an integer number and a string state.
+The stdout lines and stderr summary become:
 <number>\\tunrecorded\\t<head.ref>\\t<html_url>
 open_pulls=N unrecorded=M login=LOGIN read_from=T1 read_to=T2
 
@@ -128,8 +129,8 @@ def _read_stub_file(path):
         raise RuntimeError(f"cannot read {path}: {error}") from error
 
 
-def _recorded_numbers(path: Path) -> set[int]:
-    """Collect pull numbers from all manifest rows regardless of state."""
+def _open_manifest_numbers(path: Path) -> set[int]:
+    """Validate every manifest row and collect pull numbers from open rows."""
     manifest = _read_stub_file(path)
     if not isinstance(manifest, dict) or not isinstance(manifest.get("contributions"), list):
         raise RuntimeError(f"{path}: contributions must be a list")
@@ -138,7 +139,11 @@ def _recorded_numbers(path: Path) -> set[int]:
         number = row.get("number") if isinstance(row, dict) else None
         if isinstance(number, bool) or not isinstance(number, int):
             raise RuntimeError(f"{path}: contributions[{index}] must have an integer number")
-        numbers.add(number)
+        state = row.get("state")
+        if not isinstance(state, str):
+            raise RuntimeError(f"{path}: contributions[{index}] must have a string state")
+        if state == "open":
+            numbers.add(number)
     return numbers
 
 
@@ -190,7 +195,7 @@ def _parse_args(argv):
     """Parse command-line options for live or saved pull classification."""
     parser = argparse.ArgumentParser(
         prog="upstream_conflicts",
-        description="List own open FFmpeg forge pulls with conflicts or missing manifest rows.",
+        description="List own open FFmpeg forge pulls with conflicts or no open manifest row.",
     )
     parser.add_argument(
         "--from-json",
@@ -200,7 +205,7 @@ def _parse_args(argv):
     parser.add_argument(
         "--unrecorded",
         action="store_true",
-        help="List pulls missing from the contribution manifest instead of merge conflicts.",
+        help='List pulls without a manifest row in state "open" instead of merge conflicts.',
     )
     parser.add_argument(
         "--manifest",
@@ -247,7 +252,7 @@ def _read_and_classify(
         _read_forge_pulls(user_login) if args.from_json is None else _read_stub_file(args.from_json)
     )
     read_to = fairy_unanswered.utc_now()
-    recorded = _recorded_numbers(args.manifest) if args.unrecorded else None
+    recorded = _open_manifest_numbers(args.manifest) if args.unrecorded else None
     findings = classify(pulls, user_login, recorded=recorded)
     return len(pulls), findings, read_from, read_to
 

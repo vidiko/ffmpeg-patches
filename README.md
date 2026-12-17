@@ -127,7 +127,7 @@ classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
 | `upstream-contributions.json` | Upstream pull-request records and states; source of the contributions table |
 | `scripts/series.py` | `check`, `apply`, `export`, the `coverage` and `warnings` gates, the `contributions` table and release `notes` |
 | `scripts/upstream_drift.py` | Compares `upstream-contributions.json` with the FFmpeg forge |
-| `scripts/upstream_conflicts.py` | Lists own open forge pulls with merge conflicts or missing manifest rows |
+| `scripts/upstream_conflicts.py` | Lists your open forge pulls with merge conflicts or no open manifest row |
 | `scripts/upstream_links.py` | Fills linked upstream issues and related pulls, and checks open pulls for overlaps |
 | `scripts/upstream_links_parse.py` | Parses upstream records, issue references and overlap evidence |
 | `scripts/upstream_links_forge.py` | Fetches forge pages within request and scan limits |
@@ -619,11 +619,12 @@ and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable.
 The check names the pulls to rebase on exit 1 and prints an error on exit 2.
 
 Run `python3 scripts/upstream_conflicts.py --unrecorded` to list your open
-pull requests missing from `upstream-contributions.json`. A row in any state
-counts. Use `--manifest FILE` to check a different manifest. The command exits
-0 if every pull has a row and 1 if any row is missing. It exits 2 if the
-manifest is unreadable, exceeds 16 MiB, is not valid JSON, lacks a
-`contributions` list or contains a row without an integer `number`.
+pull requests without a matching row in state `open` in
+`upstream-contributions.json`. Use `--manifest FILE` to check a different
+manifest. The command exits 0 if every pull has an open row and 1 if any
+pull lacks one. It exits 2 if the manifest is unreadable, exceeds 16 MiB,
+is not valid JSON, lacks a `contributions` list or contains a row without
+an integer `number` or a string `state`.
 
 Each contribution record in `upstream-contributions.json` may also carry two
 optional lists that do not change the README table:
@@ -664,8 +665,10 @@ the manifest) to list newly discovered potential overlaps.
 It exits 1 when at least one unrecorded related pull by another author is open
 or merged after the own pull was opened. The daily `upstream.yml` workflow runs
 this check alongside `upstream_drift.py`. The overlap job first checks that
-each of your open pull requests has a manifest row. A missing row fails the
-job, but the overlap scan still runs.
+each of your open pull requests has a manifest row in state `open`.
+This step sets only `FFMPEG_FORGEJO_LOGIN` and uses the same default host
+and repository as the scan. If the check fails or exceeds five minutes,
+the job fails and the overlap scan still runs.
 
 When the scan finds unrecorded overlaps, the job fills rows for the own pulls
 it reported. The refresh (`scripts/upstream_refresh.py`) reads the same window

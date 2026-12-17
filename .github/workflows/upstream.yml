@@ -7,7 +7,7 @@
 # upstream-drift.patch and show the diff in the job summary before
 # failing the run for human review.
 # Unfixed covered_by drift or a tool error also fails, even without a diff.
-# An open pull missing from the manifest fails the job without skipping the overlap scan.
+# An open pull without an open manifest row fails the job without skipping the overlap scan.
 # A run that finds overlaps stays red and publishes a patch only if fill changes the manifest.
 # No pull request is created; repository permissions remain read-only.
 name: upstream drift
@@ -67,7 +67,7 @@ jobs:
   links:
     name: upstream overlap scan
     runs-on: ubuntu-26.04
-    # Two SCAN_BUDGET_SECONDS budgets (check, then fill) plus 10 minutes; test_workflow_actions checks it.
+    # Two SCAN_BUDGET_SECONDS budgets (check, then fill) plus 10 minutes, including 5 for recorded.
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,9 +76,8 @@ jobs:
       - uses: ./.github/actions/setup-python
       - name: Check that every own open pull request is recorded
         id: recorded
+        timeout-minutes: 5
         env:
-          FFMPEG_FORGEJO_HOST: ${{ vars.FFMPEG_FORGEJO_HOST || 'https://code.ffmpeg.org' }}
-          FFMPEG_FORGEJO_REPO: ${{ vars.FFMPEG_FORGEJO_REPO || 'FFmpeg/FFmpeg' }}
           FFMPEG_FORGEJO_LOGIN: ${{ vars.FFMPEG_FORGEJO_LOGIN }}
         run: python3 scripts/upstream_conflicts.py --unrecorded
       - name: Prepare the overlap scan shell

@@ -26,7 +26,7 @@ BASH_STEP = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"]
 CI_PRE_PLAN_SECONDS = 3.6
 CI_FILE_LISTING_SECONDS = 1.08
 BUDGET_HEADROOM = 1.2
-# Overhead beyond check and fill budgets for setup, patch generation and upload.
+# Overhead for setup, the recorded pull check, patch generation and upload.
 OVERLAP_JOB_OVERHEAD_SECONDS = 600
 
 
@@ -142,9 +142,9 @@ class WorkflowActionsTest(unittest.TestCase):
         self.assertEqual(recorded, checks[0])
         self.assertEqual(recorded["id"], "recorded")
         self.assertEqual(recorded["name"], "Check that every own open pull request is recorded")
-        conflicts = ROOT / ".github/workflows/upstream-conflicts.yml"
-        expected = yaml.safe_load(conflicts.read_text(encoding="utf-8"))["jobs"]["conflicts"]
-        self.assertEqual(recorded["env"], expected["env"])
+        self.assertEqual(
+            recorded["env"], {"FFMPEG_FORGEJO_LOGIN": "${{ vars.FFMPEG_FORGEJO_LOGIN }}"}
+        )
         self.assertNotIn("if", recorded)
         self.assertNotIn("continue-on-error", job)
         for step in steps:
@@ -233,7 +233,7 @@ class WorkflowActionsTest(unittest.TestCase):
                     self.assertEqual(summary.read_bytes(), expected.encode("ascii"))
 
     def test_overlap_job_timeout_tracks_scan_budget(self) -> None:
-        """Give overlap scans their own job and a timeout for check and fill budgets."""
+        """Fit the recorded pull check and both scan budgets inside the job timeout."""
         workflow = load_upstream_workflow()
         job = workflow["jobs"]["links"]
         self.assertNotIn("needs", job)
@@ -241,8 +241,11 @@ class WorkflowActionsTest(unittest.TestCase):
             job["timeout-minutes"] * 60,
             2 * upstream_forge.SCAN_BUDGET_SECONDS + OVERLAP_JOB_OVERHEAD_SECONDS,
         )
+        recorded = next(step for step in job["steps"] if step.get("id") == "recorded")
+        self.assertEqual(recorded.get("timeout-minutes"), 5)
         self.assertLessEqual(
-            2 * (upstream_forge.SCAN_BUDGET_SECONDS + upstream_forge.REQUEST_TIMEOUT) + 300,
+            2 * (upstream_forge.SCAN_BUDGET_SECONDS + upstream_forge.REQUEST_TIMEOUT)
+            + recorded["timeout-minutes"] * 60,
             job["timeout-minutes"] * 60,
         )
 

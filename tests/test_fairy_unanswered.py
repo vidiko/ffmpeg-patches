@@ -692,6 +692,27 @@ class FairyUnansweredTest(unittest.TestCase):
             "2026-11-03T09:00:00.5Z",
         )
 
+    def test_main_rejects_duplicate_number_key(self) -> None:
+        """Report a repeated pull number key as a malformed API response."""
+        output, errors = io.StringIO(), io.StringIO()
+        replies = [
+            io.BytesIO(b'{"max_response_items":50}'),
+            io.BytesIO(b'[{"number":42,"number":41,"user":{"login":"lusoris"}}]'),
+            *[io.BytesIO(b"[]") for _ in range(4)],
+        ]
+        with (
+            unittest.mock.patch.object(fairy.OPENER, "open", side_effect=replies),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(errors),
+        ):
+            rc = fairy.main([])
+        self.assertEqual(rc, 1, errors.getvalue())
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(
+            errors.getvalue(),
+            "fairy_unanswered: malformed API response: key 'number' is written twice\n",
+        )
+
     def test_malformed_comment_row_without_user(self):
         """A comment row missing 'user' exits 1 with malformed response message."""
         routes = {

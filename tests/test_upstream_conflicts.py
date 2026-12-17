@@ -711,6 +711,32 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertEqual(stdout, "")
         self.assertTrue(stderr.startswith("upstream_conflicts: "))
 
+    def test_unrecorded_rejects_duplicate_number_key(self) -> None:
+        """Reject a live pull whose second number would hide a missing manifest row."""
+        listing = (
+            b'[{"number":42,"number":41,"user":{"login":"lusoris"},"mergeable":true,'
+            b'"head":{"ref":"branch-42"},'
+            b'"html_url":"https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/42"}]'
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            unittest.mock.patch.object(
+                fairy.OPENER,
+                "open",
+                side_effect=[
+                    io.BytesIO(b'{"max_response_items":50}'),
+                    io.BytesIO(listing),
+                    io.BytesIO(b"[]"),
+                ],
+            ),
+        ):
+            manifest = _write_json(tmp, "manifest.json", {"contributions": [{"number": 41}]})
+            rc, stdout, stderr = _run_main("--unrecorded", "--manifest", str(manifest))
+        self.assertEqual(rc, 2, stderr)
+        self.assertEqual(stdout, "")
+        self.assertTrue(stderr.startswith("upstream_conflicts: malformed API response: "))
+        self.assertIn("key 'number' is written twice", stderr)
+
     def test_request_deadline(self):
         """Pass timeout=30 to OPENER.open for settings discovery and pull listing reads."""
         listing_bytes = json.dumps([_pull(25664, False)]).encode("utf-8")

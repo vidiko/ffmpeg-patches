@@ -615,8 +615,8 @@ saved listing from a regular file of at most 16 MiB without network or keyring
 access. A pull read right after a push can transiently report `mergeable` as
 false while the forge still checks it, so rerun before rebasing. The upstream
 conflicts workflow (`upstream-conflicts.yml`) runs this check every six hours
-and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable, and a
-red run names the pulls to rebase.
+and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable.
+The check names the pulls to rebase on exit 1 and prints an error on exit 2.
 
 Run `python3 scripts/upstream_conflicts.py --unrecorded` to list your open
 pull requests missing from `upstream-contributions.json`. A row in any state

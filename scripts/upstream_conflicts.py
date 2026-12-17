@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: EUPL-1.2
 """List own open FFmpeg forge pulls with merge conflicts or missing manifest rows.
 
-The live scan filters open pulls by poster=<login> with a 30 s deadline per
-HTTP GET. Each read ends at an empty page or exits 2 if none appears within
-5 pages. A full first page or multiple nonempty pages trigger a second read.
+The live scan filters open pulls by poster=<login> and uses a 30 s timeout
+for each HTTP GET. Each read must reach an empty page within 5 pages or the
+scan exits 2. A full first page or multiple nonempty pages trigger a second read.
 Any difference in pull number, mergeable, head.ref, URL or poster, or a
 repeated pull, exits 2.
 
@@ -25,9 +25,10 @@ Rows in any state count. The stdout lines and stderr summary become:
 open_pulls=N unrecorded=M login=LOGIN read_from=T1 read_to=T2
 
 Exit 0 for no findings, 1 for any findings and 2 for invalid settings, network
-or HTTP errors, a refused URL, a malformed, duplicate, changed or incomplete
-listing, or an unreadable or invalid input file. The forge can transiently
-report mergeable=false while checking a pull right after a push.
+or HTTP errors, a refused URL, a malformed listing or an unreadable or invalid
+input file. A repeated pull or a changed or incomplete listing causes exit 2
+only in the live scan. The forge can transiently report
+mergeable=false while checking a pull right after a push.
 """
 
 import argparse

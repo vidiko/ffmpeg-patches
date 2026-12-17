@@ -15,8 +15,9 @@ import urllib.request
 
 try:
     import forge_settings
+    import series
 except ModuleNotFoundError:
-    from scripts import forge_settings
+    from scripts import forge_settings, series
 
 PAGE_CACHE = {}
 REQUEST_TIMEOUT_S = 30
@@ -81,11 +82,11 @@ def discover_page_size():
 
 
 def get(path):
-    """Decode an API GET with a deadline and allow-listed initial and redirect URLs."""
+    """Decode an API GET with a timeout and allow-listed initial and redirect URLs."""
     url = path if urllib.parse.urlsplit(path).scheme else api_url() + path
     check_url(url)
     with OPENER.open(url, timeout=REQUEST_TIMEOUT_S) as r:
-        return json.load(r)
+        return json.load(r, object_pairs_hook=series.refuse_duplicates)
 
 
 class IncompleteListing(RuntimeError):

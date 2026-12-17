@@ -102,6 +102,112 @@ class UpstreamConflictsTest(unittest.TestCase):
         transport.start()
         self.addCleanup(transport.stop)
 
+    def test_unrecorded_until_row_added(self) -> None:
+        """Report a missing pull once and clear the finding when its row is added."""
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = _write_json(tmp, "pulls.json", [_pull(42, True)])
+            manifest = _write_json(tmp, "manifest.json", {"contributions": []})
+            args = ("--from-json", str(listing), "--unrecorded", "--manifest", str(manifest))
+            missing = _run_cli(*args)
+            self.assertEqual(missing.returncode, 1, missing.stderr)
+            self.assertEqual(
+                missing.stdout,
+                "42\tunrecorded\tbranch-42\thttps://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/42\n",
+            )
+            self.assertRegex(
+                missing.stderr,
+                r"^open_pulls=1 unrecorded=1 login=lusoris read_from=\S+ read_to=\S+\n\Z",
+            )
+            _write_json(tmp, "manifest.json", {"contributions": [{"number": 42}]})
+            recorded = _run_cli(*args)
+            self.assertEqual((recorded.returncode, recorded.stdout), (0, ""), recorded.stderr)
+            self.assertIn("open_pulls=1 unrecorded=0 login=lusoris ", recorded.stderr)
+
+    def test_recorded_conflict_only_fails_default_check(self) -> None:
+        """Keep merge conflicts independent of missing manifest rows in both modes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = _write_json(tmp, "pulls.json", [_pull(42, False)])
+            manifest = _write_json(tmp, "manifest.json", {"contributions": [{"number": 42}]})
+            args = ("--from-json", str(listing))
+            rc, stdout, stderr = _run_main(*args, "--unrecorded", "--manifest", str(manifest))
+            self.assertEqual((rc, stdout), (0, ""), stderr)
+            self.assertIn("open_pulls=1 unrecorded=0 login=lusoris ", stderr)
+            normal = _run_main(*args)
+            ignored = _run_main(*args, "--manifest", str(Path(tmp) / "missing"))
+            self.assertEqual(ignored[:2], normal[:2])
+        self.assertEqual(normal[0], 1)
+        self.assertEqual(
+            normal[1],
+            "42\tmergeable=false\tbranch-42\thttps://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/42\n",
+        )
+        self.assertIn("open_pulls=1 mergeable_false=1 login=lusoris ", normal[2])
+
+    def test_unrecorded_sorted_across_manifest_states(self) -> None:
+        """Count closed and merged rows and sort missing pull numbers numerically."""
+        rows = [{"number": 3, "state": "closed"}, {"number": 4, "state": "merged"}]
+        pulls = [_pull(11, True), _pull(3, True), _pull(4, False), _pull(2, False)]
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = _write_json(tmp, "pulls.json", pulls)
+            manifest = _write_json(tmp, "manifest.json", {"contributions": rows})
+            rc, stdout, stderr = _run_main(
+                "--unrecorded", "--from-json", str(listing), "--manifest", str(manifest)
+            )
+        self.assertEqual(rc, 1, stderr)
+        self.assertEqual(
+            stdout,
+            "2\tunrecorded\tbranch-2\thttps://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/2\n"
+            "11\tunrecorded\tbranch-11\thttps://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/11\n",
+        )
+        self.assertIn("open_pulls=4 unrecorded=2 login=lusoris ", stderr)
+
+    def test_unrecorded_empty_live_listing(self) -> None:
+        """Read the repository manifest and succeed when the forge lists no pulls."""
+        with (
+            unittest.mock.patch.object(conflicts, "_read_forge_pulls", return_value=[]) as read,
+            unittest.mock.patch.object(
+                conflicts, "_read_regular_bytes", return_value=b'{"contributions":[]}'
+            ) as files,
+        ):
+            rc, stdout, stderr = _run_main("--unrecorded")
+        read.assert_called_once_with("lusoris")
+        files.assert_called_once_with(
+            ROOT / "upstream-contributions.json", conflicts.MAX_STUB_BYTES
+        )
+        self.assertEqual((rc, stdout), (0, ""), stderr)
+        self.assertIn("open_pulls=0 unrecorded=0 login=lusoris ", stderr)
+
+    def test_unrecorded_rejects_invalid_manifests(self) -> None:
+        """Fail before reporting pulls for unreadable, oversized or malformed manifests."""
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            unittest.mock.patch.object(conflicts, "MAX_STUB_BYTES", 512),
+        ):
+            listing = _write_json(tmp, "pulls.json", [_pull(1, True)])
+            manifest = Path(tmp) / "manifest.json"
+            cases = {
+                "missing": None,
+                "oversized": '{"contributions":[]}'.ljust(conflicts.MAX_STUB_BYTES + 1),
+                "non-json": "{",
+                "non-json constant": '{"contributions":[],"extra":NaN}',
+                "duplicate key": '{"contributions":[{"number":true,"number":1}]}',
+                "non-object root": "[]",
+                "missing contributions": "{}",
+                "non-list": '{"contributions":{}}',
+                "non-object row": '{"contributions":[1]}',
+                "missing number": '{"contributions":[{}]}',
+                "bool number": '{"contributions":[{"number":true}]}',
+                "string number": '{"contributions":[{"number":"1"}]}',
+            }
+            for name, contents in cases.items():
+                with self.subTest(case=name):
+                    if contents is not None:
+                        manifest.write_text(contents, encoding="utf-8")
+                    rc, stdout, stderr = _run_main(
+                        "--unrecorded", "--from-json", str(listing), "--manifest", str(manifest)
+                    )
+                    self.assertEqual((rc, stdout), (2, ""), stderr)
+                    self.assertTrue(stderr.startswith("upstream_conflicts: "), stderr)
+
     def test_planted_red_stub(self):
         """Report the single mergeable-false pull from a saved listing and exit 1."""
         with tempfile.TemporaryDirectory() as tmp:

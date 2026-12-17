@@ -128,6 +128,33 @@ class WorkflowActionsTest(unittest.TestCase):
                             result.stdout,
                         )
 
+    def test_links_job_checks_recorded_pulls_before_scan(self) -> None:
+        """Fail on missing rows while still scanning and refreshing only for overlaps."""
+        workflow = load_upstream_workflow()
+        self.assert_upstream_permissions_are_read_only(workflow)
+        job = workflow["jobs"]["links"]
+        steps = job["steps"]
+        command = "python3 scripts/upstream_conflicts.py --unrecorded"
+        checks = [step for step in steps if step.get("run") == command]
+        self.assertEqual(len(checks), 1)
+        setup, recorded, capture, scan, refresh, _ = steps[-6:]
+        self.assertEqual(setup["uses"], "./.github/actions/setup-python")
+        self.assertEqual(recorded, checks[0])
+        self.assertEqual(recorded["id"], "recorded")
+        self.assertEqual(recorded["name"], "Check that every own open pull request is recorded")
+        conflicts = ROOT / ".github/workflows/upstream-conflicts.yml"
+        expected = yaml.safe_load(conflicts.read_text(encoding="utf-8"))["jobs"]["conflicts"]
+        self.assertEqual(recorded["env"], expected["env"])
+        self.assertNotIn("if", recorded)
+        self.assertNotIn("continue-on-error", job)
+        for step in steps:
+            self.assertNotIn("continue-on-error", step)
+        self.assertEqual(capture["name"], "Prepare the overlap scan shell")
+        self.assertEqual(scan["id"], "links")
+        for step in (capture, scan):
+            self.assertEqual(step["if"], "${{ !cancelled() }}")
+        self.assertEqual(refresh["if"], "failure() && steps.links.outputs.rc == '1'")
+
     def test_links_job_saves_check_and_uploads_refresh_patch(self) -> None:
         """Refresh only after overlaps and publish the patch with read-only permissions."""
         workflow = load_upstream_workflow()

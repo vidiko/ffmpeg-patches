@@ -1031,6 +1031,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 25645,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
           "number": 25692,
           "kind": "pull",
           "author": "kierank",
@@ -4496,6 +4504,14 @@
           "seen": "2026-11-25"
         },
         {
+          "number": 25645,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
           "number": 25647,
           "kind": "pull",
           "author": "Forgejo_Fairy",
@@ -6880,6 +6896,22 @@
           "seen": "2026-12-17"
         },
         {
+          "number": 25640,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 25645,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
           "number": 25646,
           "kind": "pull",
           "author": "JuliusBairaktaris",
@@ -8252,8 +8284,48 @@
           "kind": "pull",
           "author": "toots",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-17"
+        },
+        {
+          "number": 26966,
+          "kind": "pull",
+          "author": "Forgejo_Fairy",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 26975,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 26978,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 26979,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 26980,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
         }
       ]
     },
@@ -8542,6 +8614,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-19"
+        },
+        {
+          "number": 25645,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
         },
         {
           "number": 25647,

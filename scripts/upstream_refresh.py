@@ -7,12 +7,13 @@
         Fill the own pulls named in the saved check output and write a patch
         when that fill changes upstream-contributions.json.
 
-Exit status: 1 when the refresh completes, with or without a patch, 2 on read,
-input, fill or patch-write errors, and 3 when fill published the manifest and
-the patch was written, but fill left its lock cleanup incomplete. Fill reads
-the same window as the scan (the manifest checked date minus 7 days). The run
-that found the overlaps stays red, and the patch is published only when fill
-changes the manifest.
+Exit status: 0 when the patch only adds same-files related rows or changes
+related row states, 1 when the refresh completes without a patch or with any
+other change, 2 on read, input, fill or patch-write errors, and 3 when fill
+published the manifest and the patch was written, but fill left its lock
+cleanup incomplete. Fill reads the same window as the scan (the manifest
+checked date minus 7 days). The patch is published only when fill changes the
+manifest; the run that found the overlaps stays red unless the exit status is 0.
 """
 
 from __future__ import annotations
@@ -143,6 +144,59 @@ def _fill_max_age_days(before: bytes, run_day: date) -> int:
     return days
 
 
+def _without(row: dict, key: str) -> dict:
+    """Return a shallow copy of row without key."""
+    return {name: value for name, value in row.items() if name != key}
+
+
+def _related_rows(rows: object) -> dict | None:
+    """Index bounded related rows by number; None for malformed or duplicate rows."""
+    if not isinstance(rows, list) or len(rows) > series.MAX_RELATED:
+        return None
+    if not all(isinstance(row, dict) for row in rows):
+        return None
+    indexed = {row.get("number"): row for row in rows}
+    return indexed if len(indexed) == len(rows) else None
+
+
+def _routine_related(before: object, after: object) -> bool:
+    """Accept new same-files related rows and state changes of kept rows only."""
+    old, new = _related_rows(before), _related_rows(after)
+    if old is None or new is None or not old.keys() <= new.keys():
+        return False
+    return all(
+        row.get("reason") == "same-files"
+        if number not in old
+        else _without(old[number], "state") == _without(row, "state")
+        for number, row in new.items()
+    )
+
+
+def _routine_contribution(row_old: object, row_new: object) -> bool:
+    """Accept a contribution row whose only change is a routine related list."""
+    if not isinstance(row_old, dict) or not isinstance(row_new, dict):
+        return False
+    plain_old = {"fixes_issues": []} | _without(row_old, "related")
+    return plain_old == {"fixes_issues": []} | _without(row_new, "related") and (
+        _routine_related(row_old.get("related", []), row_new.get("related", []))
+    )
+
+
+def routine_change(before: bytes, after: bytes) -> bool:
+    """Tell whether a fill changed only same-files related rows and related states."""
+    old, new = json.loads(before.decode("utf-8")), json.loads(after.decode("utf-8"))
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return False
+    rows_old, rows_new = old.get("contributions"), new.get("contributions")
+    if not isinstance(rows_old, list) or not isinstance(rows_new, list):
+        return False
+    return (
+        _without(old, "contributions") == _without(new, "contributions")
+        and len(rows_old) == len(rows_new) <= upstream_drift.MAX_SERIES_ENTRIES
+        and all(map(_routine_contribution, rows_old, rows_new))
+    )
+
+
 def _refresh(
     args: argparse.Namespace,
     fetch: upstream_links.Fetch,
@@ -188,6 +242,9 @@ def _refresh(
             file=sys.stderr,
         )
         return leftovers
+    if routine_change(before, after):
+        print("Routine overlap patch: same-files related rows and related states only.")
+        return 0
     return 1
 
 

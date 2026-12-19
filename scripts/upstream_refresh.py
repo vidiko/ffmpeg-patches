@@ -8,12 +8,13 @@
         when that fill changes upstream-contributions.json.
 
 Exit status: 0 when the patch only adds same-files related rows or changes
-related row states, 1 when the refresh completes without a patch or with any
-other change, 2 on read, input, fill or patch-write errors, and 3 when fill
-published the manifest and the patch was written, but fill left its lock
-cleanup incomplete. Fill reads the same window as the scan (the manifest
-checked date minus 7 days). The patch is published only when fill changes the
-manifest; the run that found the overlaps stays red unless the exit status is 0.
+related row states and the check output holds no undecided comparison, 1 when
+the refresh completes without a patch or with any other change, 2 on read,
+input, fill or patch-write errors, and 3 when fill published the manifest and
+the patch was written, but fill left its lock cleanup incomplete. Fill reads
+the same window as the scan (the manifest checked date minus 7 days). The patch
+is published only when fill changes the manifest; the run that found the
+overlaps stays red unless the exit status is 0.
 """
 
 from __future__ import annotations
@@ -114,6 +115,13 @@ def _publish_patch(path: Path, data: bytes) -> None:
         if staged_path is not None:
             staged_path.unlink(missing_ok=True)
         raise
+
+
+def _undecided(check_output: Path) -> bool:
+    """Tell whether the saved check output holds an undecided file comparison."""
+    saved = _read_bounded(check_output, MAX_CHECK_OUTPUT_BYTES, "check output")
+    lines = saved.decode("utf-8").splitlines()
+    return any(len(f := line.split()) >= 5 and f[4].rstrip(":") == "undecided" for line in lines)
 
 
 def _selected_pulls(check_output: Path) -> list[int]:
@@ -242,7 +250,9 @@ def _refresh(
             file=sys.stderr,
         )
         return leftovers
-    if routine_change(before, after):
+    if _undecided(args.check_output):
+        print("Undecided file comparisons in the check output keep the run red.")
+    elif routine_change(before, after):
         print("Routine overlap patch: same-files related rows and related states only.")
         return 0
     return 1

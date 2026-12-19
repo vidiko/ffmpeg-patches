@@ -639,7 +639,8 @@ incomplete. The job uploads an `upstream-overlaps` patch artifact only when the
 fill changes the contribution manifest. When the patch only adds `same-files`
 related rows or changes the `state` of kept related rows, the refresh exits 0
 (`routine_change` in `scripts/upstream_refresh.py`) and the run stays green
-with a warning annotation; any other change, and any tool error, keeps it red.
+with a warning annotation; any other change, an undecided comparison in the
+check output, and any tool error keep it red.
 The job summary also shows the diff. A maintainer applies the patch with
 `git apply` on a branch and opens a pull request, green runs included.
 

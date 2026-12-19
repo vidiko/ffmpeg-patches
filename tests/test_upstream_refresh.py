@@ -158,6 +158,16 @@ class UpstreamRefreshTest(unittest.TestCase):
         self.assertNotIn(ROUTINE_LINE, output)
         self.assert_patch_applies()
 
+    def test_undecided_line_keeps_routine_patch_red(self) -> None:
+        """Exit 1 when the check output also holds an undecided comparison."""
+        undecided = "25805 25951 bcoudurier same-files undecided: 5 files read\n"
+        self.check_output.write_text(RELATION + undecided, encoding="utf-8")
+        rc, output, err = self.run_refresh(planted_forge())
+        self.assertEqual((rc, err), (1, ""))
+        self.assertNotIn(ROUTINE_LINE, output)
+        self.assertIn("Undecided file comparisons in the check output keep the run red.\n", output)
+        self.assert_patch_applies()
+
     def test_routine_change_accepts_only_same_files_rows_and_states(self) -> None:
         """Classify manifest pairs: positive, negative and boundary cases."""
         kept = related_row(1, state="open")

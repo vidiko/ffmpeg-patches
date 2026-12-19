@@ -1,5 +1,5 @@
 {
-  "checked": "2026-12-17",
+  "checked": "2026-12-19",
   "contributions": [
     {
       "number": 24045,
@@ -971,7 +971,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -979,7 +979,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -1501,6 +1501,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-17"
+        },
+        {
+          "number": 26988,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     },
@@ -2656,7 +2664,7 @@
           "kind": "pull",
           "author": "bcoudurier",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-17"
         },
         {
@@ -2938,6 +2946,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-16"
+        },
+        {
+          "number": 27000,
+          "kind": "pull",
+          "author": "sushilei",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     },
@@ -4436,7 +4452,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -4444,7 +4460,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -5342,6 +5358,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-16"
+        },
+        {
+          "number": 26988,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     },
@@ -6544,6 +6568,14 @@
           "seen": "2026-11-25"
         },
         {
+          "number": 23160,
+          "kind": "pull",
+          "author": "chris-hld",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 23263,
           "kind": "pull",
           "author": "birkedal",
@@ -6820,7 +6852,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -6828,7 +6860,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -7224,6 +7256,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 26037,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26041,
           "kind": "pull",
           "author": "kierank",
@@ -7388,7 +7428,7 @@
           "kind": "pull",
           "author": "olivierayache",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-25"
         },
         {
@@ -7590,6 +7630,14 @@
           "reason": "same-files",
           "state": "merged",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26370,
+          "kind": "pull",
+          "author": "GyanD",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         },
         {
           "number": 26375,
@@ -8264,6 +8312,14 @@
           "seen": "2026-12-16"
         },
         {
+          "number": 26900,
+          "kind": "pull",
+          "author": "dun4d",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26939,
           "kind": "pull",
           "author": "ayoubnabil",
@@ -8326,6 +8382,46 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-18"
+        },
+        {
+          "number": 26987,
+          "kind": "pull",
+          "author": "ubitux",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26988,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26992,
+          "kind": "pull",
+          "author": "olivierayache",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26997,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26998,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     },
@@ -8540,7 +8636,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -8548,7 +8644,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -9078,6 +9174,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-25"
+        },
+        {
+          "number": 26370,
+          "kind": "pull",
+          "author": "GyanD",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         },
         {
           "number": 26375,
@@ -9734,6 +9838,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-17"
+        },
+        {
+          "number": 26988,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     }

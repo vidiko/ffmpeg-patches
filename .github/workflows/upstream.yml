@@ -7,10 +7,12 @@
 # upstream-drift.patch and show the diff in the job summary before
 # failing the run for human review.
 # Unfixed covered_by drift or a tool error also fails, even without a diff.
-# An open pull without an open manifest row fails the job without skipping the overlap scan.
-# Overlaps publish a patch when fill changes the manifest. A patch of only new
-# same-files related rows and related state changes leaves the run green with a
-# warning; any other change or a tool error stays red.
+# An open pull without an open manifest row fails the overlap job without
+# skipping the overlap scan or any overlap refresh and patch upload. Overlaps
+# publish a patch when fill changes the manifest. A patch of only new
+# same-files related rows and related state changes leaves the job green with a
+# warning only when the recorded-pull check passed; a recorded-pull failure,
+# any other change, an undecided comparison or a tool error keeps the job red.
 # No pull request is created; repository permissions remain read-only.
 name: upstream drift
 
@@ -103,7 +105,7 @@ jobs:
         run: python3 scripts/upstream_links.py check
       - name: Fill reported overlaps and summarize the patch
         id: refresh
-        if: steps.links.outputs.rc == '1'
+        if: ${{ !cancelled() && steps.links.outputs.rc == '1' }}
         run: |
           rc=0
           python3 scripts/upstream_refresh.py run --check-output "$RUNNER_TEMP/links-check.txt" --patch-out upstream-overlaps.patch || rc=$?

@@ -668,7 +668,8 @@ this check alongside `upstream_drift.py`. The overlap job first checks that
 each of your open pull requests has a manifest row in state `open`.
 This step sets only `FFMPEG_FORGEJO_LOGIN` and uses the same default host
 and repository as the scan. If the check fails or exceeds five minutes,
-the job fails and the overlap scan still runs.
+the overlap scan still runs, refresh still runs on scan exit 1, the patch
+upload still runs when fill changes the manifest, and the job stays red.
 
 When the scan finds unrecorded overlaps, the job fills rows for the own pulls
 it reported. The refresh (`scripts/upstream_refresh.py`) reads the same window
@@ -677,9 +678,10 @@ published the manifest and the patch was written, but fill left its lock cleanup
 incomplete. The job uploads an `upstream-overlaps` patch artifact only when the
 fill changes the contribution manifest. When the patch only adds `same-files`
 related rows or changes the `state` of kept related rows, the refresh exits 0
-(`routine_change` in `scripts/upstream_refresh.py`) and the run stays green
-with a warning annotation; any other change, an undecided comparison in the
-check output, and any tool error keep it red.
+(`routine_change` in `scripts/upstream_refresh.py`), which leaves the job
+green with a warning annotation only when the recorded-pull check passed; a
+failed recorded-pull check, any other change, an undecided comparison in the
+check output, and any tool error keep the job red.
 The job summary also shows the diff. A maintainer applies the patch with
 `git apply` on a branch and opens a pull request, green runs included.
 

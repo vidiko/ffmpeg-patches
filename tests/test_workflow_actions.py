@@ -139,9 +139,9 @@ class WorkflowActionsTest(unittest.TestCase):
         self.assertEqual(len(checks), 1)
         recorded = checks[0]
         at = steps.index(recorded)
+        self.assertGreater(at, 0)
         self.assertEqual(steps[at - 1].get("uses"), "./.github/actions/setup-python")
-        capture, scan = steps[at + 1], steps[at + 2]
-        refresh = next(step for step in steps if step.get("id") == "refresh")
+        capture, scan, refresh = steps[at + 1], steps[at + 2], steps[at + 3]
         self.assertEqual(recorded["id"], "recorded")
         self.assertEqual(recorded["name"], "Check that every own open pull request is recorded")
         self.assertEqual(
@@ -150,14 +150,15 @@ class WorkflowActionsTest(unittest.TestCase):
         self.assertNotIn("if", recorded)
         self.assertNotIn("continue-on-error", job)
         for step in steps:
-            if step.get("id") != "links":
+            if step is not scan:
                 self.assertNotIn("continue-on-error", step)
         self.assertEqual(capture["name"], "Prepare the overlap scan shell")
         self.assertEqual(scan["id"], "links")
         self.assertIs(scan["continue-on-error"], True)
         for step in (capture, scan):
             self.assertEqual(step.get("if"), "${{ !cancelled() }}")
-        self.assertEqual(refresh["if"], "steps.links.outputs.rc == '1'")
+        self.assertEqual(refresh["id"], "refresh")
+        self.assertEqual(refresh["if"], "${{ !cancelled() && steps.links.outputs.rc == '1' }}")
         self.assertEqual(steps[-1]["name"], "Fail unless the overlaps were routine")
 
     def test_links_job_saves_check_and_uploads_refresh_patch(self) -> None:
@@ -171,7 +172,7 @@ class WorkflowActionsTest(unittest.TestCase):
         self.assertIs(scan["continue-on-error"], True)
         self.assert_links_shell_reports_status(capture["run"], scan)
         self.assertEqual(refresh["id"], "refresh")
-        self.assertEqual(refresh["if"], "steps.links.outputs.rc == '1'")
+        self.assertEqual(refresh["if"], "${{ !cancelled() && steps.links.outputs.rc == '1' }}")
         self.assertNotIn("continue-on-error", refresh)
         self.assertEqual(
             gate["if"],

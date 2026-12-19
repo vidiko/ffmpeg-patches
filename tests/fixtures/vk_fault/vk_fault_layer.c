@@ -1,6 +1,6 @@
 /*
  * vk_fault_layer: Vulkan layer VK_LAYER_VMAFX_fault that injects deterministic
- * begin, submission and image view failures for patch 0022 tests.
+ * begin, submission and image view failures for patch 0023 tests.
  *
  * VMAFX_VK_FAULT accepts a comma-separated list of at most 8 items (at most
  * 127 characters) from begin=N, submit=N, view=N (N in 1..1000).

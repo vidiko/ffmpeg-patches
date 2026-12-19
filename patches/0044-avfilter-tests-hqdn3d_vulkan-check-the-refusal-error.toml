@@ -1,7 +1,7 @@
 status = "unsubmitted"
 upstream = ""
 consumers = ["vmafx", "pelorus"]
-origin = "refusal error and p012 checks for libavfilter/tests/hqdn3d_vulkan.c from the 2026-11-15 review round, kept apart from 0022 so that they follow FFmpeg pull request 25879 upstream after it merges"
+origin = "refusal error and p012 checks for libavfilter/tests/hqdn3d_vulkan.c from the 2026-11-15 review round, kept apart from 0023 so that they follow FFmpeg pull request 25879 upstream after it merges"
 notes = """
 Adds to the test program of FFmpeg pull request 25879 (head ef7f006b20) what that \
 head does not check: test_refusal returns a refusal error other than AVERROR(EINVAL), \
@@ -10,7 +10,8 @@ are 0xFFF0 throughout, and no low 4-bit sample bit is set. The 25879 head itself
 fails the run when the filter accepts a changed format, so that part of the earlier \
 patch 0043 is gone. Applies in both release and master modes. It was 0043 until \
 2026-12-14, when the above-depth case of the former 0042 moved into the hqdn3d_vulkan \
-patch, then 0042 until 2026-12-19, when the backport 0015 was inserted."""
+patch, then 0042 and 0043 until 2026-12-19, when the two OpenCL backports 0015 and 0016 \
+were inserted."""
 
 [[exceptions]]
 rule = "HISS-04"

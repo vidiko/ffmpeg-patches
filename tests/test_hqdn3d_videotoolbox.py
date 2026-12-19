@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Regression tests for patch 0025 (hqdn3d_videotoolbox).
+"""Regression tests for patch 0026 (hqdn3d_videotoolbox).
 
-0025: the new hqdn3d_videotoolbox filter runs the integer hqdn3d filter in
+0026: the new hqdn3d_videotoolbox filter runs the integer hqdn3d filter in
 two Metal kernels and must give the same output samples as the CPU hqdn3d
 filter (ADR-0004), by the comparison rule of tests/test_hqdn3d_vulkan.py.
 The filter takes yuv420p and the two-plane nv12, nv16, nv24, p010, p210,
@@ -31,6 +31,7 @@ the cases are skipped.
 from __future__ import annotations
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -50,7 +51,18 @@ FORMATS = {
     "p416le": ("yuv444p16le", 16, False),
 }
 PATCHES = Path(__file__).resolve().parent.parent / "patches"
-PATCH = next(PATCHES.glob("[0-9][0-9][0-9][0-9]-avfilter-vf_hqdn3d_videotoolbox-*.patch"))
+PATCH_GLOB = "[0-9][0-9][0-9][0-9]-avfilter-vf_hqdn3d_videotoolbox-*.patch"
+
+
+def videotoolbox_patch(patches: Path = PATCHES) -> Path:
+    """The one hqdn3d_videotoolbox patch; a stale copy beside it is refused."""
+    found = sorted(patches.glob(PATCH_GLOB))
+    if len(found) != 1:
+        raise RuntimeError(f"hqdn3d_videotoolbox patch not found once: {found}")
+    return found[0]
+
+
+PATCH = videotoolbox_patch()
 
 
 def patch_formats(text: str) -> tuple[set[str], set[str]]:
@@ -77,7 +89,7 @@ chains = runner.chains
 
 
 class FormatListTest(unittest.TestCase):
-    """0025: the patch accepts and documents exactly the formats under test."""
+    """0026: the patch accepts and documents exactly the formats under test."""
 
     def test_patch_formats_match(self) -> None:
         code, doc = patch_formats(PATCH.read_text(encoding="utf-8"))
@@ -89,10 +101,22 @@ class FormatListTest(unittest.TestCase):
         code, _ = patch_formats(text)
         self.assertNotEqual(code, expected_formats())
 
+    def test_stale_second_patch_is_refused(self) -> None:
+        """A stale videotoolbox patch beside the current one fails the lookup."""
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            name = PATCH.name[5:]
+            (folder / f"0025-{name}").write_text("stale", encoding="utf-8")
+            (folder / f"0026-{name}").write_text("current", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                videotoolbox_patch(folder)
+            (folder / f"0025-{name}").unlink()
+            self.assertEqual(videotoolbox_patch(folder).name, f"0026-{name}")
+
 
 @unittest.skipUnless(FFMPEG, "set VT_FFMPEG")
 class Hqdn3dVideoToolboxTest(helpers.Hqdn3dDeviceMixin, unittest.TestCase):
-    """0025: the Metal hqdn3d path must match the CPU path."""
+    """0026: the Metal hqdn3d path must match the CPU path."""
 
     runner = runner
     reset_device = "vt"

@@ -34,8 +34,20 @@ STALE = "c1f8e9c2a0"
 BODY = "new body\nline two\n"
 NOW = "2026-11-06T09:00:00Z"
 OVERLAP_FILE = "libavfilter/vf_find_rect.c"
+PULL_1 = "/api/v1/repos/FFmpeg/FFmpeg/pulls/1"
 HELPER_SUBCOMMANDS = frozenset(
-    {"close", "comment", "edit-body", "issue", "pr", "push", "fairy-reviews", "overlap", "reply"}
+    {
+        "close",
+        "comment",
+        "edit-body",
+        "edit-title",
+        "issue",
+        "pr",
+        "push",
+        "fairy-reviews",
+        "overlap",
+        "reply",
+    }
 )
 
 
@@ -190,6 +202,8 @@ class Stub:
     """Forgejo API stub.
 
     heads: head sha returned by successive GET /pulls/1 (the last one repeats).
+    titles: optional titles for successive GET /pulls/1; an independent counter repeats the last.
+    A non-ignored title PATCH overrides scripted titles for every later read.
     polls: sha -> list of status lists, one per poll (page 1 starts a poll; the last repeats).
     fail_status: answer the status endpoint with HTTP 500.
     pull_status: answer GET /pulls/1 with this HTTP status instead of a pull.
@@ -214,9 +228,10 @@ class Stub:
         polls: dict[str, list[list[dict]]] | None = None,
         pull_status: int = 200,
         reviewers: list[list[str]] | None = None,
+        titles: list[object] | None = None,
         **kwargs: object,
     ):
-        """Initialize scripted responses and persistent requested team reviewers."""
+        """Initialize scripted heads and titles, edits and persistent requested team reviewers."""
 
         heads = heads or [A]
         polls = polls or {}
@@ -246,6 +261,7 @@ class Stub:
         self.fail_comments: set[int] = set()
         self.paginate_large_comments = bool(kwargs.get("paginate_large_comments", False))
         self.head_reads = 0
+        self.title_reads = 0
         self.reviewer_reads = 0
         self.poll_index = {sha: -1 for sha in polls}
         self.requests: list[tuple[str, str, str]] = []
@@ -258,6 +274,18 @@ class Stub:
         self.request_status = 201
         self.branch_head = kwargs.get("branch_head")
         self.branch_status = int(kwargs.get("branch_status", 200))
+        self.title = kwargs.get("title", "old title")
+        self.titles = titles
+        self.ignore_title_patch = bool(kwargs.get("ignore_title_patch", False))
+
+    def next_title(self) -> object:
+        """Return the next scripted or persisted title, counting each pull read separately."""
+
+        title = self.title
+        if self.titles:
+            title = self.titles[min(self.title_reads, len(self.titles) - 1)]
+        self.title_reads += 1
+        return title
 
     def head(self) -> object:
         """Return the next scripted pull head, repeating the last."""
@@ -278,12 +306,13 @@ class Stub:
         return full[(page - 1) * limit : page * limit]
 
     def pull(self) -> dict:
-        """Return scripted user reviewers and the persisted requested team state."""
+        """Return the scripted title and head, user reviewers and persisted requested team state."""
 
         reviewers = self.reviewers[min(self.reviewer_reads, len(self.reviewers) - 1)]
         self.reviewer_reads += 1
         return {
             "number": 1,
+            "title": self.next_title(),
             "head": {"sha": self.head()},
             "merge_base": self.merge_base,
             "body": self.pull_body,
@@ -578,16 +607,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(404, {})
 
     def do_PATCH(self) -> None:
-        """Record pull edits, apply a close unless the stub ignores it, and acknowledge."""
+        """Record pull edits, apply a /pulls/1 title or close unless ignored, and acknowledge."""
 
         data = self.rfile.read(int(self.headers["Content-Length"])).decode()
         stub = self.stub()
         stub.requests.append(("PATCH", self.path, data))
-        if (
-            self.path.endswith("/pulls/1")
-            and json.loads(data).get("state") == "closed"
-            and not stub.ignore_close
-        ):
+        payload = json.loads(data)
+        # Only the served pull of the served repository keeps a title; other PATCHes fail read-back.
+        if self.path == PULL_1 and "title" in payload and not stub.ignore_title_patch:
+            stub.title = payload["title"]
+            stub.titles = None
+        if self.path == PULL_1 and payload.get("state") == "closed" and not stub.ignore_close:
             stub.pull_state = "closed"
         self.reply(200, {"html_url": "stub/pulls/1"})
 
@@ -1031,6 +1061,358 @@ class FairyReviewsTest(ForgejoTest):
                 self.assertEqual(proc.stdout, "")
 
 
+class EditTitleTest(ForgejoTest):
+    """Exercise guarded title edits, dry runs and exact read-back verification."""
+
+    def edit_title(
+        self, stub: Stub, title: str = "new title", *args: str, head: str = A[:12]
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a title edit with a tested head and the shared pull number."""
+
+        return self.run_command(stub, "edit-title", *args, "--head", head, "1", title)
+
+    def patches(self, stub: Stub) -> list[dict]:
+        """Return complete JSON payloads from recorded PATCH requests."""
+
+        return [json.loads(data) for method, _, data in stub.requests if method == "PATCH"]
+
+    def test_dry_run(self) -> None:
+        """A safe title edit defaults to a dry run without any PATCH."""
+
+        stub = Stub([A], {A: [[label("success"), OTHER]]})
+        proc = self.edit_title(stub)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("dry run, would change the title of #1 from: old title", proc.stdout)
+        self.assertIn("dry run, to: new title", proc.stdout)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_apply(self) -> None:
+        """Apply reads the pull five times before PATCH, the last for the own-pull guard."""
+
+        stub = Stub([A], {A: [[label("success"), OTHER]]})
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.patches(stub), [{"title": "new title"}])
+        self.assertEqual([path for method, path, _ in stub.requests if method == "PATCH"], [PULL_1])
+        self.assertEqual(proc.stdout, "stub/pulls/1\nffmpeg-forgejo: title read back: new title\n")
+        self.assertEqual(stub.requests[-1][:2], ("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/1"))
+        patch_index = next(i for i, (method, _, _) in enumerate(stub.requests) if method == "PATCH")
+        pull_reads = [
+            path
+            for method, path, _ in stub.requests[:patch_index]
+            if method == "GET" and path.endswith("/pulls/1")
+        ]
+        self.assertEqual(len(pull_reads), 5)
+        guard_read = next(
+            i for i, (method, path, _) in enumerate(stub.requests) if path == "/api/v1/user"
+        )
+        self.assertIn(
+            ("GET", PULL_1),
+            [(m, pth) for m, pth, _ in stub.requests[guard_read + 1 : patch_index]][1:],
+            "the tested-head read must follow the ownership read",
+        )
+
+    def test_title_uses_tested_head_response(self) -> None:
+        """The accepted head's matching title ends the edit before a changed-head response."""
+
+        stub = Stub([A, B], titles=["new title", "old title"])
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(stub.requests, [("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/1", "")])
+        self.assertEqual(proc.stdout, "ffmpeg-forgejo: #1 title already reads: new title\n")
+        self.assertEqual(self.patches(stub), [])
+
+    def test_title_ignores_unchecked_response(self) -> None:
+        """Reads 1 and 5 hold the old title; reads 2 to 4 and read-back 6 hold the new."""
+
+        stub = Stub(
+            [A],
+            {A: [[label("success")]]},
+            titles=["old title", "new title", "new title", "new title", "old title", "new title"],
+        )
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.patches(stub), [{"title": "new title"}])
+        self.assertNotIn("already reads", proc.stdout)
+
+    def test_head_mismatch(self) -> None:
+        """A mismatched head refuses before Autolabel checks or a PATCH."""
+
+        stub = Stub([A], {A: [[label("success")]]})
+        proc = self.edit_title(stub, "new title", "--apply", head=B[:12])
+        self.assertEqual(proc.returncode, 76, proc.stderr)
+        self.assertIn(B[:12], proc.stderr)
+        self.assertIn(A, proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+        self.assertEqual(len(stub.requests), 1)
+
+    def test_head_moves_during_wait(self) -> None:
+        """The second tested-head check rejects a push during Autolabel checks."""
+
+        stub = Stub([A, A, A, A, B], {A: [[label("pending")], [label("success")]]})
+        proc = self.edit_title(stub, "new title", "--apply", "--wait")
+        self.assertEqual(proc.returncode, 76, proc.stderr)
+        self.assertIn(A[:12], proc.stderr)
+        self.assertIn(B, proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_head_moves_before_final_read_without_wait(self) -> None:
+        """Without --wait, a head moved at the Autolabel recheck exits 75 unpatched."""
+
+        stub = Stub([A, A, B], {A: [[label("success")]]})
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertIn("superseded by a new push", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_full_head_moves_within_tested_prefix(self) -> None:
+        """A final head sharing the tested prefix but not the Autolabel head exits 76 unpatched."""
+
+        moved = A[:39] + "b"
+        stub = Stub([A, A, A, moved], {A: [[label("success")]]})
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 76, proc.stderr)
+        self.assertIn(f"live head {moved} differs from head {A}", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_uppercase_autolabel_head_matches_live_head(self) -> None:
+        """An uppercase API head equals its lowercased final read, so the edit proceeds."""
+
+        upper = A.upper()
+        stub = Stub([upper], {upper: [[label("success")]]})
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.patches(stub), [{"title": "new title"}])
+
+    def test_pending(self) -> None:
+        """A running Autolabel job refuses an applied title change with exit 75."""
+
+        stub = Stub([A], {A: [[label("pending"), OTHER]]})
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertIn("an edit of the pull request now cancels it", proc.stderr)
+        self.assertNotIn("body edit", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_unchanged_title(self) -> None:
+        """An exact current title succeeds without an unnecessary PATCH."""
+
+        stub = Stub([A], {A: [[label("success")]]}, title="new title")
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "ffmpeg-forgejo: #1 title already reads: new title\n")
+        self.assertEqual(self.patches(stub), [])
+
+    def test_unchanged_title_skips_pending_autolabel(self) -> None:
+        """An unchanged title succeeds before polling a pending Autolabel job."""
+
+        stub = Stub([A], {A: [[label("pending")]]}, title="new title")
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "ffmpeg-forgejo: #1 title already reads: new title\n")
+        self.assertEqual(self.patches(stub), [])
+        self.assertEqual(stub.poll_index[A], -1)
+
+    def test_unchanged_title_with_wait_does_not_poll(self) -> None:
+        """Wait mode returns an unchanged title without any Autolabel poll."""
+
+        stub = Stub([A], {A: [[label("pending")]]}, title="new title")
+        proc = self.edit_title(stub, "new title", "--apply", "--wait")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+        self.assertEqual(stub.poll_index[A], -1)
+
+    def test_unchanged_title_still_checks_head(self) -> None:
+        """An unchanged title still rejects a mismatched head before any wait."""
+
+        stub = Stub([A], {A: [[label("pending")]]}, title="new title")
+        proc = self.edit_title(stub, "new title", "--apply", head=B[:12])
+        self.assertEqual(proc.returncode, 76, proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+        self.assertEqual(len(stub.requests), 1)
+        self.assertEqual(stub.poll_index[A], -1)
+
+    def test_other_author_is_refused(self) -> None:
+        """An applied title change on a pull of another login exits 80 without PATCH."""
+
+        stub = Stub([A], {A: [[label("success")]]}, pull_author="someone-else")
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 80, proc.stderr)
+        self.assertIn("authored by someone-else, not tester; title not changed", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_closed_pull_is_refused(self) -> None:
+        """An applied title change on a closed own pull exits 1 without PATCH."""
+
+        stub = Stub([A], {A: [[label("success")]]}, pull_state="closed")
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_title_file(self) -> None:
+        """A title file is read once and sent as the title field alone."""
+
+        (self.tmp / "title.txt").write_text("new title\n", encoding="utf-8")
+        stub = Stub([A], {A: [[label("success")]]})
+        proc = self.run_command(
+            stub,
+            "edit-title",
+            "--apply",
+            "--title-file",
+            str(self.tmp / "title.txt"),
+            "--head",
+            A[:12],
+            "1",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.patches(stub), [{"title": "new title"}])
+
+    def test_filler_title_is_refused_before_any_request(self) -> None:
+        """A title the forge text check refuses exits 81 before any request."""
+
+        stub = Stub()
+        proc = self.edit_title(stub, "Would you like me to add a test?", "--apply")
+        self.assertEqual(proc.returncode, 81, proc.stderr)
+        self.assertEqual(stub.requests, [])
+
+    def test_refused_title_leaves_no_temporary_file(self) -> None:
+        """A title the forge text check refuses removes its temporary copy before exit 81."""
+
+        clean_tmp = self.tmp / "clean-tmp"
+        clean_tmp.mkdir()
+        stub = Stub()
+        proc = self.run_command(
+            stub,
+            "edit-title",
+            "--apply",
+            "--head",
+            A[:12],
+            "1",
+            "Would you like me to add a test?",
+            env_updates={"TMPDIR": str(clean_tmp)},
+        )
+        self.assertEqual(proc.returncode, 81, proc.stderr)
+        self.assertEqual(sorted(p.name for p in clean_tmp.iterdir()), [])
+
+    def test_title_file_with_title_argument_is_a_usage_error(self) -> None:
+        """A title file and a title argument together are refused before any request."""
+
+        (self.tmp / "title.txt").write_text("new title\n", encoding="utf-8")
+        stub = Stub()
+        proc = self.run_command(
+            stub,
+            "edit-title",
+            "--title-file",
+            str(self.tmp / "title.txt"),
+            "--head",
+            A[:12],
+            "1",
+            "x",
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(stub.requests, [])
+
+    def test_readback_mismatch(self) -> None:
+        """An ignored title PATCH fails with both expected and actual titles."""
+
+        stub = Stub([A], {A: [[label("success")]]}, ignore_title_patch=True)
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(self.patches(stub), [{"title": "new title"}])
+        self.assertIn("old title", proc.stderr)
+        self.assertIn("new title", proc.stderr)
+
+    def test_invalid_titles(self) -> None:
+        """Blank, multiline and overlong titles fail validation before any request."""
+
+        for title, reason in (
+            ("", "empty"),
+            (" \t ", "whitespace"),
+            ("first\nsecond", "single line"),
+            ("first\rsecond", "single line"),
+            ("x" * 256, "255 characters"),
+        ):
+            with self.subTest(title=title):
+                stub = Stub()
+                proc = self.edit_title(stub, title, "--apply")
+                self.assertEqual(proc.returncode, 64, proc.stderr)
+                self.assertIn(reason, proc.stderr)
+                self.assertEqual(stub.requests, [])
+
+    def test_title_length_boundary(self) -> None:
+        """Exactly 255 Unicode characters are accepted without changing the title."""
+
+        title = "é" * 255
+        stub = Stub([A], {A: [[label("success")]]})
+        proc = self.edit_title(stub, title)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(title, proc.stdout)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_invalid_options(self) -> None:
+        """Missing or malformed heads, unknown options and wrong counts fail usage."""
+
+        for args in (
+            ("1", "new title"),
+            ("--head", "xyz", "1", "new title"),
+            ("--unknown", "--head", A, "1", "new title"),
+            ("--head", A, "1"),
+            ("--head", A, "1", "new title", "extra"),
+        ):
+            with self.subTest(args=args):
+                stub = Stub()
+                proc = self.run_command(stub, "edit-title", "--apply", *args)
+                self.assertEqual(proc.returncode, 64, proc.stderr)
+                self.assertIn("usage: edit-title", proc.stderr)
+                self.assertEqual(stub.requests, [])
+
+    def test_not_pull_request(self) -> None:
+        """An issue without a pull head refuses with exit 76 and no PATCH."""
+
+        stub = Stub(pull_status=404)
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 76, proc.stderr)
+        self.assertIn("not a pull request", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_pull_read_failure(self) -> None:
+        """A failed live-head read exits 1 without any PATCH."""
+
+        stub = Stub(pull_status=500)
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("cannot read the head", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_literal_title(self) -> None:
+        """Leading at signs, quotes and shell syntax stay literal JSON title values."""
+
+        title = '@literal "title" $(false) `false` \\ é'
+        stub = Stub([A], {A: [[label("success")]]})
+        proc = self.edit_title(stub, title, "--apply")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.patches(stub), [{"title": title}])
+        self.assertIn(f"title read back: {title}", proc.stdout)
+
+    def test_readback_preserves_newlines(self) -> None:
+        """A trailing newline on the returned title cannot pass an exact comparison."""
+
+        stub = Stub([A], {A: [[label("success")]]}, title="new title\n", ignore_title_patch=True)
+        proc = self.edit_title(stub, "new title", "--apply")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("title read-back mismatch", proc.stderr)
+        self.assertEqual(self.patches(stub), [{"title": "new title"}])
+
+    def test_invalid_number(self) -> None:
+        """A nonnumeric pull number fails before any request."""
+
+        stub = Stub()
+        proc = self.run_command(stub, "edit-title", "--apply", "--head", A, "bad", "new title")
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("not a PR number: bad", proc.stderr)
+        self.assertEqual(stub.requests, [])
+
+
 class EditBodyTest(ForgejoTest):
     """Exercise body-edit decisions against scripted commit statuses."""
 
@@ -1085,6 +1467,17 @@ class EditBodyTest(ForgejoTest):
         self.assert_refused(Stub([A], {A: [[label("pending"), OTHER]]}))
         stub = Stub([A], {A: [[other_status("success", NOW)]]})
         self.assertEqual(self.run_helper(stub, env_updates={"FFMPEG_FORGEJO_NOW": NOW}), 75)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_pending_refusal_names_pull_request_edit(self) -> None:
+        """Pending Autolabel refuses a body edit with a shared pull-request diagnostic."""
+
+        stub = Stub([A], {A: [[label("pending"), OTHER]]})
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertEqual(proc.returncode, 75, proc.stderr)
+        self.assertIn("an edit of the pull request now cancels it", proc.stderr)
         self.assertEqual(self.patches(stub), [])
 
     def test_fresh_head_without_autolabel_is_refused(self) -> None:
@@ -5058,7 +5451,7 @@ MUTANTS = {
         "test_pending_and_none_are_refused",
     ),
     "head not rechecked": (
-        'if require_current_base "$1" 0 "$snapshot" "$sha" "$2"; then break; fi',
+        'if require_current_base "$1" 0 "$body_file" "$sha" "$base_label"; then break; fi',
         "break",
         "test_a_push_during_the_check_is_not_cleared_by_the_old_head",
     ),
@@ -5233,6 +5626,69 @@ class MutantTest(unittest.TestCase):
             with self.subTest(mutant=name):
                 self.assertEqual(source.count(old), 1, "mutation site missing")
                 assert_mutant_killed(self, source, (old, new), (EditBodyTest, test_name), name)
+
+
+class EditTitleMutantTest(unittest.TestCase):
+    """Require title-edit cases to kill each planted safety-check defect."""
+
+    def test_every_mutant_is_caught(self) -> None:
+        """Head, full-head, dry-run, read-back, no-op, response and PATCH guards kill defects."""
+
+        source = HELPER.read_text(encoding="utf-8")
+        mutations = (
+            (
+                (
+                    '  require_tested_head "$number" "$head"\n'
+                    '  title_unchanged "$number" "$title" && exit 0\n  wait_autolabel_done'
+                ),
+                '  title_unchanged "$number" "$title" && exit 0\n  wait_autolabel_done',
+                "test_head_mismatch",
+            ),
+            (
+                'elif [ "$(head_sha "$1")" = "$sha" ]; then',
+                'elif [ -n "$(head_sha "$1")" ]; then',
+                "test_head_moves_before_final_read_without_wait",
+            ),
+            ('if [ "$apply" = 0 ]; then', "if false; then", "test_dry_run"),
+            ('if [ "$actual" != "$title" ]; then', "if false; then", "test_readback_mismatch"),
+            (
+                '  title_unchanged "$number" "$title" && exit 0\n  wait_autolabel_done',
+                "  wait_autolabel_done",
+                "test_unchanged_title_skips_pending_autolabel",
+            ),
+            (
+                'old="$(parse_pull_title <<<"$TESTED_PULL_BODY")"',
+                'old="$(pull_title "$number")"',
+                "test_title_uses_tested_head_response",
+            ),
+            (
+                'if [ "$tested_live_head" != "${AUTOLABEL_HEAD,,}" ]; then',
+                "if false; then",
+                "test_full_head_moves_within_tested_prefix",
+            ),
+            (
+                '!= "${AUTOLABEL_HEAD,,}" ]; then',
+                '!= "$AUTOLABEL_HEAD" ]; then',
+                "test_uppercase_autolabel_head_matches_live_head",
+            ),
+            (
+                'out="$(api PATCH "/repos/$REPO/pulls/$number" "$body")" || exit 1',
+                'out="$(api PATCH "/repos/$REPO/pulls/2" "$body")" || exit 1',
+                "test_apply",
+            ),
+            (
+                'out="$(api PATCH "/repos/$REPO/pulls/$number" "$body")" || exit 1',
+                'out="$(api PATCH "/repos/other/FFmpeg/pulls/$number" "$body")" || exit 1',
+                "test_apply",
+            ),
+        )
+        for name, (old, new, test_name) in enumerate(mutations):
+            with self.subTest(mutant=name):
+                self.assertEqual(source.count(old), 1, "mutation site missing")
+                with mutant_case(source, old, new, EditTitleTest, "MutatedTitle") as case:
+                    result = unittest.TestResult()
+                    case(test_name).run(result)
+                    self.assertTrue(result.failures or result.errors, f"{name} survived")
 
 
 class FairyReviewsMutantTest(unittest.TestCase):

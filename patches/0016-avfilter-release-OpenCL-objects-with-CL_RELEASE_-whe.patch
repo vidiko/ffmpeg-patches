@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 08:51:06 +0100
+Subject: [PATCH] avfilter: release OpenCL objects with CL_RELEASE_*() when the
+ initialization fails
+
+Fixes: double release of the command queue with xfade_opencl=transition=custom and a kernel name that is not in the source
+Fixes: cmZBZXOB4csH
+
+Found during triage of the security report AISLE-2026-R0057
+
+Double release Replicated through UnModified FFmpeg with ASAN
+
+(cherry picked from commit f2eb837fe687aaee97d497850eb6ed115e98cf48)
+Signed-off-by: lusoris <lusoris@proton.me>
+---
+ libavfilter/vf_avgblur_opencl.c     | 9 +++------
+ libavfilter/vf_colorkey_opencl.c    | 6 ++----
+ libavfilter/vf_convolution_opencl.c | 6 ++----
+ libavfilter/vf_neighbor_opencl.c    | 6 ++----
+ libavfilter/vf_overlay_opencl.c     | 6 ++----
+ libavfilter/vf_pad_opencl.c         | 6 ++----
+ libavfilter/vf_remap_opencl.c       | 6 ++----
+ libavfilter/vf_tonemap_opencl.c     | 9 +++------
+ libavfilter/vf_transpose_opencl.c   | 6 ++----
+ libavfilter/vf_unsharp_opencl.c     | 6 ++----
+ libavfilter/vf_xfade_opencl.c       | 6 ++----
+ 11 files changed, 24 insertions(+), 48 deletions(-)
+
+diff --git a/libavfilter/vf_avgblur_opencl.c b/libavfilter/vf_avgblur_opencl.c
+index 2bd7a899d5a83847ec968e17e21a55115f7d0dd8..c47ef65de66aed9e4ca67cc50ba1c6e556f37523 100644
+--- a/libavfilter/vf_avgblur_opencl.c
++++ b/libavfilter/vf_avgblur_opencl.c
+@@ -81,12 +81,9 @@ static int avgblur_opencl_init(AVFilterContext *avctx)
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel_horiz)
+-        clReleaseKernel(ctx->kernel_horiz);
+-    if (ctx->kernel_vert)
+-        clReleaseKernel(ctx->kernel_vert);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel_horiz);
++    CL_RELEASE_KERNEL(ctx->kernel_vert);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_colorkey_opencl.c b/libavfilter/vf_colorkey_opencl.c
+index 403e7635030eb8367973b396853302fbf7a5c4ed..eb9e827f49228aac01252c91443c7433c5aff766 100644
+--- a/libavfilter/vf_colorkey_opencl.c
++++ b/libavfilter/vf_colorkey_opencl.c
+@@ -79,10 +79,8 @@ static int colorkey_opencl_init(AVFilterContext *avctx)
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel_colorkey)
+-        clReleaseKernel(ctx->kernel_colorkey);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel_colorkey);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_convolution_opencl.c b/libavfilter/vf_convolution_opencl.c
+index 99ef18603856fd457677e20e6d74af41179655e5..7a7321981126533ac7fd39ea39bd414ae01fd381 100644
+--- a/libavfilter/vf_convolution_opencl.c
++++ b/libavfilter/vf_convolution_opencl.c
+@@ -92,10 +92,8 @@ static int convolution_opencl_init(AVFilterContext *avctx)
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel)
+-        clReleaseKernel(ctx->kernel);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_neighbor_opencl.c b/libavfilter/vf_neighbor_opencl.c
+index eb39a5ec596325dfa203752c5a929f6c8bfd0a49..0251cef884b2d6cf741c5ae7394c5fe5d93b2e47 100644
+--- a/libavfilter/vf_neighbor_opencl.c
++++ b/libavfilter/vf_neighbor_opencl.c
+@@ -81,10 +81,8 @@ static int neighbor_opencl_init(AVFilterContext *avctx)
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel)
+-        clReleaseKernel(ctx->kernel);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_overlay_opencl.c b/libavfilter/vf_overlay_opencl.c
+index e930aced04658940f3d10ffe13d0fe2a119ad12e..c12a5852e6ba57902e00ee0bdeeda11feaeba8ac 100644
+--- a/libavfilter/vf_overlay_opencl.c
++++ b/libavfilter/vf_overlay_opencl.c
+@@ -109,10 +109,8 @@ static int overlay_opencl_load(AVFilterContext *avctx,
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel)
+-        clReleaseKernel(ctx->kernel);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_pad_opencl.c b/libavfilter/vf_pad_opencl.c
+index 9dc0290c19c194773b9f5c0aca6d96e2be4e2749..9b46c575e4227c9ecee5e5d51bd469eed23de59c 100644
+--- a/libavfilter/vf_pad_opencl.c
++++ b/libavfilter/vf_pad_opencl.c
+@@ -131,10 +131,8 @@ static int pad_opencl_init(AVFilterContext *avctx, AVFrame *input_frame)
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel_pad)
+-        clReleaseKernel(ctx->kernel_pad);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel_pad);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_remap_opencl.c b/libavfilter/vf_remap_opencl.c
+index bb83944b2f5a930750e3364aead0c01dcad594ac..692c8be110c14a93f73bdf9a4feb1fddf1d81bd0 100644
+--- a/libavfilter/vf_remap_opencl.c
++++ b/libavfilter/vf_remap_opencl.c
+@@ -120,10 +120,8 @@ static int remap_opencl_load(AVFilterContext *avctx,
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel)
+-        clReleaseKernel(ctx->kernel);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_tonemap_opencl.c b/libavfilter/vf_tonemap_opencl.c
+index aecf0701bf4d6e8a1e9579d7cea8ebd9c7c93725..a92eb49a7f771a4dcb63ec932246bae49d813c58 100644
+--- a/libavfilter/vf_tonemap_opencl.c
++++ b/libavfilter/vf_tonemap_opencl.c
+@@ -273,12 +273,9 @@ static int tonemap_opencl_init(AVFilterContext *avctx)
+ 
+ fail:
+     av_bprint_finalize(&header, NULL);
+-    if (ctx->util_mem)
+-        clReleaseMemObject(ctx->util_mem);
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel)
+-        clReleaseKernel(ctx->kernel);
++    CL_RELEASE_MEMORY(ctx->util_mem);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_transpose_opencl.c b/libavfilter/vf_transpose_opencl.c
+index 51201a9a7143d5297bc054f816dee0490dd30f08..5fc28043f045bac770d207a49af973705bed7438 100644
+--- a/libavfilter/vf_transpose_opencl.c
++++ b/libavfilter/vf_transpose_opencl.c
+@@ -62,10 +62,8 @@ static int transpose_opencl_init(AVFilterContext *avctx)
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel)
+-        clReleaseKernel(ctx->kernel);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_unsharp_opencl.c b/libavfilter/vf_unsharp_opencl.c
+index 8a0db7d975ea098aae0ec834dd8710774f4b7a84..75eaada2d058ad47b03b39dd76d17a1a11162ce5 100644
+--- a/libavfilter/vf_unsharp_opencl.c
++++ b/libavfilter/vf_unsharp_opencl.c
+@@ -94,10 +94,8 @@ static int unsharp_opencl_init(AVFilterContext *avctx)
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel)
+-        clReleaseKernel(ctx->kernel);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel);
+     return err;
+ }
+ 
+diff --git a/libavfilter/vf_xfade_opencl.c b/libavfilter/vf_xfade_opencl.c
+index e13a17c4ccbf678fa8d5d68b9c08ef2bf62f9e2d..b88391ca2e211a90a7003344e7a489001fa10123 100644
+--- a/libavfilter/vf_xfade_opencl.c
++++ b/libavfilter/vf_xfade_opencl.c
+@@ -127,10 +127,8 @@ static int xfade_opencl_load(AVFilterContext *avctx,
+     return 0;
+ 
+ fail:
+-    if (ctx->command_queue)
+-        clReleaseCommandQueue(ctx->command_queue);
+-    if (ctx->kernel)
+-        clReleaseKernel(ctx->kernel);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++    CL_RELEASE_KERNEL(ctx->kernel);
+     return err;
+ }
+ 

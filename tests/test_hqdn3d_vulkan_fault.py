@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Execution fault tests for patch 0021 (hqdn3d_vulkan).
+"""Execution fault tests for patch 0023 (hqdn3d_vulkan).
 
 The Vulkan loader layer in tests/fixtures/vk_fault/vk_fault_layer.c
 (VK_LAYER_VMAFX_fault) injects VK_ERROR_OUT_OF_DEVICE_MEMORY into
@@ -445,7 +445,7 @@ class FaultRuleTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cc"), "no C compiler cc on PATH")
     def test_header_probe_misses_an_absent_header(self) -> None:
         """Report a header no system ships as absent."""
-        self.assertFalse(_header_present("vmafx_absent_header_0021.h"))
+        self.assertFalse(_header_present("vmafx_absent_header_0023.h"))
 
     def test_header_probe_without_compiler_is_false(self) -> None:
         """Report every header as absent when cc is not on PATH."""
@@ -457,13 +457,13 @@ class FaultRuleTest(unittest.TestCase):
         """Raise with the compiler stderr when the fault layer does not compile."""
         with tempfile.TemporaryDirectory() as tmp:
             bad = Path(tmp) / "bad.c"
-            bad.write_text("#error planted_0021_build_failure\n", encoding="utf-8")
+            bad.write_text("#error planted_0023_build_failure\n", encoding="utf-8")
             with (
                 unittest.mock.patch(__name__ + ".LAYER_SOURCE", bad),
                 self.assertRaises(RuntimeError) as raised,
             ):
                 build_layer(Path(tmp))
-            self.assertIn("planted_0021_build_failure", str(raised.exception))
+            self.assertIn("planted_0023_build_failure", str(raised.exception))
 
 
 @unittest.skipUnless(FFMPEG and DEVICE, "set VK_FFMPEG and VK_DEVICE")

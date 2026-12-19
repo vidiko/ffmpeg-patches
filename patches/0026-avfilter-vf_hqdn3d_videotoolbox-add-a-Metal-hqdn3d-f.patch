@@ -458,7 +458,7 @@ index 0000000000000000000000000000000000000000..9bb8f7feb166e51dca331a9bc7371130
 +    }
 +}
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
-index 4036ce5e76d9f75e2fd81ff1e1a3c4a473b3ea07..9283ff47fbd33516af07d9aa711a78561c44f32a 100644
+index 1507717e2893aadc4b99f5f4a03292988867c75d..66bc733401fd5b37cd3b86c443ca06ec46bcc468 100644
 --- a/libavfilter/tests/hqdn3d_vulkan.c
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
 @@ -111,6 +111,10 @@ static enum AVPixelFormat get_gpu_pix_fmt(enum AVHWDeviceType hw_type)
@@ -483,7 +483,7 @@ index 4036ce5e76d9f75e2fd81ff1e1a3c4a473b3ea07..9283ff47fbd33516af07d9aa711a7856
  #endif
      default:
          return NULL;
-@@ -1108,6 +1116,8 @@ static enum AVHWDeviceType get_default_hw_type(void)
+@@ -1106,6 +1114,8 @@ static enum AVHWDeviceType get_default_hw_type(void)
      return AV_HWDEVICE_TYPE_CUDA;
  #elif CONFIG_HQDN3D_OPENCL_FILTER
      return AV_HWDEVICE_TYPE_OPENCL;
@@ -492,7 +492,7 @@ index 4036ce5e76d9f75e2fd81ff1e1a3c4a473b3ea07..9283ff47fbd33516af07d9aa711a7856
  #else
      return AV_HWDEVICE_TYPE_NONE;
  #endif
-@@ -1148,6 +1158,17 @@ static int parse_device_arg(const char *arg, enum AVHWDeviceType *hw_type, const
+@@ -1146,6 +1156,17 @@ static int parse_device_arg(const char *arg, enum AVHWDeviceType *hw_type, const
  #endif
      }
  
@@ -510,7 +510,7 @@ index 4036ce5e76d9f75e2fd81ff1e1a3c4a473b3ea07..9283ff47fbd33516af07d9aa711a7856
  #if CONFIG_HQDN3D_VULKAN_FILTER
      *hw_type = AV_HWDEVICE_TYPE_VULKAN;
      *dev_idx = strncmp(arg, "vk:", 3) == 0 ? arg + 3 : arg;
-@@ -1175,7 +1196,7 @@ int main(int argc, char **argv)
+@@ -1173,7 +1194,7 @@ int main(int argc, char **argv)
          arg++;
      }
      if (argc > arg + 1) {

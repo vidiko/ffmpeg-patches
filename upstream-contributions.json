@@ -5144,6 +5144,22 @@
           "seen": "2026-12-08"
         },
         {
+          "number": 26708,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26709,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26713,
           "kind": "pull",
           "author": "Simon",
@@ -5387,6 +5403,14 @@
           "number": 26991,
           "kind": "pull",
           "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27004,
+          "kind": "pull",
+          "author": "Simon",
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-19"
@@ -8184,6 +8208,22 @@
           "seen": "2026-12-17"
         },
         {
+          "number": 26708,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26709,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26712,
           "kind": "pull",
           "author": "Simon",
@@ -8436,7 +8476,7 @@
           "kind": "pull",
           "author": "ubitux",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-19"
         },
         {
@@ -8480,7 +8520,23 @@
           "seen": "2026-12-19"
         },
         {
+          "number": 27004,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 27011,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27013,
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
@@ -9648,6 +9704,22 @@
           "seen": "2026-12-08"
         },
         {
+          "number": 26708,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26709,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26713,
           "kind": "pull",
           "author": "Simon",
@@ -9915,6 +9987,14 @@
           "number": 26991,
           "kind": "pull",
           "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27004,
+          "kind": "pull",
+          "author": "Simon",
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-19"

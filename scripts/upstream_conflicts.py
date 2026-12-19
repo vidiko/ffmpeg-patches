@@ -1,24 +1,35 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""List own open FFmpeg forge pull requests whose mergeable flag is false.
+"""List own open FFmpeg forge pulls with merge conflicts or no open manifest row.
 
-The live scan reads at most 5 pages of open pull requests filtered by
-poster=<login> with a 30 s deadline per HTTP GET; a listing longer than one
-page is read twice, the two reads are compared on pull number, mergeable,
-head.ref, URL and poster, and any difference or a repeated pull exits 2. With
---from-json FILE, FFMPEG_FORGEJO_LOGIN must be set; the script reads one
-regular file of at most 16 MiB and makes no network or keyring access. Prints
-one tab-separated stdout line per non-mergeable pull:
+The live scan filters open pulls by poster=<login> and uses a 30 s timeout
+for each HTTP GET. Each read must reach an empty page within 5 pages or the
+scan exits 2. A full first page or multiple nonempty pages trigger a second read.
+Any difference in pull number, mergeable, head.ref, URL or poster, or a
+repeated pull, exits 2.
+
+With --from-json FILE, set FFMPEG_FORGEJO_LOGIN. The script reads one regular
+file of at most 16 MiB for the saved listing without network or keyring access.
+With --unrecorded it also reads the manifest as a second file.
+
+By default, print one tab-separated stdout line per non-mergeable pull:
 <number>\\tmergeable=false\\t<head.ref>\\t<html_url>
 and one stderr summary line:
 open_pulls=N mergeable_false=M login=LOGIN read_from=T1 read_to=T2
 
-Exit status: 0 when no pull is mergeable=false, 1 when at least one pull is
-mergeable=false, and 2 on invalid settings, network or HTTP errors, a refused
-URL, a malformed, duplicate, changed or incomplete listing, or an unreadable
-stub file. The forge can transiently report mergeable=false while still
-checking a pull right after a push; a rerun clears that state.
+With --unrecorded, report pulls without a matching row in state "open" in
+upstream-contributions.json or --manifest FILE (regular file, at most 16 MiB).
+Every row must have an integer number and a string state.
+The stdout lines and stderr summary become:
+<number>\\tunrecorded\\t<head.ref>\\t<html_url>
+open_pulls=N unrecorded=M login=LOGIN read_from=T1 read_to=T2
+
+Exit 0 for no findings, 1 for any findings and 2 for invalid settings, network
+or HTTP errors, a refused URL, a malformed listing or an unreadable or invalid
+input file. A repeated pull or a changed or incomplete listing causes exit 2
+only in the live scan. The forge can transiently report
+mergeable=false while checking a pull right after a push.
 """
 
 import argparse
@@ -29,12 +40,14 @@ import stat
 import sys
 import urllib.error
 import urllib.parse
+from pathlib import Path
 
 try:
     import fairy_unanswered
     import forge_settings
+    import series
 except ModuleNotFoundError:
-    from scripts import fairy_unanswered, forge_settings
+    from scripts import fairy_unanswered, forge_settings, series
 
 MAX_PAGES = 5
 # About three times a 5-page listing at the largest measured pull object.
@@ -61,18 +74,19 @@ def _validate_pull_shape(row):
         raise ValueError(f"pull {number} missing html_url or head.ref")
 
 
-def classify(pulls, login):
-    """Return mergeable-false pull rows for login sorted ascending by number."""
+def classify(pulls: object, login: str, *, recorded: set[int] | None = None) -> list[dict]:
+    """Validate own pulls and sort conflicts or unrecorded pulls by number."""
     if not isinstance(pulls, list):
         raise ValueError("expected a list of pulls")
-    conflicts = []
+    findings = []
     for row in pulls:
         _validate_pull_shape(row)
         if row["user"].get("login") != login:
             raise ValueError(f"pull {row['number']} poster does not match {login!r}")
-        if row["mergeable"] is False:
-            conflicts.append(row)
-    return sorted(conflicts, key=lambda item: item["number"])
+        report = row["mergeable"] is False if recorded is None else row["number"] not in recorded
+        if report:
+            findings.append(row)
+    return sorted(findings, key=lambda item: item["number"])
 
 
 def _read_regular_bytes(path, max_bytes):
@@ -97,13 +111,40 @@ def _read_regular_bytes(path, max_bytes):
     return raw
 
 
+def _reject_constant(token: str) -> None:
+    """Reject non-JSON numeric constants accepted by the default decoder."""
+    raise ValueError(f"invalid JSON constant {token}")
+
+
 def _read_stub_file(path):
-    """Read and decode a bounded JSON pull listing from a regular stub file."""
+    """Decode a bounded saved listing or manifest and reject duplicate keys."""
     try:
         raw = _read_regular_bytes(path, MAX_STUB_BYTES)
-        return json.loads(raw.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=series.refuse_duplicates,
+            parse_constant=_reject_constant,
+        )
+    except (OSError, ValueError, RecursionError) as error:
         raise RuntimeError(f"cannot read {path}: {error}") from error
+
+
+def _open_manifest_numbers(path: Path) -> set[int]:
+    """Validate every manifest row and collect pull numbers from open rows."""
+    manifest = _read_stub_file(path)
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("contributions"), list):
+        raise RuntimeError(f"{path}: contributions must be a list")
+    numbers = set()
+    for index, row in enumerate(manifest["contributions"]):
+        number = row.get("number") if isinstance(row, dict) else None
+        if isinstance(number, bool) or not isinstance(number, int):
+            raise RuntimeError(f"{path}: contributions[{index}] must have an integer number")
+        state = row.get("state")
+        if not isinstance(state, str):
+            raise RuntimeError(f"{path}: contributions[{index}] must have a string state")
+        if state == "open":
+            numbers.add(number)
+    return numbers
 
 
 def _pull_fingerprint(row):
@@ -117,13 +158,12 @@ def _pull_fingerprint(row):
     )
 
 
-def _read_pull_snapshot(path, page_size):
+def _read_pull_snapshot(path):
     """Read one bounded pull listing and return rows with their fingerprints."""
-    pulls = fairy_unanswered.paginated(path, max_pages=MAX_PAGES, older="pulls")
-    if len(pulls) >= MAX_PAGES * page_size:
-        raise RuntimeError(
-            f"incomplete pull listing: reached {MAX_PAGES} full pages ({len(pulls)} pulls)"
-        )
+    try:
+        pulls = fairy_unanswered.paginated(path, max_pages=MAX_PAGES, until_empty=True)
+    except fairy_unanswered.IncompleteListing as error:
+        raise RuntimeError(f"incomplete pull listing: {error}") from error
     numbers = set()
     fingerprints = []
     for row in pulls:
@@ -142,10 +182,10 @@ def _read_forge_pulls(login):
     page_size = fairy_unanswered.discover_page_size()
     quoted = urllib.parse.quote(login, safe="")
     path = f"/pulls?state=open&poster={quoted}"
-    pulls, first_fingerprints = _read_pull_snapshot(path, page_size)
-    if len(pulls) < page_size:
+    pulls, first_fingerprints = _read_pull_snapshot(path)
+    if pulls.nonempty_pages <= 1 and len(pulls) < page_size:
         return pulls
-    second_pulls, second_fingerprints = _read_pull_snapshot(path, page_size)
+    second_pulls, second_fingerprints = _read_pull_snapshot(path)
     if second_fingerprints != first_fingerprints:
         raise RuntimeError("pull listing changed during the read; rerun upstream_conflicts")
     return second_pulls
@@ -155,12 +195,24 @@ def _parse_args(argv):
     """Parse command-line options for live or saved pull classification."""
     parser = argparse.ArgumentParser(
         prog="upstream_conflicts",
-        description="List own open FFmpeg forge pull requests with mergeable=false.",
+        description="List own open FFmpeg forge pulls with conflicts or no open manifest row.",
     )
     parser.add_argument(
         "--from-json",
         metavar="FILE",
         help="Classify a saved JSON pull listing without network access.",
+    )
+    parser.add_argument(
+        "--unrecorded",
+        action="store_true",
+        help='List pulls without a manifest row in state "open" instead of merge conflicts.',
+    )
+    parser.add_argument(
+        "--manifest",
+        metavar="FILE",
+        type=Path,
+        default=series.ROOT / series.CONTRIBUTIONS,
+        help="Read this contribution manifest with --unrecorded (default: %(default)s).",
     )
     return parser.parse_args(argv)
 
@@ -191,13 +243,18 @@ def _resolve_login(use_forge):
         return None
 
 
-def _read_and_classify(from_json, user_login):
-    """Read pulls from the forge or a stub file and classify conflicts."""
+def _read_and_classify(
+    args: argparse.Namespace, user_login: str
+) -> tuple[int, list[dict], str, str]:
+    """Read one listing and classify it for the selected check."""
     read_from = fairy_unanswered.utc_now()
-    pulls = _read_forge_pulls(user_login) if from_json is None else _read_stub_file(from_json)
+    pulls = (
+        _read_forge_pulls(user_login) if args.from_json is None else _read_stub_file(args.from_json)
+    )
     read_to = fairy_unanswered.utc_now()
-    conflicts = classify(pulls, user_login)
-    return pulls, conflicts, read_from, read_to
+    recorded = _open_manifest_numbers(args.manifest) if args.unrecorded else None
+    findings = classify(pulls, user_login, recorded=recorded)
+    return len(pulls), findings, read_from, read_to
 
 
 def main(argv):
@@ -207,7 +264,7 @@ def main(argv):
     if user_login is None:
         return 2
     try:
-        pulls, conflicts, read_from, read_to = _read_and_classify(args.from_json, user_login)
+        total, findings, read_from, read_to = _read_and_classify(args, user_login)
     except fairy_unanswered.RefusedURL as error:
         print(f"upstream_conflicts: refused URL: {error}", file=sys.stderr)
         return 2
@@ -221,20 +278,22 @@ def main(argv):
         print(f"upstream_conflicts: {error}", file=sys.stderr)
         _close_if_http_error(error)
         return 2
-    if conflicts:
+    label = "unrecorded" if args.unrecorded else "mergeable=false"
+    counter = "unrecorded" if args.unrecorded else "mergeable_false"
+    if findings:
         print(
             "\n".join(
-                f"{row['number']}\tmergeable=false\t{row['head']['ref']}\t{row['html_url']}"
-                for row in conflicts
+                f"{row['number']}\t{label}\t{row['head']['ref']}\t{row['html_url']}"
+                for row in findings
             ),
             flush=True,
         )
     print(
-        f"open_pulls={len(pulls)} mergeable_false={len(conflicts)} login={user_login} "
+        f"open_pulls={total} {counter}={len(findings)} login={user_login} "
         f"read_from={read_from} read_to={read_to}",
         file=sys.stderr,
     )
-    return 1 if conflicts else 0
+    return 1 if findings else 0
 
 
 if __name__ == "__main__":

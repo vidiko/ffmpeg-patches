@@ -137,9 +137,11 @@ class WorkflowActionsTest(unittest.TestCase):
         command = "python3 scripts/upstream_conflicts.py --unrecorded"
         checks = [step for step in steps if step.get("run") == command]
         self.assertEqual(len(checks), 1)
-        setup, recorded, capture, scan, refresh, _ = steps[-6:]
-        self.assertEqual(setup["uses"], "./.github/actions/setup-python")
-        self.assertEqual(recorded, checks[0])
+        recorded = checks[0]
+        at = steps.index(recorded)
+        self.assertEqual(steps[at - 1].get("uses"), "./.github/actions/setup-python")
+        capture, scan = steps[at + 1], steps[at + 2]
+        refresh = next(step for step in steps if step.get("id") == "refresh")
         self.assertEqual(recorded["id"], "recorded")
         self.assertEqual(recorded["name"], "Check that every own open pull request is recorded")
         self.assertEqual(
@@ -148,12 +150,15 @@ class WorkflowActionsTest(unittest.TestCase):
         self.assertNotIn("if", recorded)
         self.assertNotIn("continue-on-error", job)
         for step in steps:
-            self.assertNotIn("continue-on-error", step)
+            if step.get("id") != "links":
+                self.assertNotIn("continue-on-error", step)
         self.assertEqual(capture["name"], "Prepare the overlap scan shell")
         self.assertEqual(scan["id"], "links")
+        self.assertIs(scan["continue-on-error"], True)
         for step in (capture, scan):
-            self.assertEqual(step["if"], "${{ !cancelled() }}")
-        self.assertEqual(refresh["if"], "failure() && steps.links.outputs.rc == '1'")
+            self.assertEqual(step.get("if"), "${{ !cancelled() }}")
+        self.assertEqual(refresh["if"], "steps.links.outputs.rc == '1'")
+        self.assertEqual(steps[-1]["name"], "Fail unless the overlaps were routine")
 
     def test_links_job_saves_check_and_uploads_refresh_patch(self) -> None:
         """Refresh only after overlaps and publish the patch with read-only permissions."""

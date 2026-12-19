@@ -1,5 +1,5 @@
 {
-  "checked": "2026-12-16",
+  "checked": "2026-12-19",
   "contributions": [
     {
       "number": 24045,
@@ -338,7 +338,7 @@
       "merged_at": "",
       "merged_commit": "",
       "in_release": "",
-      "patch": "0039-avfilter-vf_libvmaf-pop-the-CUDA-context-when-a-plan.patch",
+      "patch": "0041-avfilter-vf_libvmaf-pop-the-CUDA-context-when-a-plan.patch",
       "project": "pelorus, vmafx",
       "note": "Four commits. The series carries the CUDA context fix (95aa7b1c4052) as 0039 in its n9.1 form, on top of the multi-plane copy from 0037/0038; it carries none of the other three.",
       "fixes_issues": [],
@@ -971,7 +971,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -979,7 +979,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -1029,6 +1029,14 @@
           "reason": "same-files",
           "state": "merged",
           "seen": "2026-11-19"
+        },
+        {
+          "number": 25645,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
         },
         {
           "number": 25692,
@@ -1443,7 +1451,7 @@
           "kind": "pull",
           "author": "michaelni",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-15"
         },
         {
@@ -1485,6 +1493,38 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-15"
+        },
+        {
+          "number": 26891,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
+          "number": 26988,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26991,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27011,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     },
@@ -2636,6 +2676,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 26057,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-17"
+        },
+        {
           "number": 26075,
           "kind": "pull",
           "author": "bcoudurier",
@@ -2914,6 +2962,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-16"
+        },
+        {
+          "number": 27000,
+          "kind": "pull",
+          "author": "sushilei",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     },
@@ -3883,7 +3939,7 @@
       "merged_at": "",
       "merged_commit": "",
       "in_release": "",
-      "patch": "0033-checkasm-snowdsp-Include-intmath-before-public-heade.patch",
+      "patch": "0035-checkasm-snowdsp-Include-intmath-before-public-heade.patch",
       "project": "vmafx",
       "note": "Master form of the issue 107 fix, one pull request per area.",
       "fixes_issues": [],
@@ -3915,7 +3971,7 @@
       "merged_at": "",
       "merged_commit": "",
       "in_release": "",
-      "patch": "0034-avcodec-aom_film_grain-Assume-the-predicted-luma-poi.patch",
+      "patch": "0036-avcodec-aom_film_grain-Assume-the-predicted-luma-poi.patch",
       "project": "vmafx",
       "note": "Master form of the issue 107 fix, one pull request per area.",
       "fixes_issues": [],
@@ -4035,7 +4091,7 @@
       "merged_at": "2026-11-07T17:20:00Z",
       "merged_commit": "0706d0ab1fadddf4a32fe7e589b2cff623475274",
       "in_release": "",
-      "patch": "0035-avcodec-vvc-intra_template-bound-reference-corner-ex.patch",
+      "patch": "0037-avcodec-vvc-intra_template-bound-reference-corner-ex.patch",
       "project": "vmafx",
       "note": "Master form of the issue 107 fix, one pull request per area.",
       "fixes_issues": [],
@@ -4050,7 +4106,7 @@
       "merged_at": "",
       "merged_commit": "",
       "in_release": "",
-      "patch": "0036-avcodec-wmalosslessdec-Clear-subframe-flags-as-an-ar.patch",
+      "patch": "0038-avcodec-wmalosslessdec-Clear-subframe-flags-as-an-ar.patch",
       "project": "vmafx",
       "note": "Master form of the issue 107 fix, one pull request per area.",
       "fixes_issues": [],
@@ -5920,7 +5976,7 @@
       "merged_at": "",
       "merged_commit": "",
       "in_release": "",
-      "patch": "0037-avfilter-vf_libvmaf-accept-more-planar-pixel-formats.patch, 0038-avfilter-vf_libvmaf-copy-all-planes-of-CUDA-hardware.patch",
+      "patch": "0039-avfilter-vf_libvmaf-accept-more-planar-pixel-formats.patch, 0040-avfilter-vf_libvmaf-copy-all-planes-of-CUDA-hardware.patch",
       "project": "vmafx",
       "note": "By luoye-cpu, not from this series (vidiko/vmafx#3274); the series carries it ahead of review. 25708 stacks on 24973, which the series does not carry; the conflict was context only.",
       "fixes_issues": [],
@@ -9233,7 +9289,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -9241,7 +9297,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -9299,6 +9355,14 @@
           "reason": "same-files",
           "state": "merged",
           "seen": "2026-11-25"
+        },
+        {
+          "number": 25645,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
         },
         {
           "number": 25647,
@@ -9901,6 +9965,22 @@
           "seen": "2026-12-08"
         },
         {
+          "number": 26708,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26709,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26713,
           "kind": "pull",
           "author": "Simon",
@@ -10131,6 +10211,46 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-16"
+        },
+        {
+          "number": 26988,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26991,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27004,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27007,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27011,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     },
@@ -10143,7 +10263,7 @@
       "merged_at": "2026-11-24T05:15:49Z",
       "merged_commit": "e5b51e8b609e8bc5667f07d4c5a6eaeccedb9f1c",
       "in_release": "",
-      "patch": "0040-libavcodec-unified-qpfile-across-libx264-libsvtav1-l.patch",
+      "patch": "0042-libavcodec-unified-qpfile-across-libx264-libsvtav1-l.patch",
       "project": "vmafx",
       "note": "One per-frame QP-offset file shared by the libx264, libsvtav1 and libaom-av1 encoders, for the VMAFx vmaf-tune workflow.",
       "fixes_issues": [],
@@ -11239,7 +11359,7 @@
       "merged_at": "",
       "merged_commit": "",
       "in_release": "",
-      "patch": "0021-avfilter-vf_hqdn3d_vulkan-add-a-Vulkan-hqdn3d-filter.patch",
+      "patch": "0023-avfilter-vf_hqdn3d_vulkan-add-a-Vulkan-hqdn3d-filter.patch",
       "project": "vmafx, pelorus",
       "note": "Part 1 of hqdn3d on the GPU, bit-exact to the CPU filter except where hqdn3d writes a value above the format maximum into a 10 or 12 bit plane, which p010 and p012 store clamped to that maximum (ADR-0004).",
       "fixes_issues": [],
@@ -11331,6 +11451,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-25"
+        },
+        {
+          "number": 23160,
+          "kind": "pull",
+          "author": "chris-hld",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         },
         {
           "number": 23263,
@@ -11525,6 +11653,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 24953,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
           "number": 25146,
           "kind": "pull",
           "author": "JuliusBairaktaris",
@@ -11547,6 +11683,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-25"
+        },
+        {
+          "number": 25251,
+          "kind": "pull",
+          "author": "rajeshgk",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
         },
         {
           "number": 25349,
@@ -11593,7 +11737,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -11601,7 +11745,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -11659,6 +11803,30 @@
           "reason": "same-files",
           "state": "merged",
           "seen": "2026-11-25"
+        },
+        {
+          "number": 25632,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
+          "number": 25640,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 25645,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
         },
         {
           "number": 25646,
@@ -11795,6 +11963,14 @@
           "reason": "same-files",
           "state": "merged",
           "seen": "2026-11-19"
+        },
+        {
+          "number": 25929,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
         },
         {
           "number": 25935,
@@ -11965,6 +12141,14 @@
           "seen": "2026-11-19"
         },
         {
+          "number": 26037,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26041,
           "kind": "pull",
           "author": "kierank",
@@ -11979,6 +12163,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-19"
+        },
+        {
+          "number": 26068,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26069,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
         },
         {
           "number": 26073,
@@ -12089,7 +12289,7 @@
           "kind": "pull",
           "author": "bcoudurier",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-28"
         },
         {
@@ -12121,7 +12321,7 @@
           "kind": "pull",
           "author": "olivierayache",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-25"
         },
         {
@@ -12321,8 +12521,16 @@
           "kind": "pull",
           "author": "dheitmueller",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26370,
+          "kind": "pull",
+          "author": "GyanD",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         },
         {
           "number": 26375,
@@ -12387,6 +12595,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-28"
+        },
+        {
+          "number": 26417,
+          "kind": "pull",
+          "author": "toots",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
         },
         {
           "number": 26427,
@@ -12589,6 +12805,14 @@
           "seen": "2026-12-15"
         },
         {
+          "number": 26554,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
           "number": 26558,
           "kind": "pull",
           "author": "Waqibsk",
@@ -12603,6 +12827,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-03"
+        },
+        {
+          "number": 26569,
+          "kind": "pull",
+          "author": "kasper93",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-17"
         },
         {
           "number": 26577,
@@ -12643,6 +12875,22 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-05"
+        },
+        {
+          "number": 26612,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
+          "number": 26613,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
         },
         {
           "number": 26614,
@@ -12773,6 +13021,30 @@
           "seen": "2026-12-08"
         },
         {
+          "number": 26706,
+          "kind": "pull",
+          "author": "JeromeMartinez",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
+          "number": 26708,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26709,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26712,
           "kind": "pull",
           "author": "Simon",
@@ -12819,6 +13091,14 @@
           "reason": "same-files",
           "state": "merged",
           "seen": "2026-12-15"
+        },
+        {
+          "number": 26761,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
         },
         {
           "number": 26777,
@@ -12877,6 +13157,14 @@
           "seen": "2026-12-15"
         },
         {
+          "number": 26863,
+          "kind": "pull",
+          "author": "toots",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
           "number": 26877,
           "kind": "pull",
           "author": "witaly-iwanow",
@@ -12917,12 +13205,164 @@
           "seen": "2026-12-15"
         },
         {
+          "number": 26891,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
           "number": 26899,
           "kind": "pull",
           "author": "dongnguyenminhanh",
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-16"
+        },
+        {
+          "number": 26900,
+          "kind": "pull",
+          "author": "dun4d",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26939,
+          "kind": "pull",
+          "author": "ayoubnabil",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
+          "number": 26952,
+          "kind": "pull",
+          "author": "SzRamon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
+          "number": 26953,
+          "kind": "pull",
+          "author": "toots",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-17"
+        },
+        {
+          "number": 26966,
+          "kind": "pull",
+          "author": "Forgejo_Fairy",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 26975,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 26978,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 26979,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 26980,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
+        },
+        {
+          "number": 26987,
+          "kind": "pull",
+          "author": "ubitux",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26988,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26991,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26992,
+          "kind": "pull",
+          "author": "olivierayache",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26997,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26998,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27004,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27011,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27013,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     },
@@ -13137,7 +13577,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-12-03"
         },
         {
@@ -13145,7 +13585,7 @@
           "kind": "pull",
           "author": "JuliusBairaktaris",
           "reason": "same-files",
-          "state": "open",
+          "state": "merged",
           "seen": "2026-11-19"
         },
         {
@@ -13211,6 +13651,14 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-11-19"
+        },
+        {
+          "number": 25645,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-18"
         },
         {
           "number": 25647,
@@ -13669,6 +14117,14 @@
           "seen": "2026-11-25"
         },
         {
+          "number": 26370,
+          "kind": "pull",
+          "author": "GyanD",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26375,
           "kind": "pull",
           "author": "luoye-cpu",
@@ -14069,6 +14525,22 @@
           "seen": "2026-12-08"
         },
         {
+          "number": 26708,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26709,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
           "number": 26713,
           "kind": "pull",
           "author": "Simon",
@@ -14315,6 +14787,54 @@
           "reason": "same-files",
           "state": "open",
           "seen": "2026-12-16"
+        },
+        {
+          "number": 26939,
+          "kind": "pull",
+          "author": "ayoubnabil",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-17"
+        },
+        {
+          "number": 26988,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 26991,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27004,
+          "kind": "pull",
+          "author": "Simon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27007,
+          "kind": "pull",
+          "author": "MarcosAsh",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
+        },
+        {
+          "number": 27011,
+          "kind": "pull",
+          "author": "JuliusBairaktaris",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-19"
         }
       ]
     },

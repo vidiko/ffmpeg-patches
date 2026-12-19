@@ -858,13 +858,16 @@ class FillAndCheckCommandTest(unittest.TestCase):
         self.assertIn("exceeds 1 pages", err)
 
     def test_scheduled_workflow_runs_upstream_links_check_read_only(self) -> None:
-        """Verify upstream.yml runs upstream_links.py check and fails the job on overlap."""
+        """Verify upstream.yml runs the check and fails the job unless refresh succeeds."""
         path = Path(__file__).resolve().parent.parent / ".github/workflows/upstream.yml"
         workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["links"]["steps"]
         links = next(step for step in steps if step.get("id") == "links")
         self.assertEqual(links["run"], "python3 scripts/upstream_links.py check")
-        self.assertFalse(links.get("continue-on-error", False))
+        self.assertIs(links["continue-on-error"], True)
+        self.assertEqual(steps[-1]["run"], "exit 1")
+        self.assertIn("steps.links.outcome == 'failure'", steps[-1]["if"])
+        self.assertIn("steps.refresh.outcome != 'success'", steps[-1]["if"])
         self.assertEqual(workflow["permissions"], {"contents": "read"})
 
 

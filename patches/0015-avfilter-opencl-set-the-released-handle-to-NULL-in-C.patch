@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 08:51:05 +0100
+Subject: [PATCH] avfilter/opencl: set the released handle to NULL in
+ CL_RELEASE_*()
+
+Fixes: use of a released OpenCL command queue
+Fixes: AISLE-2026-0166-00673
+Fixes: ZW3DyXDrSGVb
+
+Found-by: Joshua Rogers (AISLE)
+
+Use of a released OpenCL command queue Replicated through UnModified FFmpeg with ASAN
+
+(cherry picked from commit 250f0aa2c8a3b1d400f93f99d7b1b2c7a3fc2519)
+Signed-off-by: lusoris <lusoris@proton.me>
+---
+ libavfilter/opencl.h | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/libavfilter/opencl.h b/libavfilter/opencl.h
+index dec376766e021d6b578cf05de9a631c5d27aa350..6c8b65842e58ade41dac6f2ad0eed4af3ebaf534 100644
+--- a/libavfilter/opencl.h
++++ b/libavfilter/opencl.h
+@@ -105,6 +105,7 @@ do {                                                          \
+         if (cle != CL_SUCCESS)                                \
+             av_log(avctx, AV_LOG_ERROR, "Failed to release "  \
+                    "OpenCL kernel: %d.\n", cle);              \
++        k = NULL;                                             \
+     }                                                         \
+ } while(0)
+ 
+@@ -118,6 +119,7 @@ do {                                                          \
+         if (cle != CL_SUCCESS)                                \
+             av_log(avctx, AV_LOG_ERROR, "Failed to release "  \
+                    "OpenCL memory: %d.\n", cle);              \
++        m = NULL;                                             \
+     }                                                         \
+ } while(0)
+ 
+@@ -131,6 +133,7 @@ do {                                                          \
+         if (cle != CL_SUCCESS)                                \
+             av_log(avctx, AV_LOG_ERROR, "Failed to release "  \
+                    "OpenCL command queue: %d.\n", cle);       \
++        q = NULL;                                             \
+     }                                                         \
+ } while(0)
+ 

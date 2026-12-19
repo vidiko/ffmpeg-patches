@@ -28,6 +28,7 @@ from tests.test_upstream_links import (
 )
 
 RELATION = "25805 25950 bcoudurier same-files merged\n"
+ROUTINE_LINE = "Routine overlap patch: same-files related rows and related states only.\n"
 
 
 def planted_forge() -> FakeForge:
@@ -44,6 +45,24 @@ def planted_forge() -> FakeForge:
             ),
         }
     )
+
+
+def related_row(number: int, **changes: object) -> dict[str, object]:
+    """Return a related manifest row, by default a same-files row seen today."""
+    row: dict[str, object] = {
+        "number": number,
+        "kind": "pull",
+        "author": "bcoudurier",
+        "reason": "same-files",
+        "state": "open",
+        "seen": "2026-11-12",
+    }
+    return row | changes
+
+
+def rel(manifest: dict) -> list:
+    """Return the related list of the first contribution in manifest."""
+    return manifest["contributions"][0]["related"]
 
 
 class UpstreamRefreshTest(unittest.TestCase):
@@ -118,14 +137,68 @@ class UpstreamRefreshTest(unittest.TestCase):
         self.assertEqual((rc, output, err), (1, RELATION, ""))
         self.check_output.write_text(output, encoding="utf-8")
         rc, output, err = self.run_refresh(planted_forge())
-        self.assertEqual((rc, err), (1, ""))
+        self.assertEqual((rc, err), (0, ""))
         self.assertIn("Filled own pulls: 25805\n", output)
         self.assertIn(f"Patch: {self.patch}\n", output)
-        self.assertGreaterEqual(len(output.splitlines()), 3)
+        self.assertIn(ROUTINE_LINE, output)
+        self.assertGreaterEqual(len(output.splitlines()), 4)
         patched = self.assert_patch_applies()
         self.assertEqual(run_cli(patched, planted_forge(), "check"), (0, "", ""))
         control = self.fresh_root("control")
         self.assertEqual(run_cli(control, planted_forge(), "check"), (1, RELATION, ""))
+
+    def test_planted_rewrite_of_kept_row_stays_red(self) -> None:
+        """Exit 1 with a patch when fill rewrites a kept related row."""
+        kept = related_row(25950, author="someone-else", state="open")
+        self.set_manifest(
+            {"checked": "2026-11-12", "contributions": [manifest_entry(25805, related=[kept])]}
+        )
+        rc, output, err = self.run_refresh(planted_forge())
+        self.assertEqual((rc, err), (1, ""))
+        self.assertNotIn(ROUTINE_LINE, output)
+        self.assert_patch_applies()
+
+    def test_undecided_line_keeps_routine_patch_red(self) -> None:
+        """Exit 1 when the check output also holds an undecided comparison."""
+        undecided = "25805 25951 bcoudurier same-files undecided: 5 files read\n"
+        self.check_output.write_text(RELATION + undecided, encoding="utf-8")
+        rc, output, err = self.run_refresh(planted_forge())
+        self.assertEqual((rc, err), (1, ""))
+        self.assertNotIn(ROUTINE_LINE, output)
+        self.assertIn("Undecided file comparisons in the check output keep the run red.\n", output)
+        self.assert_patch_applies()
+
+    def test_routine_change_accepts_only_same_files_rows_and_states(self) -> None:
+        """Classify manifest pairs: positive, negative and boundary cases."""
+        kept = related_row(1, state="open")
+        base = {"checked": "2026-11-12", "contributions": [{"number": 7, "related": [kept]}]}
+        cases = (
+            ("identical", lambda m: None, True),
+            ("new same-files row", lambda m: rel(m).append(related_row(2)), True),
+            ("state change", lambda m: rel(m)[0].update(state="merged"), True),
+            ("new row other reason", lambda m: rel(m).append(related_row(2, reason="x")), False),
+            ("removed row", lambda m: rel(m).clear(), False),
+            ("author change", lambda m: rel(m)[0].update(author="other"), False),
+            ("seen change", lambda m: rel(m)[0].update(seen="2026-12-01"), False),
+            (
+                "fixes_issues change",
+                lambda m: m["contributions"][0].update(fixes_issues=[9]),
+                False,
+            ),
+            ("checked change", lambda m: m.update(checked="2026-12-01"), False),
+            ("new contribution", lambda m: m["contributions"].append({"number": 8}), False),
+            ("duplicate row", lambda m: rel(m).append(dict(kept)), False),
+            ("non-dict row", lambda m: rel(m).append(3), False),
+            ("related cap", lambda m: rel(m).extend(related_row(n) for n in range(2, 258)), False),
+        )
+        before = json.dumps(base).encode("utf-8")
+        for case, change, expected in cases:
+            with self.subTest(case=case):
+                after = json.loads(before)
+                change(after)
+                result = upstream_refresh.routine_change(before, json.dumps(after).encode("utf-8"))
+                self.assertIs(result, expected)
+        self.assertFalse(upstream_refresh.routine_change(b"[]", b"[]"))
 
     def test_undecided_only_output_writes_no_patch(self) -> None:
         """Ignore undecided diagnostics and output without a relation."""
@@ -202,14 +275,14 @@ class UpstreamRefreshTest(unittest.TestCase):
                     f"{own} {other} bcoudurier same-files merged\n", encoding="utf-8"
                 )
                 rc, out, err = self.run_refresh(planted_forge())
-                self.assertEqual((rc, err), (1, ""))
+                self.assertEqual((rc, err), (0 if selected else 1, ""))
                 self.assertEqual("Filled own pulls: 25805\n" in out, selected)
                 self.assertEqual(self.patch.is_file(), selected)
                 self.assertEqual(self.manifest.read_bytes() != self.original, selected)
 
     def test_unchanged_manifest_writes_no_patch(self) -> None:
         """Skip the patch when replaying a refresh on the filled manifest."""
-        self.assertEqual(self.run_refresh(planted_forge())[0], 1)
+        self.assertEqual(self.run_refresh(planted_forge())[0], 0)
         self.assertTrue(self.patch.is_file())
         self.patch.unlink()
         filled = self.manifest.read_bytes()

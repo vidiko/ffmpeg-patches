@@ -133,12 +133,20 @@ class WorkflowActionsTest(unittest.TestCase):
         workflow = load_upstream_workflow()
         self.assert_upstream_permissions_are_read_only(workflow)
         steps = workflow["jobs"]["links"]["steps"]
-        capture, scan, refresh, upload = steps[-4:]
+        capture, scan, refresh, upload, gate = steps[-5:]
         self.assertEqual(scan["id"], "links")
         self.assertEqual(scan["run"], "python3 scripts/upstream_links.py check")
+        self.assertIs(scan["continue-on-error"], True)
         self.assert_links_shell_reports_status(capture["run"], scan)
         self.assertEqual(refresh["id"], "refresh")
-        self.assertEqual(refresh["if"], "failure() && steps.links.outputs.rc == '1'")
+        self.assertEqual(refresh["if"], "steps.links.outputs.rc == '1'")
+        self.assertNotIn("continue-on-error", refresh)
+        self.assertEqual(
+            gate["if"],
+            "${{ !cancelled() && steps.links.outcome == 'failure'"
+            " && steps.refresh.outcome != 'success' }}",
+        )
+        self.assertEqual(gate["run"], "exit 1")
         self.assertIn("python3 scripts/upstream_refresh.py run", refresh["run"])
         self.assertIn('--check-output "$RUNNER_TEMP/links-check.txt"', refresh["run"])
         self.assertIn("--patch-out upstream-overlaps.patch", refresh["run"])
@@ -190,7 +198,7 @@ class WorkflowActionsTest(unittest.TestCase):
                 RUNNER_TEMP=directory,
                 STUB_PATCH_TEXT=patch_text,
             )
-            for patch, rc in ((1, 1), (1, 3), (0, 1), (0, 2)):
+            for patch, rc in ((1, 0), (1, 1), (1, 3), (0, 1), (0, 2)):
                 with self.subTest(patch=patch, rc=rc):
                     summary.write_bytes(b"")
                     patch_path.unlink(missing_ok=True)
@@ -204,6 +212,8 @@ class WorkflowActionsTest(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, rc, result.stderr)
                     self.assertEqual(summary.read_bytes(), expected.encode("ascii"))
+                    warned = "::warning title=Upstream overlaps::" in result.stdout
+                    self.assertEqual(warned, rc == 0)
 
     def test_overlap_job_timeout_tracks_scan_budget(self) -> None:
         """Give overlap scans their own job and a timeout for check and fill budgets."""

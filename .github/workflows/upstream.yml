@@ -7,7 +7,9 @@
 # upstream-drift.patch and show the diff in the job summary before
 # failing the run for human review.
 # Unfixed covered_by drift or a tool error also fails, even without a diff.
-# A run that finds overlaps stays red and publishes a patch only if fill changes the manifest.
+# Overlaps publish a patch when fill changes the manifest. A patch of only new
+# same-files related rows and related state changes leaves the run green with a
+# warning; any other change or a tool error stays red.
 # No pull request is created; repository permissions remain read-only.
 name: upstream drift
 
@@ -87,11 +89,12 @@ jobs:
           BASH
       - name: Check open pull requests for upstream overlaps
         id: links
+        continue-on-error: true
         shell: bash --noprofile --norc -e -o pipefail ./.upstream-links-shell.sh {0}
         run: python3 scripts/upstream_links.py check
       - name: Fill reported overlaps and summarize the patch
         id: refresh
-        if: failure() && steps.links.outputs.rc == '1'
+        if: steps.links.outputs.rc == '1'
         run: |
           rc=0
           python3 scripts/upstream_refresh.py run --check-output "$RUNNER_TEMP/links-check.txt" --patch-out upstream-overlaps.patch || rc=$?
@@ -102,6 +105,9 @@ jobs:
               printf '```\n'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+          if (( rc == 0 )); then
+            echo '::warning title=Upstream overlaps::same-files rows only; apply artifact upstream-overlaps on the next repo-health pass'
+          fi
           exit "$rc"
       - name: Upload the overlap patch
         if: ${{ !cancelled() && hashFiles('upstream-overlaps.patch') != '' }}
@@ -110,3 +116,6 @@ jobs:
           name: upstream-overlaps
           path: upstream-overlaps.patch
           if-no-files-found: error
+      - name: Fail unless the overlaps were routine
+        if: ${{ !cancelled() && steps.links.outcome == 'failure' && steps.refresh.outcome != 'success' }}
+        run: exit 1

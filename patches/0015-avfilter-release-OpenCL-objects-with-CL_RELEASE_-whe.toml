@@ -1,0 +1,6 @@
+status = "unsubmitted"
+upstream = ""
+consumers = ["vmafx", "pelorus"]
+origin = "backport of FFmpeg master f2eb837fe687aaee97d497850eb6ed115e98cf48 (Michael Niedermayer, 2026-11-28, on master since 2026-12-18)"
+notes = """
+Already on FFmpeg master; release/9.1 does not carry it (checked 2026-12-19 against release/9.1 7b14643730). Drop the patch once the pinned base contains the commit. The commit reached master without a pull request, so this sidecar has no upstream link and keeps status unsubmitted: status merged needs a pull request record in upstream-contributions.json. On master the apply finds its lines and reports the patch as a drop candidate. It applies to n9.1 unchanged. The OpenCL filters released their objects on an initialization failure without clearing the pointers, so uninit released them a second time; the CL_RELEASE_*() macros clear them. The series carries it because 0016 and 0029 change the failure path of tonemap_opencl_init: on n9.1 without it their context differs from master, and both conflicted in the series on FFmpeg master check (run 50458537612). 0016 releases its bt2408 buffer there with CL_RELEASE_MEMORY()."""

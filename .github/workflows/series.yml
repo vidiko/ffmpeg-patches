@@ -177,15 +177,15 @@ jobs:
           # glslc provides spirv_compiler, without which configure drops the Vulkan
           # encoders and filters that compile shaders; n9.1 carries the ffv1enc_vulkan.c fix in d0d7d813178f.
           # --enable-libzimg builds vf_zscale.c, which 0013 changes; --enable-opencl
-          # builds vf_tonemap_opencl.c and its kernels, which 0014 and 0015 change.
-          # --enable-libvmaf builds vf_libvmaf.c, which 0037/0038 change. The
+          # builds vf_tonemap_opencl.c and its kernels, which 0014 and 0016 change.
+          # --enable-libvmaf builds vf_libvmaf.c, which 0038/0039 change. The
           # toolchain action builds a pinned upstream release because Ubuntu has
           # no libvmaf package. Its static .pc exports libm/pthread, but omits
           # the C++ runtime used by libsvm; --extra-libs supplies that runtime.
           # CONFIG_LIBVMAF_CUDA_FILTER stays off on hosted runners without nvcc;
           # the CUDA block in vf_libvmaf.c needs a separate CUDA-enabled build.
           # --enable-libx264, --enable-libsvtav1 and --enable-libaom build the encoder
-          # wrappers and qpfile_parser.c that 0040 changes.
+          # wrappers and qpfile_parser.c that 0041 changes.
           ../ffmpeg/configure --fatal-warnings --disable-doc --enable-gpl --enable-vulkan \
             --enable-nvenc --enable-vaapi --enable-libdrm --enable-libvpl --enable-libzimg \
             --enable-libx264 --enable-libsvtav1 --enable-libaom \
@@ -229,11 +229,11 @@ jobs:
           echo "FATE targets: ${#targets[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
           make -j"$(nproc)" -k "${targets[@]}" 2>&1 | tee -a build.log
       - name: Run fate-filter-hqdn3d-vulkan and the Vulkan fault tests on lavapipe
-        # The FATE step above leaves out fate-filter-hqdn3d-vulkan (0021), as
+        # The FATE step above leaves out fate-filter-hqdn3d-vulkan (0022), as
         # libavfilter/tests/hqdn3d_vulkan needs a Vulkan device. The hosted
         # runner has no GPU, so Mesa lavapipe runs it on the CPU. The step runs
         # for every pull request in series scope, not only in GPU parity scope.
-        # It then runs tests.test_hqdn3d_vulkan_fault (0021), which loads
+        # It then runs tests.test_hqdn3d_vulkan_fault (0022), which loads
         # tests/fixtures/vk_fault/vk_fault_layer.c as a Vulkan layer and
         # requires every injected failure to end FFmpeg within 30 seconds with
         # a nonzero exit.
@@ -272,7 +272,7 @@ jobs:
       - name: Compare the hqdn3d and tonemap GPU filters with the CPU filters on software devices
         # ADR-0004: the GPU hqdn3d filters must give the CPU filter's samples;
         # tonemap_opencl and tonemap_vulkan must stay within one code value of
-        # tonemap=bt2408_hable (0014, 0015, 0017, 0019, 0032). The
+        # tonemap=bt2408_hable (0014, 0016, 0018, 0020, 0033). The
         # hosted runner has no GPU, so Mesa lavapipe (Vulkan) and rusticl on
         # llvmpipe (OpenCL) run the same shaders and kernels on the CPU. PoCL
         # is not used: it offers FFmpeg no planar or semi-planar image format.

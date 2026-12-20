@@ -538,7 +538,7 @@ without a series patch is a change the series does not carry.
 | [25620](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25620) | `master` | open | avformat/smoothstreamingenc: propagate fragment header errors | none |
 | [25631](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25631) | `master` | open | avfilter/vf_normalize: fix white and black point scaling | none |
 | [25664](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25664) | `master` | open | avcodec/aom_film_grain: Derive predicted points without residual | none |
-| [25707](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25707) | `master` | open | avcodec/vulkan: keep the queue family owner in video barriers | none |
+| [25707](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25707) | `master` | merged 2026-12-18 (`0626785fdd1a`), in no release yet | avcodec/vulkan: keep the queue family owner in video barriers | none |
 | [25708](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25708) | `master` | open | avfilter/vf_libvmaf: accept more planar CUDA formats and copy all planes | 0039, 0040 |
 | [25710](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25710) | `master` | open | avcodec/qsvdec: export the film grain chroma subsampling | none |
 | [25712](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25712) | `master` | open | avfilter/vf_libvmaf: report a failed log write | none |
@@ -561,7 +561,7 @@ without a series patch is a change the series does not carry.
 | [25885](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25885) | `master` | open | avfilter/vf_tonemap: add the bt2408_hable tone map | 0011, 0012 |
 | [25893](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25893) | `master` | open | avfilter/vf_hqdn3d: clamp the lowpass result to 16 bits | none |
 
-State read from the FFmpeg forge on 2026-12-19.
+State read from the FFmpeg forge on 2026-12-20.
 <!-- upstream-contributions:end -->
 
 A pull request against a release branch is a backport. It reaches a pinned

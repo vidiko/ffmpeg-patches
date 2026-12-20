@@ -7,9 +7,12 @@
 # upstream-drift.patch and show the diff in the job summary before
 # failing the run for human review.
 # Unfixed covered_by drift or a tool error also fails, even without a diff.
-# Overlaps publish a patch when fill changes the manifest. A patch of only new
-# same-files related rows and related state changes leaves the run green with a
-# warning; any other change or a tool error stays red.
+# An open pull without an open manifest row fails the overlap job without
+# skipping the overlap scan or any overlap refresh and patch upload. Overlaps
+# publish a patch when fill changes the manifest. A patch of only new
+# same-files related rows and related state changes leaves the job green with a
+# warning only when the recorded-pull check passed; a recorded-pull failure,
+# any other change, an undecided comparison or a tool error keeps the job red.
 # No pull request is created; repository permissions remain read-only.
 name: upstream drift
 
@@ -68,14 +71,21 @@ jobs:
   links:
     name: upstream overlap scan
     runs-on: ubuntu-26.04
-    # Two SCAN_BUDGET_SECONDS budgets (check, then fill) plus 10 minutes; test_workflow_actions checks it.
+    # Two SCAN_BUDGET_SECONDS budgets (check, then fill) plus 10 minutes, including 5 for recorded.
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-python
+      - name: Check that every own open pull request is recorded
+        id: recorded
+        timeout-minutes: 5
+        env:
+          FFMPEG_FORGEJO_LOGIN: ${{ vars.FFMPEG_FORGEJO_LOGIN }}
+        run: python3 scripts/upstream_conflicts.py --unrecorded
       - name: Prepare the overlap scan shell
+        if: ${{ !cancelled() }}
         run: |
           cat > .upstream-links-shell.sh <<'BASH'
           statuses=(0 0)
@@ -89,12 +99,13 @@ jobs:
           BASH
       - name: Check open pull requests for upstream overlaps
         id: links
+        if: ${{ !cancelled() }}
         continue-on-error: true
         shell: bash --noprofile --norc -e -o pipefail ./.upstream-links-shell.sh {0}
         run: python3 scripts/upstream_links.py check
       - name: Fill reported overlaps and summarize the patch
         id: refresh
-        if: steps.links.outputs.rc == '1'
+        if: ${{ !cancelled() && steps.links.outputs.rc == '1' }}
         run: |
           rc=0
           python3 scripts/upstream_refresh.py run --check-output "$RUNNER_TEMP/links-check.txt" --patch-out upstream-overlaps.patch || rc=$?

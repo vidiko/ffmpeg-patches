@@ -127,7 +127,7 @@ classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
 | `upstream-contributions.json` | Upstream pull-request records and states; source of the contributions table |
 | `scripts/series.py` | `check`, `apply`, `export`, the `coverage` and `warnings` gates, the `contributions` table and release `notes` |
 | `scripts/upstream_drift.py` | Compares `upstream-contributions.json` with the FFmpeg forge |
-| `scripts/upstream_conflicts.py` | Lists own open forge pulls whose mergeable flag is false |
+| `scripts/upstream_conflicts.py` | Lists your open forge pulls with merge conflicts or no open manifest row |
 | `scripts/upstream_links.py` | Fills linked upstream issues and related pulls, and checks open pulls for overlaps |
 | `scripts/upstream_links_parse.py` | Parses upstream records, issue references and overlap evidence |
 | `scripts/upstream_links_forge.py` | Fetches forge pages within request and scan limits |
@@ -529,11 +529,37 @@ without a series patch is a change the series does not carry.
 | [25534](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25534) | `master` | open | avcodec/aom_film_grain: Assume the predicted luma point bound | 0036 |
 | [25535](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25535) | `master` | merged 2026-11-07 (`0706d0ab1fad`), in no release yet | avcodec/vvc/intra_template: bound reference corner extension | 0037 |
 | [25536](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25536) | `master` | open | avcodec/wmalosslessdec: Clear subframe flags as an array | 0038 |
+| [25611](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25611) | `master` | open | tools/ismindex: check option values and report index write errors | none |
+| [25612](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25612) | `master` | open | avfilter/vf_find_rect: fix allocation and coarse search error paths | none |
+| [25613](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25613) | `master` | open | avfilter/vf_libvmaf: reject unknown log formats | none |
+| [25614](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25614) | `master` | open | avcodec/qsvdec: remove the bias from exported AV1 film grain chroma params | none |
+| [25618](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25618) | `master` | open | avformat/rtsp: check command errors and reject truncated requests | none |
+| [25619](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25619) | `master` | open | avformat/dashenc: propagate playlist and close errors | none |
+| [25620](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25620) | `master` | open | avformat/smoothstreamingenc: propagate fragment header errors | none |
+| [25631](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25631) | `master` | open | avfilter/vf_normalize: fix white and black point scaling | none |
+| [25664](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25664) | `master` | open | avcodec/aom_film_grain: Derive predicted points without residual | none |
+| [25707](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25707) | `master` | open | avcodec/vulkan: keep the queue family owner in video barriers | none |
 | [25708](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25708) | `master` | open | avfilter/vf_libvmaf: accept more planar CUDA formats and copy all planes | 0039, 0040 |
+| [25710](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25710) | `master` | open | avcodec/qsvdec: export the film grain chroma subsampling | none |
+| [25712](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25712) | `master` | open | avfilter/vf_libvmaf: report a failed log write | none |
+| [25713](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25713) | `master` | open | avformat/tests: add an RTSP command serialization test | none |
+| [25714](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25714) | `master` | open | avformat/rtsp: invalidate the control connection after a failed write | none |
+| [25719](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25719) | `master` | open | avcodec/aom_film_grain: Fix two AFGS1 field misalignments | none |
+| [25724](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25724) | `master` | open | fate/filter-video: add find_rect tests | none |
+| [25725](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25725) | `master` | open | avfilter/vf_find_rect: replicate the right edge when downscaling | none |
+| [25726](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25726) | `master` | open | avformat/rtsp: check three unchecked control-connection writes | none |
+| [25735](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25735) | `master` | open | avformat/dashenc: do not evict old segments after a failed segment | none |
+| [25736](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25736) | `master` | open | avfilter/vf_normalize: refresh points after runtime commands | none |
+| [25749](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25749) | `master` | open | avformat/dashenc: do not delete output dir in single-file trimming | none |
+| [25760](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25760) | `master` | open | avformat/rtspdec: use invalid data for unmapped PLAY and PAUSE replies | none |
+| [25761](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25761) | `master` | open | avformat/rtsp: keep the original error in three error paths | none |
+| [25765](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25765) | `master` | open | avformat/dashenc: evict segments only after the manifest is written | none |
+| [25802](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25802) | `master` | open | avformat/rtspenc: return EPIPE instead of EOF when the TCP connection breaks | none |
 | [25867](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25867) | `master` | open | avfilter/vf_zscale: keep the light levels when linearising | 0013 |
 | [25875](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25875) | `master` | merged 2026-11-24 (`e5b51e8b609e`), in no release yet | avcodec: add a qpfile option to libaom-av1, libsvtav1 and libx264 | 0042 |
 | [25879](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25879) | `master` | open | avfilter/vf_hqdn3d_vulkan: add a Vulkan hqdn3d filter | 0023 |
 | [25885](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25885) | `master` | open | avfilter/vf_tonemap: add the bt2408_hable tone map | 0011, 0012 |
+| [25893](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25893) | `master` | open | avfilter/vf_hqdn3d: clamp the lowpass result to 16 bits | none |
 
 State read from the FFmpeg forge on 2026-12-19.
 <!-- upstream-contributions:end -->
@@ -577,19 +603,28 @@ Changes appear in its job summary and the `upstream-drift` artifact as
 remains. Apply the downloaded patch with `git apply upstream-drift.patch`,
 review it and submit the update through the usual pull request process.
 
-Run `python3 scripts/upstream_conflicts.py` to list the own open pull requests
-(filtered by poster for the configured login) that the FFmpeg forge marks as
-not mergeable. It prints one line per pull and exits 1 when any is found. The
-live scan reads at most 5 pages; a listing longer than one page is read twice,
-and the two reads are compared on pull number, `mergeable`, `head.ref`, URL and
-poster; any difference or a repeated pull exits 2, as do settings, network and
-incomplete-listing errors. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN`,
-reads one regular file of at most 16 MiB and makes no network or keyring
+Run `python3 scripts/upstream_conflicts.py` to list your open pull requests
+that the FFmpeg forge marks as unmergeable. It prints one line per pull and
+exits 1 when it finds any. The live scan filters by the configured login and
+reads until an empty page. If no empty page appears within 5 pages, it exits 2.
+A full first page or multiple nonempty pages trigger a second read. The scan
+exits 2 if the reads differ in pull number, `mergeable`, `head.ref`, URL or
+poster, if a pull appears twice in one read, or if a settings or network
+error occurs. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN` and reads the
+saved listing from a regular file of at most 16 MiB without network or keyring
 access. A pull read right after a push can transiently report `mergeable` as
 false while the forge still checks it, so rerun before rebasing. The upstream
 conflicts workflow (`upstream-conflicts.yml`) runs this check every six hours
-and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable, and a
-red run names the pulls to rebase.
+and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable.
+The check names the pulls to rebase on exit 1 and prints an error on exit 2.
+
+Run `python3 scripts/upstream_conflicts.py --unrecorded` to list your open
+pull requests without a matching row in state `open` in
+`upstream-contributions.json`. Use `--manifest FILE` to check a different
+manifest. The command exits 0 if every pull has an open row and 1 if any
+pull lacks one. It exits 2 if the manifest is unreadable, exceeds 16 MiB,
+is not valid JSON, lacks a `contributions` list or contains a row without
+an integer `number` or a string `state`.
 
 Each contribution record in `upstream-contributions.json` may also carry two
 optional lists that do not change the README table:
@@ -626,10 +661,15 @@ empty page, no `Link` header with relations but no `next`, no reached
 `scripts/upstream_links_parse.py`); shorten the window to retry. Run
 `python3 scripts/upstream_links.py check` (each `check --pull N` adds targets via
 `_check_targets` in `scripts/upstream_links.py` for any open pull not yet in
-the manifest) to list newly discovered potential overlaps;
-it exits 1 when at least one unrecorded related pull by another author is open
-or merged after the own pull was opened, and the daily `upstream.yml` job runs
-this check alongside `upstream_drift.py`.
+the manifest) to list newly discovered potential overlaps.
+It exits 1 when at least one unrecorded related pull by another author is open
+or merged after the own pull was opened. The daily `upstream.yml` workflow runs
+this check alongside `upstream_drift.py`. The overlap job first checks that
+each of your open pull requests has a manifest row in state `open`.
+This step sets only `FFMPEG_FORGEJO_LOGIN` and uses the same default host
+and repository as the scan. If the check fails or exceeds five minutes,
+the overlap scan still runs, refresh still runs on scan exit 1, the patch
+upload still runs when fill changes the manifest, and the job stays red.
 
 When the scan finds unrecorded overlaps, the job fills rows for the own pulls
 it reported. The refresh (`scripts/upstream_refresh.py`) reads the same window
@@ -638,9 +678,10 @@ published the manifest and the patch was written, but fill left its lock cleanup
 incomplete. The job uploads an `upstream-overlaps` patch artifact only when the
 fill changes the contribution manifest. When the patch only adds `same-files`
 related rows or changes the `state` of kept related rows, the refresh exits 0
-(`routine_change` in `scripts/upstream_refresh.py`) and the run stays green
-with a warning annotation; any other change, an undecided comparison in the
-check output, and any tool error keep it red.
+(`routine_change` in `scripts/upstream_refresh.py`), which leaves the job
+green with a warning annotation only when the recorded-pull check passed; a
+failed recorded-pull check, any other change, an undecided comparison in the
+check output, and any tool error keep the job red.
 The job summary also shows the diff. A maintainer applies the patch with
 `git apply` on a branch and opens a pull request, green runs included.
 

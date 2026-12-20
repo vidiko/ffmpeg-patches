@@ -778,11 +778,12 @@ def check_upstream_credits(root: Path, names: list[str], findings: Findings) -> 
 
 def refuse_duplicates(pairs: list[tuple[str, object]]) -> dict[str, object]:
     """JSON object hook: a key written twice is an error, not the last value."""
-    keys = [key for key, _ in pairs]
-    for key in keys:
-        if keys.count(key) > 1:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
             raise ValueError(f"key {key!r} is written twice")
-    return dict(pairs)
+        result[key] = value
+    return result
 
 
 def read_contributions(root: Path, findings: Findings) -> dict | None:

@@ -26,7 +26,7 @@ BASH_STEP = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"]
 CI_PRE_PLAN_SECONDS = 3.6
 CI_FILE_LISTING_SECONDS = 1.08
 BUDGET_HEADROOM = 1.2
-# Overhead beyond check and fill budgets for setup, patch generation and upload.
+# Overhead for setup, the recorded pull check, patch generation and upload.
 OVERLAP_JOB_OVERHEAD_SECONDS = 600
 
 
@@ -128,6 +128,39 @@ class WorkflowActionsTest(unittest.TestCase):
                             result.stdout,
                         )
 
+    def test_links_job_checks_recorded_pulls_before_scan(self) -> None:
+        """Fail on missing rows while still scanning and refreshing only for overlaps."""
+        workflow = load_upstream_workflow()
+        self.assert_upstream_permissions_are_read_only(workflow)
+        job = workflow["jobs"]["links"]
+        steps = job["steps"]
+        command = "python3 scripts/upstream_conflicts.py --unrecorded"
+        checks = [step for step in steps if step.get("run") == command]
+        self.assertEqual(len(checks), 1)
+        recorded = checks[0]
+        at = steps.index(recorded)
+        self.assertGreater(at, 0)
+        self.assertEqual(steps[at - 1].get("uses"), "./.github/actions/setup-python")
+        capture, scan, refresh = steps[at + 1], steps[at + 2], steps[at + 3]
+        self.assertEqual(recorded["id"], "recorded")
+        self.assertEqual(recorded["name"], "Check that every own open pull request is recorded")
+        self.assertEqual(
+            recorded["env"], {"FFMPEG_FORGEJO_LOGIN": "${{ vars.FFMPEG_FORGEJO_LOGIN }}"}
+        )
+        self.assertNotIn("if", recorded)
+        self.assertNotIn("continue-on-error", job)
+        for step in steps:
+            if step is not scan:
+                self.assertNotIn("continue-on-error", step)
+        self.assertEqual(capture["name"], "Prepare the overlap scan shell")
+        self.assertEqual(scan["id"], "links")
+        self.assertIs(scan["continue-on-error"], True)
+        for step in (capture, scan):
+            self.assertEqual(step.get("if"), "${{ !cancelled() }}")
+        self.assertEqual(refresh["id"], "refresh")
+        self.assertEqual(refresh["if"], "${{ !cancelled() && steps.links.outputs.rc == '1' }}")
+        self.assertEqual(steps[-1]["name"], "Fail unless the overlaps were routine")
+
     def test_links_job_saves_check_and_uploads_refresh_patch(self) -> None:
         """Refresh only after overlaps and publish the patch with read-only permissions."""
         workflow = load_upstream_workflow()
@@ -139,7 +172,7 @@ class WorkflowActionsTest(unittest.TestCase):
         self.assertIs(scan["continue-on-error"], True)
         self.assert_links_shell_reports_status(capture["run"], scan)
         self.assertEqual(refresh["id"], "refresh")
-        self.assertEqual(refresh["if"], "steps.links.outputs.rc == '1'")
+        self.assertEqual(refresh["if"], "${{ !cancelled() && steps.links.outputs.rc == '1' }}")
         self.assertNotIn("continue-on-error", refresh)
         self.assertEqual(
             gate["if"],
@@ -216,7 +249,7 @@ class WorkflowActionsTest(unittest.TestCase):
                     self.assertEqual(warned, rc == 0)
 
     def test_overlap_job_timeout_tracks_scan_budget(self) -> None:
-        """Give overlap scans their own job and a timeout for check and fill budgets."""
+        """Fit the recorded pull check and both scan budgets inside the job timeout."""
         workflow = load_upstream_workflow()
         job = workflow["jobs"]["links"]
         self.assertNotIn("needs", job)
@@ -224,8 +257,11 @@ class WorkflowActionsTest(unittest.TestCase):
             job["timeout-minutes"] * 60,
             2 * upstream_forge.SCAN_BUDGET_SECONDS + OVERLAP_JOB_OVERHEAD_SECONDS,
         )
+        recorded = next(step for step in job["steps"] if step.get("id") == "recorded")
+        self.assertEqual(recorded.get("timeout-minutes"), 5)
         self.assertLessEqual(
-            2 * (upstream_forge.SCAN_BUDGET_SECONDS + upstream_forge.REQUEST_TIMEOUT) + 300,
+            2 * (upstream_forge.SCAN_BUDGET_SECONDS + upstream_forge.REQUEST_TIMEOUT)
+            + recorded["timeout-minutes"] * 60,
             job["timeout-minutes"] * 60,
         )
 

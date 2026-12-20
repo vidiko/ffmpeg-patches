@@ -2026,6 +2026,44 @@ class NotesTest(SeriesTestCase):
             series.release_notes(self.fx.root, "v1.2.3", "Org/repo")
 
 
+class RefuseDuplicatesTest(unittest.TestCase):
+    """Check duplicate rejection and comparison cost for JSON object pairs."""
+
+    def test_distinct_keys(self) -> None:
+        """Preserve values and insertion order, including the empty object."""
+        pairs = [("z", 1), ("a", 2), ("m", 3)]
+        result = series.refuse_duplicates(pairs)
+        self.assertEqual(result, dict(pairs))
+        self.assertEqual(list(result), ["z", "a", "m"])
+        self.assertEqual(series.refuse_duplicates([]), {})
+
+    def test_repeated_key(self) -> None:
+        """Name the first repeat at the start, middle or end of the input."""
+        for keys, repeated in (("aabc", "a"), ("abbca", "b"), ("abcc", "c")):
+            with self.subTest(keys=keys):
+                with self.assertRaises(ValueError) as error:
+                    series.refuse_duplicates([(key, i) for i, key in enumerate(keys)])
+                self.assertEqual(str(error.exception), f"key {repeated!r} is written twice")
+
+    def test_comparison_cost(self) -> None:
+        """Bound equality comparisons for 2000 distinct keys."""
+
+        class CountingKey(str):
+            """Count comparisons while retaining normal string hashing."""
+
+            comparisons = 0
+            __hash__ = str.__hash__
+
+            def __eq__(self, other: object) -> bool:
+                """Count each equality check before comparing string values."""
+                CountingKey.comparisons += 1
+                return super().__eq__(other)
+
+        pairs = [(CountingKey(i), i) for i in range(2000)]
+        self.assertEqual(len(series.refuse_duplicates(pairs)), 2000)
+        self.assertLessEqual(CountingKey.comparisons, 2000)
+
+
 class ContributionsTest(SeriesTestCase):
     """The data file of upstream pull requests, its checks and the README table."""
 

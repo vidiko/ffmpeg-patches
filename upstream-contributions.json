@@ -1,5 +1,5 @@
 {
-  "checked": "2026-12-19",
+  "checked": "2026-12-20",
   "contributions": [
     {
       "number": 24045,
@@ -5924,9 +5924,9 @@
       "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25707",
       "title": "avcodec/vulkan: keep the queue family owner in video barriers",
       "base": "master",
-      "state": "open",
-      "merged_at": "",
-      "merged_commit": "",
+      "state": "merged",
+      "merged_at": "2026-12-18T14:05:56Z",
+      "merged_commit": "0626785fdd1aab61d9102ca54413493b69479380",
       "in_release": "",
       "patch": "",
       "project": "vmafx",

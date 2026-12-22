@@ -470,6 +470,12 @@ class ConsumerPinWorkflowTest(ConsumerWorkflowFixture):
             "xv1.2.3",
             "v1a2b3",
             "v1.2.3 ",
+            'v1."2".3-rc.1',
+            '"v1.2.3',
+            "v1.2.3'",
+            "\"v1.2.3'",
+            '""v1.2.3""',
+            '"',
             "$(touch injected)",
             "v1.2.3\nFFMPEG_FIX_SERIES_TAG=v2.0.0",
         )

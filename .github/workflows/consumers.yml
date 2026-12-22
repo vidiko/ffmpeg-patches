@@ -205,8 +205,10 @@ jobs:
             variable=${entry#*:}
             tag=$(grep -E "^${variable}=" "consumers/${consumer}/build-config.env")
             tag=${tag#*=}
-            tag=${tag//\"/}
-            tag=${tag//\'/}
+            # Only one matching outer pair comes off; a quote left inside fails the check.
+            case $tag in
+              \"*\" | \'*\') tag=${tag:1:-1} ;;
+            esac
             if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]; then
               echo "::error::${consumer} series pin is not a vX.Y.Z or vX.Y.Z-rc.N tag"
               exit 1

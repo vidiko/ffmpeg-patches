@@ -443,6 +443,17 @@ class ConsumerPinWorkflowTest(ConsumerWorkflowFixture):
                     "VMAFX_SERIES_TAG=v1.2.3\nPELORUS_SERIES_TAG=v1.2.3-rc.1\n",
                 )
 
+    def test_pin_reader_accepts_zero_and_multi_digit_parts(self) -> None:
+        """Verify a lone zero and numbers of several digits are accepted."""
+        done = self.read_pins(
+            "FFMPEG_FIX_SERIES_TAG=v0.0.0\n", "FFMPEG_SERIES_TAG=v10.20.30-rc.10\n"
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(
+            self.env_file.read_text(encoding="utf-8"),
+            "VMAFX_SERIES_TAG=v0.0.0\nPELORUS_SERIES_TAG=v10.20.30-rc.10\n",
+        )
+
     def test_pin_reader_refuses_planted_invalid_or_missing_values(self) -> None:
         """Verify pin reader refuses planted invalid or missing values."""
         bad = (
@@ -453,6 +464,9 @@ class ConsumerPinWorkflowTest(ConsumerWorkflowFixture):
             "v1.2.3-rc.0",
             "v1.2.3-rc.1x",
             "v1.2.3-beta.1",
+            "v01.2.3",
+            "v1.02.3",
+            "v1.2.03",
             "xv1.2.3",
             "v1a2b3",
             "v1.2.3 ",

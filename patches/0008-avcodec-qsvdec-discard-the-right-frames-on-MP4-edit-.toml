@@ -15,6 +15,7 @@ and an HEVC Main10 one gives 3271 in system memory (software 3270); with \
 it, system memory and the hardware path at async_depth default, 1 and 8 \
 give the software frames line for line on both files and on an MP4 \
 without an edit list (7137 frames). tests/test_qsv_editlist.py fails \
-without the patch and passes with it (QSV_FFMPEG, QSV_DEVICE). Does not \
-apply to FFmpeg master e9b3c55fe0 as is; the master form is not done \
-yet."""
+without the patch and passes with it (QSV_FFMPEG, QSV_DEVICE). The flush \
+clears the discard list first, because FFmpeg master daa33385dd returns \
+early from qsv_decode_flush() for H.264. One form applies to n9.1 and to \
+FFmpeg master a938132f14."""

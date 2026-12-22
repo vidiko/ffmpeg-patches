@@ -149,7 +149,8 @@ RELATED_KINDS = ("pull", "issue")
 RELATED_REASONS = ("same-files", "same-patch-id", "same-subject")
 MAX_FIXES_ISSUES = 64
 MAX_RELATED_AUTHOR_CHARS = 256
-MAX_RELATED = 256
+# Related rows accumulate across scans, so keep this cap above the single-scan candidate limit.
+MAX_RELATED = 4096
 # Patch status in the metadata -> state of its pull request on the forge.
 FORGE_STATES = {"submitted": "open", "merged": "merged", "rejected": "closed"}
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")

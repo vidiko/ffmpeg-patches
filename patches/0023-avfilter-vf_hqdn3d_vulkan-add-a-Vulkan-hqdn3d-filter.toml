@@ -1,6 +1,6 @@
 status = "submitted"
 upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25879"
-master_form = { base = "c4abeda7de0ad38469805635d200cafd914b82ac", head = "ef7f006b20504a07b9c410f2c0d1bdb4502474be" }
+master_form = { base = "997a2614bf5aacf274b76cf09c3c80af8b7c5960", head = "7909e7ab5afc987930e4812bb58619349c2f31bb" }
 consumers = ["vmafx", "pelorus"]
 origin = "part 1 of hqdn3d on the GPU bit-exact to the CPU filter (ADR-0004): a new hqdn3d_vulkan filter in two compute shaders"
 notes = """

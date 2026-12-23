@@ -347,6 +347,43 @@ class PlantedSceneSadOverlapTest(unittest.TestCase):
         self.assertEqual((rc, out), (2, ""))
         self.assertIn("error:", err)
 
+    def test_planted_warn_file_created_during_the_scan_is_kept(self) -> None:
+        """A report another run writes during the scan is refused with exit 2, not replaced."""
+        warn, forge = self.root / "warn.txt", self.planted_forge()
+
+        def racing_forge(url: str) -> dict | list:
+            warn.write_text("other run\n", encoding="utf-8")
+            return forge(url)
+
+        rc, out, err = run_cli(
+            self.root, racing_forge, "check", "--pull", "25805", "--warn-file", str(warn)
+        )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("error:", err)
+        self.assertEqual(warn.read_text(encoding="utf-8"), "other run\n")
+
+    def test_planted_failed_warn_file_write_leaves_nothing(self) -> None:
+        """A write that stops halfway exits 2 and leaves neither a report nor a staging path."""
+        warn, before = self.root / "warn.txt", sorted(self.root.iterdir())
+
+        def short_write(path: Path, text: str, **_: object) -> int:
+            path.write_bytes(text[:8].encode())
+            raise OSError("no space left")
+
+        with unittest.mock.patch.object(Path, "write_text", short_write):
+            rc, out, err = run_cli(
+                self.root,
+                self.planted_forge(),
+                "check",
+                "--pull",
+                "25805",
+                "--warn-file",
+                str(warn),
+            )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("no space left", err)
+        self.assertEqual(sorted(self.root.iterdir()), before)
+
     def test_planted_control_same_author_exits_zero(self) -> None:
         """A same-author candidate needs no file request or new relation."""
         same_author_json = PLANTED_OTHER_25950_JSON.replace('"bcoudurier"', '"lusoris"')

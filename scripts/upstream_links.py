@@ -40,7 +40,9 @@ forge and manifest authors share that allow-list, excluding controls and line se
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -209,6 +211,14 @@ def _check_overlaps(
     return lines, loud
 
 
+def _publish_warn_file(path: Path, text: str) -> None:
+    """Link the finished report to path; an existing path or a failed write raises OSError."""
+    with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as staging:
+        staged = Path(staging) / path.name
+        staged.write_text(text, encoding="utf-8")
+        os.link(staged, path)
+
+
 def _run_check(
     args: argparse.Namespace, request: Fetch, today: date | None
 ) -> tuple[list[str], int]:
@@ -219,7 +229,7 @@ def _run_check(
     lines = lines[: upstream_drift.MAX_SERIES_ENTRIES * (MAX_CANDIDATES + series.MAX_RELATED)]
     if not loud or args.warn_file is None:
         return lines, 1 if loud else 0
-    args.warn_file.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    _publish_warn_file(args.warn_file, "".join(f"{line}\n" for line in lines))
     return lines, 0
 
 

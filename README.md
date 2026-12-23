@@ -670,7 +670,7 @@ The daily `upstream.yml` workflow runs this check alongside `upstream_drift.py`,
 with a window of the last 7 days. New overlaps and undecided comparisons leave
 the job green: a warning annotation counts the report lines, and the job summary and
 the `upstream-overlaps` artifact list them. No patch needs to be applied; record
-a relation you want to keep with `fill --pull N`. A read error or a crash of the
+your own pull `N` with `fill --pull N` to keep its relations. A read error or a crash of the
 scan turns the job red.
 
 The overlap job first checks that each of your open pull requests has a manifest

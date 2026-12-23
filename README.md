@@ -670,8 +670,12 @@ The daily `upstream.yml` workflow runs this check alongside `upstream_drift.py`,
 with a window of the last 7 days. New overlaps and undecided comparisons leave
 the job green: a warning annotation counts the report lines, and the job summary and
 the `upstream-overlaps` artifact list them. No patch needs to be applied; record
-your own pull `N` with `fill --pull N` to keep its relations. A read error or a crash of the
-scan turns the job red.
+your own pull `N` with `fill --pull N` to keep its relations. A read error or a
+crash of the scan turns the job red.
+
+The daily scan never looks back further than those 7 days. If the job was red for
+more than 7 days, or your own pull request now touches other files, run `check`
+by hand with an earlier `--since` date.
 
 The overlap job first checks that each of your open pull requests has a manifest
 row in state `open`. This step sets only `FFMPEG_FORGEJO_LOGIN` and uses the same

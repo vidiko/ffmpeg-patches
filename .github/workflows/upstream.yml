@@ -10,7 +10,8 @@
 # An open pull without an open manifest row fails the overlap job without
 # skipping the overlap scan. New related pulls of other authors only warn: they
 # go to the job summary and the upstream-overlaps artifact. A read error or a
-# crash of the scan fails the job.
+# crash of the scan fails the job. The scan covers 7 days: after a longer outage
+# run "upstream_links.py check" by hand with an earlier --since date.
 # No pull request is created; repository permissions remain read-only.
 name: upstream drift
 

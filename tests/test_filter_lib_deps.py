@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -176,6 +177,128 @@ class FilterLibDepsTest(unittest.TestCase):
             "| detect | libavfilter/dnn/dnn_backend_x.c:1 (avio_open) | libavformat |",
             out,
         )
+
+    def write_dnn_tree(self, edge: str, body: str = "return avio_open();") -> None:
+        """Write a detect filter that selects dnn, plus one extra configure line."""
+        self.write_tree(
+            'detect_filter_select="dnn"\ndnn_deps="avformat swscale"\n' + edge,
+            {"vf_detect.c": f"int run(void) {{ {body} }}\n"},
+            {"detect": ["vf_detect.o"]},
+        )
+
+    def test_selected_subsystem_edge_links_filter(self) -> None:
+        """An edge on a selected subsystem alone closes the filter's gap."""
+        self.write_dnn_tree('enabled dnn && prepend avfilter_deps "avformat"\n')
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 0)
+        self.assertIn("calls=1 gaps=0", out)
+
+    def test_unselected_subsystem_edge_does_not_link_filter(self) -> None:
+        """An edge on a subsystem outside the closure leaves the filter unlinked."""
+        self.write_dnn_tree('enabled other && prepend avfilter_deps "avformat"\n')
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn("| libavformat | yes | no | gap |", out)
+
+    def test_subsystem_edge_links_only_the_named_library(self) -> None:
+        """A subsystem edge naming one of two called libraries leaves the other a gap."""
+        self.write_dnn_tree(
+            'enabled dnn && prepend avfilter_deps "avformat"\n',
+            "sws_scale(); return avio_open();",
+        )
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn("| libswscale | yes | no | gap |", out)
+        self.assertIn("calls=2 gaps=1", out)
+
+    def assert_dnn_unlinked(self, edge: str) -> None:
+        """Assert that the extra configure text leaves the avformat call unlinked."""
+        self.write_dnn_tree(edge)
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn("| libavformat | yes | no | gap |", out)
+
+    def test_compound_edge_with_all_conditions_selected_links_filter(self) -> None:
+        """A line whose conditions are all in the closure links in either order."""
+        for first, second in (("dnn", "detect_filter"), ("detect_filter", "dnn")):
+            with self.subTest(first=first):
+                self.write_dnn_tree(
+                    f'enabled {first} && enabled {second} && prepend avfilter_deps "avformat"\n'
+                )
+                status, out, _ = self.run_check()
+                self.assertEqual(status, 0)
+                self.assertIn("calls=1 gaps=0", out)
+
+    def test_compound_edge_with_one_unselected_condition_is_not_credited(self) -> None:
+        """One condition outside the closure voids the edge, whatever the order."""
+        for selected in ("dnn", "detect_filter"):
+            for first, second in ((selected, "other"), ("other", selected)):
+                with self.subTest(first=first, second=second):
+                    self.assert_dnn_unlinked(
+                        f'enabled {first} && enabled {second} && prepend avfilter_deps "avformat"\n'
+                    )
+
+    def test_commented_edge_is_not_credited(self) -> None:
+        """A commented-out edge leaves the gap visible."""
+        for prefix in ("# ", "    #", ": # "):
+            with self.subTest(prefix=prefix):
+                self.assert_dnn_unlinked(
+                    f'{prefix}enabled dnn && prepend avfilter_deps "avformat"\n'
+                )
+
+    def test_negated_edge_is_not_credited(self) -> None:
+        """A `!` negation leaves the gap visible."""
+        for condition in ("! enabled dnn", "enabled dnn && ! enabled other"):
+            with self.subTest(condition=condition):
+                self.assert_dnn_unlinked(f'{condition} && prepend avfilter_deps "avformat"\n')
+
+    def test_disabled_edge_is_not_credited(self) -> None:
+        """A `disabled` condition leaves the gap visible."""
+        for condition in ("disabled dnn", "enabled dnn && disabled other"):
+            with self.subTest(condition=condition):
+                self.assert_dnn_unlinked(f'{condition} && prepend avfilter_deps "avformat"\n')
+
+    def test_alternative_edge_is_not_credited(self) -> None:
+        """An `||` alternative leaves the gap visible."""
+        for head in (
+            "enabled dnn || enabled other &&",
+            "enabled other || enabled dnn &&",
+            "enabled dnn || enabled detect_filter &&",
+            "enabled detect_filter && enabled dnn ||",
+            "enabled dnn ||",
+        ):
+            with self.subTest(head=head):
+                self.assert_dnn_unlinked(f'{head} prepend avfilter_deps "avformat"\n')
+
+    def test_continued_condition_is_not_credited(self) -> None:
+        """A line continuing an earlier condition is not read as a chain of its own."""
+        for head in ("enabled other ||", "enabled other &&", "! \\"):
+            with self.subTest(head=head):
+                self.assert_dnn_unlinked(
+                    f'{head}\n    enabled dnn && prepend avfilter_deps "avformat"\n'
+                )
+
+    def test_long_unmatched_line_is_read_in_linear_time(self) -> None:
+        """A long line without a prepend is read quickly and earns no edge."""
+        started = time.monotonic()
+        self.assert_dnn_unlinked("enabled dnn && " * 40_000 + ":\n")
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_exception_closed_by_subsystem_edge_is_stale(self) -> None:
+        """An exception for a gap the subsystem edge closes is stale and fails."""
+        self.write_dnn_tree('enabled dnn && prepend avfilter_deps "avformat"\n')
+        self.exceptions.write_text(
+            "[[exceptions]]\n"
+            'filter = "detect"\n'
+            'library = "avformat"\n'
+            'reason = "temporary configure edge"\n'
+            'category = "C"\n'
+            "entered = 2026-11-08\n",
+            encoding="utf-8",
+        )
+        status, _, err = self.run_check("--today", "2026-11-09")
+        self.assertEqual(status, 1)
+        self.assertIn("stale exception: detect libavformat", err)
 
     def test_missing_conditional_object_group_adds_nothing(self) -> None:
         """A referenced object group without definitions adds no objects or failures."""

@@ -38,7 +38,8 @@ OBJECT_GROUPS = re.compile(
 OBJECT_GROUP_REFERENCE = re.compile(r"\$\(([A-Za-z0-9_-]+)-yes\)")
 OBJECT_FILE = re.compile(r"[A-Za-z0-9_./-]+\.o\b")
 REGISTERED = re.compile(r"^extern const FFFilter ff_[a-z0-9]+_([a-z0-9_]+);", re.MULTILINE)
-CONDITIONAL = re.compile(r'enabled\s+([a-z0-9_]+)_filter\b.*?\bprepend\s+avfilter_deps\s+"([^"]*)"')
+CONDITIONAL = re.compile(r'\b(enabled\s+[a-z0-9_]+\b.*?)\bprepend\s+avfilter_deps\s+"([^"]*)"')
+ENABLED = re.compile(r"\benabled\s+([a-z0-9_]+)")
 PREPROCESSOR = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 
 
@@ -154,10 +155,14 @@ def _closure(starts: list[str], declarations: dict[str, list[str]]) -> set[str]:
 
 
 def _parse_configure(text: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Return symbol declarations and the libraries linked per enabled symbol."""
     declarations = {name: value.split() for name, value in ASSIGNMENT.findall(text)}
     conditionals: dict[str, list[str]] = collections.defaultdict(list)
-    for name, libraries in CONDITIONAL.findall(text):
-        conditionals[name].extend(libraries.split())
+    for condition, libraries in CONDITIONAL.findall(text):
+        symbols = ENABLED.findall(condition)
+        # A filter on the line owns the edge; other conditions only restrict it.
+        owner = next((item for item in symbols if item.endswith("_filter")), symbols[0])
+        conditionals[owner].extend(libraries.split())
     return declarations, dict(conditionals)
 
 
@@ -309,6 +314,7 @@ def _find_gaps(
     conditionals: dict[str, list[str]],
     avformat_names: set[str],
 ) -> tuple[list[Gap], int]:
+    """Return undeclared or unlinked libraries per filter and the call count."""
     gaps = []
     call_count = 0
     for name, paths in sorted(ownership.items()):
@@ -318,7 +324,8 @@ def _find_gaps(
                 by_library[call.library].append(call)
                 call_count += 1
         declared = _closure([f"{name}_filter"], declarations)
-        linked = _closure(conditionals.get(name, []), declarations)
+        edges = [lib for symbol in declared for lib in conditionals.get(symbol, ())]
+        linked = _closure(edges, declarations)
         for library, calls in sorted(by_library.items()):
             if library not in declared or library not in linked:
                 gaps.append(Gap(name, library, calls[0], library in declared, library in linked))

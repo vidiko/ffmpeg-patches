@@ -177,6 +177,75 @@ class FilterLibDepsTest(unittest.TestCase):
             out,
         )
 
+    def write_dnn_tree(self, edge: str, body: str = "return avio_open();") -> None:
+        """Write a detect filter that selects dnn, plus one extra configure line."""
+        self.write_tree(
+            'detect_filter_select="dnn"\ndnn_deps="avformat swscale"\n' + edge,
+            {"vf_detect.c": f"int run(void) {{ {body} }}\n"},
+            {"detect": ["vf_detect.o"]},
+        )
+
+    def test_selected_subsystem_edge_links_filter(self) -> None:
+        """An edge on a selected subsystem alone closes the filter's gap."""
+        self.write_dnn_tree('enabled dnn && prepend avfilter_deps "avformat"\n')
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 0)
+        self.assertIn("calls=1 gaps=0", out)
+
+    def test_unselected_subsystem_edge_does_not_link_filter(self) -> None:
+        """An edge on a subsystem outside the closure leaves the filter unlinked."""
+        self.write_dnn_tree('enabled other && prepend avfilter_deps "avformat"\n')
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn("| libavformat | yes | no | gap |", out)
+
+    def test_subsystem_edge_links_only_the_named_library(self) -> None:
+        """A subsystem edge naming one of two called libraries leaves the other a gap."""
+        self.write_dnn_tree(
+            'enabled dnn && prepend avfilter_deps "avformat"\n',
+            "sws_scale(); return avio_open();",
+        )
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn("| libswscale | yes | no | gap |", out)
+        self.assertIn("calls=2 gaps=1", out)
+
+    def test_filter_symbol_keys_a_compound_edge(self) -> None:
+        """A filter named after another condition still owns that line's edge."""
+        self.write_dnn_tree(
+            'enabled other && enabled detect_filter && prepend avfilter_deps "avformat"\n'
+        )
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 0)
+        self.assertIn("calls=1 gaps=0", out)
+
+    def test_first_condition_keys_an_edge_without_a_filter(self) -> None:
+        """A line with two non-filter conditions belongs to the first one."""
+        self.write_dnn_tree('enabled dnn && enabled other && prepend avfilter_deps "avformat"\n')
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 0)
+        self.assertIn("calls=1 gaps=0", out)
+        self.write_dnn_tree('enabled other && enabled dnn && prepend avfilter_deps "avformat"\n')
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn("| libavformat | yes | no | gap |", out)
+
+    def test_exception_closed_by_subsystem_edge_is_stale(self) -> None:
+        """An exception for a gap the subsystem edge closes is stale and fails."""
+        self.write_dnn_tree('enabled dnn && prepend avfilter_deps "avformat"\n')
+        self.exceptions.write_text(
+            "[[exceptions]]\n"
+            'filter = "detect"\n'
+            'library = "avformat"\n'
+            'reason = "temporary configure edge"\n'
+            'category = "C"\n'
+            "entered = 2026-11-08\n",
+            encoding="utf-8",
+        )
+        status, _, err = self.run_check("--today", "2026-11-09")
+        self.assertEqual(status, 1)
+        self.assertIn("stale exception: detect libavformat", err)
+
     def test_missing_conditional_object_group_adds_nothing(self) -> None:
         """A referenced object group without definitions adds no objects or failures."""
         self.write_tree(

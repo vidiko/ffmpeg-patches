@@ -1,0 +1,8 @@
+status = "unsubmitted"
+upstream = ""
+consumers = ["vmafx", "pelorus"]
+origin = "backport of FFmpeg master 8538c65284488a4d6fb16e1a2f1624269b98e7bc (Lynne, 2026-12-06)"
+notes = """
+Without it n9.1 does not build with Vulkan-Headers 1.4.370 or newer: those headers no longer define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME, and libavutil/hwcontext_vulkan.c names it. It applies to n9.1 unchanged.
+
+Already on FFmpeg master; release/9.1 does not carry it (checked 2026-12-23). Drop the patch at the first 9.1.x tag that contains the change. No pull request was found for the commit, so this sidecar has no upstream link and keeps status unsubmitted: status merged needs a pull request record in upstream-contributions.json. On master the apply finds its lines and reports the patch as a drop candidate."""

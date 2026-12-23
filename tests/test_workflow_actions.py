@@ -8,6 +8,7 @@ import copy
 import json
 import os
 import subprocess  # nosec B404 - local workflow shells run against fixtures.
+import sys
 import tempfile
 import unittest
 from datetime import UTC, date, datetime, timedelta
@@ -153,6 +154,7 @@ class WorkflowActionsTest(unittest.TestCase):
         result = run_workflow_shell([*BASH_STEP, "-c", scan["run"]], root, env)
         return result.returncode, seen.read_text(encoding="utf-8").splitlines()
 
+    @unittest.skipUnless(sys.platform == "linux", "the step needs GNU date")
     def test_scan_step_keeps_every_failure_red(self) -> None:
         """Pass findings (0) only; a crash (1) or a read error (2) fails the step."""
         for status in (0, 1, 2):

@@ -321,6 +321,14 @@ class PlantedSceneSadOverlapTest(unittest.TestCase):
                 self.assertEqual((rc, "error:" in err), (status, status == 2))
                 self.assertFalse(warn.exists())
 
+    def test_diagnostic_without_finding_creates_no_warn_file(self) -> None:
+        """A report line that is no finding is printed, but warns nobody."""
+        warn = self.root / "warn.txt"
+        with unittest.mock.patch.object(upstream_links, "check_overlaps", return_value=(["n"], [])):
+            rc, out, err = run_cli(self.root, FakeForge({}), "check", "--warn-file", str(warn))
+        self.assertEqual((rc, out, err), (0, "n\n", ""))
+        self.assertFalse(warn.exists())
+
     def test_planted_existing_warn_file_is_refused_and_kept(self) -> None:
         """An existing path, such as the manifest itself, exits 2 with its bytes unchanged."""
         manifest = self.root / "upstream-contributions.json"

@@ -561,7 +561,7 @@ without a series patch is a change the series does not carry.
 | [25885](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25885) | `master` | open | avfilter/vf_tonemap: add the bt2408_hable tone map | 0011, 0012 |
 | [25893](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25893) | `master` | open | avfilter/vf_hqdn3d: clamp the lowpass result to 16 bits | none |
 
-State read from the FFmpeg forge on 2026-12-20.
+State read from the FFmpeg forge on 2026-12-23.
 <!-- upstream-contributions:end -->
 
 A pull request against a release branch is a backport. It reaches a pinned

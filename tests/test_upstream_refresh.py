@@ -13,7 +13,7 @@ import unittest.mock
 from datetime import timedelta
 from pathlib import Path
 
-from scripts import upstream_links, upstream_links_manifest, upstream_refresh
+from scripts import series, upstream_links, upstream_links_manifest, upstream_refresh
 from tests.helpers import run_git
 from tests.test_upstream_links import (
     API,
@@ -170,6 +170,11 @@ class UpstreamRefreshTest(unittest.TestCase):
 
     def test_routine_change_accepts_only_same_files_rows_and_states(self) -> None:
         """Classify manifest pairs: positive, negative and boundary cases."""
+
+        def fill_related(manifest: dict, total: int) -> None:
+            """Keep row 1 and append same-files rows through the requested total."""
+            rel(manifest).extend(related_row(n) for n in range(2, total + 1))
+
         kept = related_row(1, state="open")
         base = {"checked": "2026-11-12", "contributions": [{"number": 7, "related": [kept]}]}
         cases = (
@@ -189,7 +194,8 @@ class UpstreamRefreshTest(unittest.TestCase):
             ("new contribution", lambda m: m["contributions"].append({"number": 8}), False),
             ("duplicate row", lambda m: rel(m).append(dict(kept)), False),
             ("non-dict row", lambda m: rel(m).append(3), False),
-            ("related cap", lambda m: rel(m).extend(related_row(n) for n in range(2, 258)), False),
+            ("related at cap", lambda m: fill_related(m, series.MAX_RELATED), True),
+            ("related over cap", lambda m: fill_related(m, series.MAX_RELATED + 1), False),
         )
         before = json.dumps(base).encode("utf-8")
         for case, change, expected in cases:

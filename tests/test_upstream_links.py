@@ -3422,6 +3422,25 @@ class BoundedResponseTest(unittest.TestCase):
 class BoundedMatcherInputTest(unittest.TestCase):
     """Protect matcher entry points from silently truncating caller collections."""
 
+    def test_merge_related_keeps_history_across_scans(self) -> None:
+        """Two new matches must extend 255 stored rows without changing discovery dates."""
+        fields = {"kind": "pull", "author": "bob", "reason": "same-files", "state": "open"}
+        existing = [dict(fields, number=n, seen="2026-11-11") for n in range(1, 256)]
+        fresh = [
+            upstream_parse.RelatedRow(fields, number=n, seen=TODAY.isoformat()) for n in (256, 257)
+        ]
+
+        merged = upstream_fills.merge_related(existing, fresh)
+
+        self.assertEqual(len(merged), 257)
+        self.assertEqual([row["number"] for row in merged], list(range(1, 258)))
+        self.assertEqual([row["seen"] for row in merged[:255]], ["2026-11-11"] * 255)
+        self.assertEqual(merged[255:], fresh)
+
+    def test_related_cap_exceeds_candidate_limit(self) -> None:
+        """Stored history must have room for more than one scan's candidate limit."""
+        self.assertGreater(upstream_links.series.MAX_RELATED, upstream_forge.MAX_CANDIDATES)
+
     def test_merge_related_rejects_oversized_inputs(self) -> None:
         """Existing and fresh relation lists must fail before the first slice."""
         cap = upstream_links.series.MAX_RELATED

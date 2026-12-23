@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -210,25 +211,78 @@ class FilterLibDepsTest(unittest.TestCase):
         self.assertIn("| libswscale | yes | no | gap |", out)
         self.assertIn("calls=2 gaps=1", out)
 
-    def test_filter_symbol_keys_a_compound_edge(self) -> None:
-        """A filter named after another condition still owns that line's edge."""
-        self.write_dnn_tree(
-            'enabled other && enabled detect_filter && prepend avfilter_deps "avformat"\n'
-        )
-        status, out, _ = self.run_check()
-        self.assertEqual(status, 0)
-        self.assertIn("calls=1 gaps=0", out)
-
-    def test_first_condition_keys_an_edge_without_a_filter(self) -> None:
-        """A line with two non-filter conditions belongs to the first one."""
-        self.write_dnn_tree('enabled dnn && enabled other && prepend avfilter_deps "avformat"\n')
-        status, out, _ = self.run_check()
-        self.assertEqual(status, 0)
-        self.assertIn("calls=1 gaps=0", out)
-        self.write_dnn_tree('enabled other && enabled dnn && prepend avfilter_deps "avformat"\n')
+    def assert_dnn_unlinked(self, edge: str) -> None:
+        """Assert that the extra configure text leaves the avformat call unlinked."""
+        self.write_dnn_tree(edge)
         status, out, _ = self.run_check()
         self.assertEqual(status, 1)
         self.assertIn("| libavformat | yes | no | gap |", out)
+
+    def test_compound_edge_with_all_conditions_selected_links_filter(self) -> None:
+        """A line whose conditions are all in the closure links in either order."""
+        for first, second in (("dnn", "detect_filter"), ("detect_filter", "dnn")):
+            with self.subTest(first=first):
+                self.write_dnn_tree(
+                    f'enabled {first} && enabled {second} && prepend avfilter_deps "avformat"\n'
+                )
+                status, out, _ = self.run_check()
+                self.assertEqual(status, 0)
+                self.assertIn("calls=1 gaps=0", out)
+
+    def test_compound_edge_with_one_unselected_condition_is_not_credited(self) -> None:
+        """One condition outside the closure voids the edge, whatever the order."""
+        for selected in ("dnn", "detect_filter"):
+            for first, second in ((selected, "other"), ("other", selected)):
+                with self.subTest(first=first, second=second):
+                    self.assert_dnn_unlinked(
+                        f'enabled {first} && enabled {second} && prepend avfilter_deps "avformat"\n'
+                    )
+
+    def test_commented_edge_is_not_credited(self) -> None:
+        """A commented-out edge leaves the gap visible."""
+        for prefix in ("# ", "    #", ": # "):
+            with self.subTest(prefix=prefix):
+                self.assert_dnn_unlinked(
+                    f'{prefix}enabled dnn && prepend avfilter_deps "avformat"\n'
+                )
+
+    def test_negated_edge_is_not_credited(self) -> None:
+        """A `!` negation leaves the gap visible."""
+        for condition in ("! enabled dnn", "enabled dnn && ! enabled other"):
+            with self.subTest(condition=condition):
+                self.assert_dnn_unlinked(f'{condition} && prepend avfilter_deps "avformat"\n')
+
+    def test_disabled_edge_is_not_credited(self) -> None:
+        """A `disabled` condition leaves the gap visible."""
+        for condition in ("disabled dnn", "enabled dnn && disabled other"):
+            with self.subTest(condition=condition):
+                self.assert_dnn_unlinked(f'{condition} && prepend avfilter_deps "avformat"\n')
+
+    def test_alternative_edge_is_not_credited(self) -> None:
+        """An `||` alternative leaves the gap visible."""
+        for head in (
+            "enabled dnn || enabled other &&",
+            "enabled other || enabled dnn &&",
+            "enabled dnn || enabled detect_filter &&",
+            "enabled detect_filter && enabled dnn ||",
+            "enabled dnn ||",
+        ):
+            with self.subTest(head=head):
+                self.assert_dnn_unlinked(f'{head} prepend avfilter_deps "avformat"\n')
+
+    def test_continued_condition_is_not_credited(self) -> None:
+        """A line continuing an earlier condition is not read as a chain of its own."""
+        for head in ("enabled other ||", "enabled other &&", "! \\"):
+            with self.subTest(head=head):
+                self.assert_dnn_unlinked(
+                    f'{head}\n    enabled dnn && prepend avfilter_deps "avformat"\n'
+                )
+
+    def test_long_unmatched_line_is_read_in_linear_time(self) -> None:
+        """A long line without a prepend is read quickly and earns no edge."""
+        started = time.monotonic()
+        self.assert_dnn_unlinked("enabled dnn && " * 40_000 + ":\n")
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_exception_closed_by_subsystem_edge_is_stale(self) -> None:
         """An exception for a gap the subsystem edge closes is stale and fails."""

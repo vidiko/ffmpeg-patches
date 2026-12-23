@@ -38,8 +38,9 @@ OBJECT_GROUPS = re.compile(
 OBJECT_GROUP_REFERENCE = re.compile(r"\$\(([A-Za-z0-9_-]+)-yes\)")
 OBJECT_FILE = re.compile(r"[A-Za-z0-9_./-]+\.o\b")
 REGISTERED = re.compile(r"^extern const FFFilter ff_[a-z0-9]+_([a-z0-9_]+);", re.MULTILINE)
-CONDITIONAL = re.compile(r'\b(enabled\s+[a-z0-9_]+\b.*?)\bprepend\s+avfilter_deps\s+"([^"]*)"')
-ENABLED = re.compile(r"\benabled\s+([a-z0-9_]+)")
+CONDITION = re.compile(r"\s*enabled\s+([a-z0-9_]+)\s*")
+PREPEND = re.compile(r'\s*prepend\s+avfilter_deps\s+"([^"]*)"\s*')
+CONTINUATIONS = ("\\", "&&", "||", "|")
 PREPROCESSOR = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 
 
@@ -154,16 +155,33 @@ def _closure(starts: list[str], declarations: dict[str, list[str]]) -> set[str]:
     return seen
 
 
-def _parse_configure(text: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """Return symbol declarations and the libraries linked per enabled symbol."""
+def _conditional_edge(line: str) -> tuple[frozenset[str], list[str]] | None:
+    """Read one plain `enabled X && ... && prepend` chain, or nothing."""
+    *conditions, action = line.split("&&")
+    prepend = PREPEND.fullmatch(action)
+    if prepend is None or not conditions:
+        return None
+    matches = [CONDITION.fullmatch(item) for item in conditions]
+    symbols = [match[1] for match in matches if match]
+    if len(symbols) != len(conditions):
+        return None
+    return frozenset(symbols), prepend[1].split()
+
+
+def _parse_configure(
+    text: str,
+) -> tuple[dict[str, list[str]], list[tuple[frozenset[str], list[str]]]]:
+    """Return symbol declarations and the libraries linked per set of enabled symbols."""
     declarations = {name: value.split() for name, value in ASSIGNMENT.findall(text)}
-    conditionals: dict[str, list[str]] = collections.defaultdict(list)
-    for condition, libraries in CONDITIONAL.findall(text):
-        symbols = ENABLED.findall(condition)
-        # A filter on the line owns the edge; other conditions only restrict it.
-        owner = next((item for item in symbols if item.endswith("_filter")), symbols[0])
-        conditionals[owner].extend(libraries.split())
-    return declarations, dict(conditionals)
+    conditionals = []
+    previous = ""
+    for line in text.split("\n"):
+        # A continued line is only part of a condition, so it earns no edge.
+        edge = None if previous.endswith(CONTINUATIONS) else _conditional_edge(line)
+        if edge:
+            conditionals.append(edge)
+        previous = line.rstrip()
+    return declarations, conditionals
 
 
 def _source_paths(root: Path) -> list[Path]:
@@ -311,7 +329,7 @@ def _find_gaps(
     ownership: dict[str, set[str]],
     sources: dict[str, str],
     declarations: dict[str, list[str]],
-    conditionals: dict[str, list[str]],
+    conditionals: list[tuple[frozenset[str], list[str]]],
     avformat_names: set[str],
 ) -> tuple[list[Gap], int]:
     """Return undeclared or unlinked libraries per filter and the call count."""
@@ -324,7 +342,7 @@ def _find_gaps(
                 by_library[call.library].append(call)
                 call_count += 1
         declared = _closure([f"{name}_filter"], declarations)
-        edges = [lib for symbol in declared for lib in conditionals.get(symbol, ())]
+        edges = [lib for symbols, libs in conditionals if symbols <= declared for lib in libs]
         linked = _closure(edges, declarations)
         for library, calls in sorted(by_library.items()):
             if library not in declared or library not in linked:

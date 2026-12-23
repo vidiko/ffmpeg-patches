@@ -8,11 +8,10 @@
 # failing the run for human review.
 # Unfixed covered_by drift or a tool error also fails, even without a diff.
 # An open pull without an open manifest row fails the overlap job without
-# skipping the overlap scan or any overlap refresh and patch upload. Overlaps
-# publish a patch when fill changes the manifest. A patch of only new
-# same-files related rows and related state changes leaves the job green with a
-# warning only when the recorded-pull check passed; a recorded-pull failure,
-# any other change, an undecided comparison or a tool error keeps the job red.
+# skipping the overlap scan. New related pulls of other authors only warn: they
+# go to the job summary and the upstream-overlaps artifact. A read error or a
+# crash of the scan fails the job. The scan covers 7 days: after a longer outage
+# run "upstream_links.py check" by hand with an earlier --since date.
 # No pull request is created; repository permissions remain read-only.
 name: upstream drift
 
@@ -71,8 +70,8 @@ jobs:
   links:
     name: upstream overlap scan
     runs-on: ubuntu-26.04
-    # Two SCAN_BUDGET_SECONDS budgets (check, then fill) plus 10 minutes, including 5 for recorded.
-    timeout-minutes: 70
+    # One SCAN_BUDGET_SECONDS budget plus 10 minutes, including 5 for recorded.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,49 +83,24 @@ jobs:
         env:
           FFMPEG_FORGEJO_LOGIN: ${{ vars.FFMPEG_FORGEJO_LOGIN }}
         run: python3 scripts/upstream_conflicts.py --unrecorded
-      - name: Prepare the overlap scan shell
-        if: ${{ !cancelled() }}
-        run: |
-          cat > .upstream-links-shell.sh <<'BASH'
-          statuses=(0 0)
-          bash --noprofile --norc -e -o pipefail "$1" | tee "$RUNNER_TEMP/links-check.txt" || statuses=("${PIPESTATUS[@]}")
-          rc=${statuses[0]}
-          if (( statuses[1] != 0 )); then
-            rc=2
-          fi
-          printf 'rc=%s\n' "$rc" >> "$GITHUB_OUTPUT"
-          exit "$rc"
-          BASH
-      - name: Check open pull requests for upstream overlaps
+      - name: Scan the last week for upstream overlaps
         id: links
         if: ${{ !cancelled() }}
-        continue-on-error: true
-        shell: bash --noprofile --norc -e -o pipefail ./.upstream-links-shell.sh {0}
-        run: python3 scripts/upstream_links.py check
-      - name: Fill reported overlaps and summarize the patch
-        id: refresh
-        if: ${{ !cancelled() && steps.links.outputs.rc == '1' }}
+        run: python3 scripts/upstream_links.py check --since "$(date -u -d '7 days ago' +%F)" --warn-file upstream-overlaps.txt
+      - name: Warn about new overlaps
+        id: warn
+        if: ${{ !cancelled() && hashFiles('upstream-overlaps.txt') != '' }}
         run: |
-          rc=0
-          python3 scripts/upstream_refresh.py run --check-output "$RUNNER_TEMP/links-check.txt" --patch-out upstream-overlaps.patch || rc=$?
-          if [[ -f upstream-overlaps.patch ]]; then
-            {
-              printf '### Upstream overlap patch\n\n```diff\n'
-              cat upstream-overlaps.patch
-              printf '```\n'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if (( rc == 0 )); then
-            echo '::warning title=Upstream overlaps::same-files rows only; apply artifact upstream-overlaps on the next repo-health pass'
-          fi
-          exit "$rc"
-      - name: Upload the overlap patch
-        if: ${{ !cancelled() && hashFiles('upstream-overlaps.patch') != '' }}
+          {
+            printf '### New related upstream pull requests\n\n```text\n'
+            cat upstream-overlaps.txt
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning title=Upstream overlaps::$(wc -l < upstream-overlaps.txt) report lines, listed in the job summary"
+      - name: Upload the overlap list
+        if: ${{ !cancelled() && hashFiles('upstream-overlaps.txt') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: upstream-overlaps
-          path: upstream-overlaps.patch
+          path: upstream-overlaps.txt
           if-no-files-found: error
-      - name: Fail unless the overlaps were routine
-        if: ${{ !cancelled() && steps.links.outcome == 'failure' && steps.refresh.outcome != 'success' }}
-        run: exit 1

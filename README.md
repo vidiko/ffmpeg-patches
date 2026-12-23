@@ -133,7 +133,6 @@ classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
 | `scripts/upstream_links_forge.py` | Fetches forge pages within request and scan limits |
 | `scripts/upstream_links_scan.py` | Plans requests and inspects pull overlap candidates |
 | `scripts/upstream_links_manifest.py` | Fills and atomically publishes contribution manifests |
-| `scripts/upstream_refresh.py` | Fills reported overlaps and writes a contribution manifest patch |
 | `scripts/consumer_stacks.py` | Applies each consumer's patch stack on top of the applied series |
 | `scripts/graph_check.py` | Reports conversion filters FFmpeg inserted on its own into a filtergraph |
 | `scripts/vulkan_validate_run.py` | Runs FFmpeg under Vulkan validation with the open-file limit it needs |
@@ -663,27 +662,25 @@ empty page, no `Link` header with relations but no `next`, no reached
 `_check_targets` in `scripts/upstream_links.py` for any open pull not yet in
 the manifest) to list newly discovered potential overlaps.
 It exits 1 when at least one unrecorded related pull by another author is open
-or merged after the own pull was opened. The daily `upstream.yml` workflow runs
-this check alongside `upstream_drift.py`. The overlap job first checks that
-each of your open pull requests has a manifest row in state `open`.
-This step sets only `FFMPEG_FORGEJO_LOGIN` and uses the same default host
-and repository as the scan. If the check fails or exceeds five minutes,
-the overlap scan still runs, refresh still runs on scan exit 1, the patch
-upload still runs when fill changes the manifest, and the job stays red.
+or merged after the own pull was opened. With `--warn-file PATH` it writes the
+findings to the new file `PATH` and exits 0 instead; an existing `PATH` is an
+error (exit 2).
 
-When the scan finds unrecorded overlaps, the job fills rows for the own pulls
-it reported. The refresh (`scripts/upstream_refresh.py`) reads the same window
-as the scan (the manifest `checked` date minus 7 days), and exit 3 means fill
-published the manifest and the patch was written, but fill left its lock cleanup
-incomplete. The job uploads an `upstream-overlaps` patch artifact only when the
-fill changes the contribution manifest. When the patch only adds `same-files`
-related rows or changes the `state` of kept related rows, the refresh exits 0
-(`routine_change` in `scripts/upstream_refresh.py`), which leaves the job
-green with a warning annotation only when the recorded-pull check passed; a
-failed recorded-pull check, any other change, an undecided comparison in the
-check output, and any tool error keep the job red.
-The job summary also shows the diff. A maintainer applies the patch with
-`git apply` on a branch and opens a pull request, green runs included.
+The daily `upstream.yml` workflow runs this check alongside `upstream_drift.py`,
+with a window of the last 7 days. New overlaps and undecided comparisons leave
+the job green: a warning annotation counts the report lines, and the job summary and
+the `upstream-overlaps` artifact list them. No patch needs to be applied; record
+your own pull `N` with `fill --pull N` to keep its relations. A read error or a
+crash of the scan turns the job red.
+
+The daily scan never looks back further than those 7 days. If the job was red for
+more than 7 days, or your own pull request now touches other files, run `check`
+by hand with an earlier `--since` date.
+
+The overlap job first checks that each of your open pull requests has a manifest
+row in state `open`. This step sets only `FFMPEG_FORGEJO_LOGIN` and uses the same
+default host and repository as the scan. If it fails or exceeds five minutes, the
+overlap scan still runs and the job is red.
 
 By default, `check` scans updates since the manifest's `checked` date minus
 7 days. Use `check --since YYYY-MM-DD` to override that window for a catch-up
@@ -699,7 +696,8 @@ records are retained; skipped candidates produce no new records.
 When a candidate's file listing is incomplete at the 1500-name or 30-page
 limit without a proven shared file, `fill --dry-run`, `fill` and `check` print
 its pull number, the number of files read and `same-files undecided`; it is
-not recorded as a relation, and `check` exits 1 for the undecided comparison.
+not recorded as a relation, and `check` exits 1 for the undecided comparison
+(0 with `--warn-file`).
 A proven shared file in a partial prefix remains a relation, with an explicit
 incomplete-files diagnostic. Same-files matching remains a broad signal.
 File and candidate pagination stops on an empty page, a server `Link` header
@@ -765,9 +763,8 @@ described below.
 Local CPU work and local file operations are not interrupted, so the budget is
 not a hard whole-run time limit. On detected expiry no further fetch is
 admitted; the process can exit while the outstanding read finishes. Overlaps run
-in a separate workflow job, independent of drift, with a timeout of twice that
-budget plus 10 minutes (70 minutes), because fill runs with a second budget
-after a scan that reports overlaps; a workflow test pins this relationship.
+in a separate workflow job, independent of drift, with a timeout of that
+budget plus 10 minutes (40 minutes); a workflow test pins this relationship.
 The maximum 4096 own pulls admit 106036 requests:
 53018 seconds of pacing, or 3234098 seconds including one 30-second blocking
 operation per request, so the request cap alone cannot bound job time.
@@ -781,9 +778,10 @@ cleanup path; the published manifest stays in place.
 Status 3 is reserved for completed manifest or `--fix` writes with leftover
 cleanup files; clean fills and repairs
 exit 0.
-Check exits 0 without overlaps, 1 for overlaps or undecided file comparisons,
-and both commands exit 2 for read, input or incomplete-scan errors. Check writes
-nothing and cannot reach status 3. Treat status 3 as a visible failure requiring
+Check exits 0 without overlaps, 1 for overlaps or undecided file comparisons
+(0 with `--warn-file`),
+and both commands exit 2 for read, input or incomplete-scan errors. Check never
+writes the manifest, only the `--warn-file` path, and cannot reach status 3. Treat status 3 as a visible failure requiring
 cleanup review before another writing fill or `--fix` repair; do not roll back
 the published bytes.
 Fill keeps its sibling temporary file private until content is written and

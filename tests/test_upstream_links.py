@@ -297,6 +297,101 @@ class PlantedSceneSadOverlapTest(unittest.TestCase):
                 self.assertEqual((rc, err), (1, ""))
                 self.assertEqual(out.strip(), "25805 25950 bcoudurier same-files merged")
 
+    def test_planted_overlap_with_warn_file_exits_zero_with_one_entry(self) -> None:
+        """A new overlap alone writes one warning entry, exits 0 and leaves the manifest."""
+        warn, manifest = self.root / "warn.txt", self.root / "upstream-contributions.json"
+        before = manifest.read_bytes()
+        rc, out, err = run_cli(
+            self.root, self.planted_forge(), "check", "--pull", "25805", "--warn-file", str(warn)
+        )
+        entry = "25805 25950 bcoudurier same-files merged\n"
+        self.assertEqual((rc, out, err), (0, entry, ""))
+        self.assertEqual(warn.read_text(encoding="utf-8"), entry)
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_planted_warn_file_is_absent_without_findings_or_on_error(self) -> None:
+        """No finding exits 0, a read error exits 2, and neither creates a warning file."""
+        warn = self.root / "warn.txt"
+        clean = self.planted_forge(other_files_json='[{"filename": "tests/checkasm/other.c"}]')
+        for forge, status in ((clean, 0), (FakeForge({}), 2)):
+            with self.subTest(status=status):
+                rc, _, err = run_cli(
+                    self.root, forge, "check", "--pull", "25805", "--warn-file", str(warn)
+                )
+                self.assertEqual((rc, "error:" in err), (status, status == 2))
+                self.assertFalse(warn.exists())
+
+    def test_diagnostic_without_finding_creates_no_warn_file(self) -> None:
+        """A report line that is no finding is printed, but warns nobody."""
+        warn = self.root / "warn.txt"
+        with unittest.mock.patch.object(upstream_links, "check_overlaps", return_value=(["n"], [])):
+            rc, out, err = run_cli(self.root, FakeForge({}), "check", "--warn-file", str(warn))
+        self.assertEqual((rc, out, err), (0, "n\n", ""))
+        self.assertFalse(warn.exists())
+
+    def test_planted_existing_warn_file_is_refused_and_kept(self) -> None:
+        """An existing path, such as the manifest itself, exits 2 with its bytes unchanged."""
+        manifest = self.root / "upstream-contributions.json"
+        before = manifest.read_bytes()
+        rc, out, err = run_cli(
+            self.root,
+            self.planted_forge(),
+            "check",
+            "--pull",
+            "25805",
+            "--warn-file",
+            str(manifest),
+        )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("already exists", err)
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_planted_unwritable_warn_file_exits_two(self) -> None:
+        """An overlap that cannot be written is an error, not a silent pass."""
+        warn = self.root / "missing" / "warn.txt"
+        rc, out, err = run_cli(
+            self.root, self.planted_forge(), "check", "--pull", "25805", "--warn-file", str(warn)
+        )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("error:", err)
+
+    def test_planted_warn_file_created_during_the_scan_is_kept(self) -> None:
+        """A report another run writes during the scan is refused with exit 2, not replaced."""
+        warn, forge = self.root / "warn.txt", self.planted_forge()
+
+        def racing_forge(url: str) -> dict | list:
+            warn.write_text("other run\n", encoding="utf-8")
+            return forge(url)
+
+        rc, out, err = run_cli(
+            self.root, racing_forge, "check", "--pull", "25805", "--warn-file", str(warn)
+        )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("error:", err)
+        self.assertEqual(warn.read_text(encoding="utf-8"), "other run\n")
+
+    def test_planted_failed_warn_file_write_leaves_nothing(self) -> None:
+        """A write that stops halfway exits 2 and leaves neither a report nor a staging path."""
+        warn, before = self.root / "warn.txt", sorted(self.root.iterdir())
+
+        def short_write(path: Path, text: str, **_: object) -> int:
+            path.write_bytes(text[:8].encode())
+            raise OSError("no space left")
+
+        with unittest.mock.patch.object(Path, "write_text", short_write):
+            rc, out, err = run_cli(
+                self.root,
+                self.planted_forge(),
+                "check",
+                "--pull",
+                "25805",
+                "--warn-file",
+                str(warn),
+            )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("no space left", err)
+        self.assertEqual(sorted(self.root.iterdir()), before)
+
     def test_planted_control_same_author_exits_zero(self) -> None:
         """A same-author candidate needs no file request or new relation."""
         same_author_json = PLANTED_OTHER_25950_JSON.replace('"bcoudurier"', '"lusoris"')
@@ -858,16 +953,14 @@ class FillAndCheckCommandTest(unittest.TestCase):
         self.assertIn("exceeds 1 pages", err)
 
     def test_scheduled_workflow_runs_upstream_links_check_read_only(self) -> None:
-        """Verify upstream.yml runs the check and fails the job unless refresh succeeds."""
+        """Verify upstream.yml runs the check with a warning file and no masked exit status."""
         path = Path(__file__).resolve().parent.parent / ".github/workflows/upstream.yml"
         workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["links"]["steps"]
         links = next(step for step in steps if step.get("id") == "links")
-        self.assertEqual(links["run"], "python3 scripts/upstream_links.py check")
-        self.assertIs(links["continue-on-error"], True)
-        self.assertEqual(steps[-1]["run"], "exit 1")
-        self.assertIn("steps.links.outcome == 'failure'", steps[-1]["if"])
-        self.assertIn("steps.refresh.outcome != 'success'", steps[-1]["if"])
+        self.assertTrue(links["run"].startswith("python3 scripts/upstream_links.py check "))
+        self.assertIn(" --warn-file upstream-overlaps.txt", links["run"])
+        self.assertNotIn("continue-on-error", links)
         self.assertEqual(workflow["permissions"], {"contents": "read"})
 
 
@@ -2326,6 +2419,17 @@ class OversizedCandidateTest(unittest.TestCase):
             self.assertEqual(len(out.splitlines()), 1)
             self.assertIn("undecided", out)
             self.assertEqual(self.path.read_bytes(), before)
+
+    def test_planted_undecided_alone_with_warn_file_exits_zero(self) -> None:
+        """An undecided comparison alone is one warning entry, not a failure."""
+        warn = self.root / "warn.txt"
+        forge = self.forge_with_files(upstream_forge.MAX_FILE_ROWS + 1)
+        forge.answers[f"{API}/pulls/102/files?limit=50&page=1"] = []
+        rc, out, err = run_cli(self.root, forge, "check", "--warn-file", str(warn))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("undecided", out)
+        self.assertEqual(warn.read_text(encoding="utf-8"), out)
 
     def test_fill_and_dry_run_report_undecided_without_recording_false_relation(self) -> None:
         """Both fill modes expose partial nonmatches and store only proven relations."""

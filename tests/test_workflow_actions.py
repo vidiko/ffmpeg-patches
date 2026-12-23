@@ -7,10 +7,11 @@ from __future__ import annotations
 import copy
 import json
 import os
-import shlex
 import subprocess  # nosec B404 - local workflow shells run against fixtures.
+import sys
 import tempfile
 import unittest
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -26,7 +27,7 @@ BASH_STEP = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"]
 CI_PRE_PLAN_SECONDS = 3.6
 CI_FILE_LISTING_SECONDS = 1.08
 BUDGET_HEADROOM = 1.2
-# Overhead for setup, the recorded pull check, patch generation and upload.
+# Overhead for setup, the recorded pull check and upload.
 OVERLAP_JOB_OVERHEAD_SECONDS = 600
 
 
@@ -94,99 +95,30 @@ class WorkflowActionsTest(unittest.TestCase):
                 self.assertIsInstance(permissions, dict, name)
                 self.assertNotIn("write", permissions.values(), name)
 
-    def assert_links_shell_reports_status(self, setup: str, scan: dict) -> None:
-        """Check capture, scan statuses and failure when stdout cannot be saved."""
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            script = root / "scan.sh"
-            script.write_text('printf "scan output\\n"\nexit "$SCAN_RC"\n', encoding="utf-8")
-            output = root / "github-output"
-            subprocess.run(  # nosec B603 B607 - local workflow setup writes the fixture shell.
-                [*BASH_STEP, "-c", setup],
-                cwd=root,
-                timeout=10,
-                check=True,
-            )
-            shell = shlex.split(scan["shell"].format(script.name))
-            for scan_rc, capture in ((0, True), (1, True), (2, True), (1, False)):
-                with self.subTest(scan_rc=scan_rc, capture=capture):
-                    output.write_text("", encoding="utf-8")
-                    runner_temp = root if capture else root / "missing"
-                    env = dict(
-                        os.environ,
-                        GITHUB_OUTPUT=str(output),
-                        RUNNER_TEMP=str(runner_temp),
-                        SCAN_RC=str(scan_rc),
-                    )
-                    result = run_workflow_shell(shell, root, env)
-                    rc = scan_rc if capture else 2
-                    self.assertEqual((result.returncode, result.stdout), (rc, "scan output\n"))
-                    self.assertEqual(output.read_text(encoding="utf-8"), f"rc={rc}\n")
-                    if capture:
-                        self.assertEqual(
-                            (runner_temp / "links-check.txt").read_text(encoding="utf-8"),
-                            result.stdout,
-                        )
-
     def test_links_job_checks_recorded_pulls_before_scan(self) -> None:
-        """Fail on missing rows while still scanning and refreshing only for overlaps."""
+        """Fail on missing rows while still scanning, with no masked exit status."""
         workflow = load_upstream_workflow()
         self.assert_upstream_permissions_are_read_only(workflow)
         job = workflow["jobs"]["links"]
         steps = job["steps"]
-        command = "python3 scripts/upstream_conflicts.py --unrecorded"
-        checks = [step for step in steps if step.get("run") == command]
-        self.assertEqual(len(checks), 1)
-        recorded = checks[0]
-        at = steps.index(recorded)
-        self.assertGreater(at, 0)
-        self.assertEqual(steps[at - 1].get("uses"), "./.github/actions/setup-python")
-        capture, scan, refresh = steps[at + 1], steps[at + 2], steps[at + 3]
+        recorded, scan, warn, upload = steps[-4:]
         self.assertEqual(recorded["id"], "recorded")
-        self.assertEqual(recorded["name"], "Check that every own open pull request is recorded")
+        self.assertEqual(recorded["run"], "python3 scripts/upstream_conflicts.py --unrecorded")
         self.assertEqual(
             recorded["env"], {"FFMPEG_FORGEJO_LOGIN": "${{ vars.FFMPEG_FORGEJO_LOGIN }}"}
         )
         self.assertNotIn("if", recorded)
-        self.assertNotIn("continue-on-error", job)
-        for step in steps:
-            if step is not scan:
-                self.assertNotIn("continue-on-error", step)
-        self.assertEqual(capture["name"], "Prepare the overlap scan shell")
-        self.assertEqual(scan["id"], "links")
-        self.assertIs(scan["continue-on-error"], True)
-        for step in (capture, scan):
-            self.assertEqual(step.get("if"), "${{ !cancelled() }}")
-        self.assertEqual(refresh["id"], "refresh")
-        self.assertEqual(refresh["if"], "${{ !cancelled() && steps.links.outputs.rc == '1' }}")
-        self.assertEqual(steps[-1]["name"], "Fail unless the overlaps were routine")
+        self.assertEqual(steps[-5].get("uses"), "./.github/actions/setup-python")
+        self.assertEqual((scan["id"], scan["if"]), ("links", "${{ !cancelled() }}"))
+        for item in (job, *steps):
+            self.assertNotIn("continue-on-error", item)
+        found = "${{ !cancelled() && hashFiles('upstream-overlaps.txt') != '' }}"
+        self.assertEqual((warn["if"], upload["if"]), (found, found))
 
-    def test_links_job_saves_check_and_uploads_refresh_patch(self) -> None:
-        """Refresh only after overlaps and publish the patch with read-only permissions."""
+    def test_links_job_uploads_the_warning_file(self) -> None:
+        """Publish the overlap list with the pinned upload action and read-only permissions."""
         workflow = load_upstream_workflow()
-        self.assert_upstream_permissions_are_read_only(workflow)
-        steps = workflow["jobs"]["links"]["steps"]
-        capture, scan, refresh, upload, gate = steps[-5:]
-        self.assertEqual(scan["id"], "links")
-        self.assertEqual(scan["run"], "python3 scripts/upstream_links.py check")
-        self.assertIs(scan["continue-on-error"], True)
-        self.assert_links_shell_reports_status(capture["run"], scan)
-        self.assertEqual(refresh["id"], "refresh")
-        self.assertEqual(refresh["if"], "${{ !cancelled() && steps.links.outputs.rc == '1' }}")
-        self.assertNotIn("continue-on-error", refresh)
-        self.assertEqual(
-            gate["if"],
-            "${{ !cancelled() && steps.links.outcome == 'failure'"
-            " && steps.refresh.outcome != 'success' }}",
-        )
-        self.assertEqual(gate["run"], "exit 1")
-        self.assertIn("python3 scripts/upstream_refresh.py run", refresh["run"])
-        self.assertIn('--check-output "$RUNNER_TEMP/links-check.txt"', refresh["run"])
-        self.assertIn("--patch-out upstream-overlaps.patch", refresh["run"])
-        self.assertIn('"$GITHUB_STEP_SUMMARY"', refresh["run"])
-        self.assertEqual(
-            upload["if"], "${{ !cancelled() && hashFiles('upstream-overlaps.patch') != '' }}"
-        )
+        upload = workflow["jobs"]["links"]["steps"][-1]
         drift_upload = next(
             step
             for step in workflow["jobs"]["drift"]["steps"]
@@ -198,7 +130,7 @@ class WorkflowActionsTest(unittest.TestCase):
             upload["with"],
             {
                 "name": "upstream-overlaps",
-                "path": "upstream-overlaps.patch",
+                "path": "upstream-overlaps.txt",
                 "if-no-files-found": "error",
             },
         )
@@ -207,60 +139,82 @@ class WorkflowActionsTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "links"):
             self.assert_upstream_permissions_are_read_only(planted)
 
-    def test_refresh_step_summarizes_only_a_new_patch(self) -> None:
-        """Run refresh with a stub and verify its exit status and exact summary."""
+    def run_scan_step(self, root: Path, stub_rc: int) -> tuple[int, list[str]]:
+        """Run the scan step with a python3 stub; return its status and the stub arguments."""
         steps = load_upstream_workflow()["jobs"]["links"]["steps"]
-        refresh = next(step for step in steps if step.get("id") == "refresh")
-        patch_text = "--- a/manifest\n+++ b/manifest\n@@ -1 +1 @@\n-old\n+new\n"
+        scan = next(step for step in steps if step.get("id") == "links")
+        stub, seen = root / "python3", root / "args"
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > args\nexit "$STUB_RC"\n', "utf-8")
+        stub.chmod(0o700)
+        env = dict(
+            os.environ,
+            PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+            STUB_RC=str(stub_rc),
+        )
+        result = run_workflow_shell([*BASH_STEP, "-c", scan["run"]], root, env)
+        return result.returncode, seen.read_text(encoding="utf-8").splitlines()
+
+    @unittest.skipUnless(sys.platform == "linux", "the step needs GNU date")
+    def test_scan_step_keeps_every_failure_red(self) -> None:
+        """Pass findings (0) only; a crash (1) or a read error (2) fails the step."""
+        for status in (0, 1, 2):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                before = datetime.now(UTC).date()
+                rc, args = self.run_scan_step(Path(directory), status)
+                after = datetime.now(UTC).date()
+                self.assertEqual(rc, status)
+                self.assertEqual(args[:3], ["scripts/upstream_links.py", "check", "--since"])
+                since = date.fromisoformat(args[3]) + timedelta(days=7)
+                self.assertIn(since, (before, after))
+                self.assertEqual(args[4:], ["--warn-file", "upstream-overlaps.txt"])
+
+    def test_warn_step_lists_every_entry(self) -> None:
+        """Copy the findings to the job summary and annotate their number."""
+        steps = load_upstream_workflow()["jobs"]["links"]["steps"]
+        warn = next(step for step in steps if step.get("id") == "warn")
+        entries = "1 2 alice same-files open\n1 3 bob same-files merged\n"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            stub = root / "python3"
-            stub.write_text(
-                '#!/bin/sh\nif [ "$STUB_PATCH" = 1 ]; then\n'
-                '  printf "%s" "$STUB_PATCH_TEXT" > upstream-overlaps.patch\n'
-                'fi\nexit "$STUB_RC"\n',
-                encoding="utf-8",
-            )
-            stub.chmod(0o700)
+            (root / "upstream-overlaps.txt").write_text(entries, encoding="utf-8")
             summary = root / "summary"
-            patch_path = root / "upstream-overlaps.patch"
-            env = dict(
-                os.environ,
-                PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
-                GITHUB_STEP_SUMMARY=str(summary),
-                RUNNER_TEMP=directory,
-                STUB_PATCH_TEXT=patch_text,
+            result = run_workflow_shell(
+                [*BASH_STEP, "-c", warn["run"]],
+                root,
+                dict(os.environ, GITHUB_STEP_SUMMARY=str(summary)),
             )
-            for patch, rc in ((1, 0), (1, 1), (1, 3), (0, 1), (0, 2)):
-                with self.subTest(patch=patch, rc=rc):
-                    summary.write_bytes(b"")
-                    patch_path.unlink(missing_ok=True)
-                    result = run_workflow_shell(
-                        [*BASH_STEP, "-c", refresh["run"]],
-                        root,
-                        dict(env, STUB_PATCH=str(patch), STUB_RC=str(rc)),
-                    )
-                    expected = (
-                        f"### Upstream overlap patch\n\n```diff\n{patch_text}```\n" if patch else ""
-                    )
-                    self.assertEqual(result.returncode, rc, result.stderr)
-                    self.assertEqual(summary.read_bytes(), expected.encode("ascii"))
-                    warned = "::warning title=Upstream overlaps::" in result.stdout
-                    self.assertEqual(warned, rc == 0)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                summary.read_text(encoding="utf-8"),
+                f"### New related upstream pull requests\n\n```text\n{entries}```\n",
+            )
+            self.assertTrue(
+                result.stdout.startswith("::warning title=Upstream overlaps::2 report lines")
+            )
+
+    def test_drift_job_stays_red_on_series_drift(self) -> None:
+        """A changed record or a failed comparison ends the drift job with exit 1."""
+        steps = load_upstream_workflow()["jobs"]["drift"]["steps"]
+        self.assertEqual(steps[-1]["run"], "exit 1")
+        self.assertEqual(
+            steps[-1]["if"],
+            "${{ !cancelled() && (steps.patch.outputs.changed == 'true'"
+            " || steps.drift.outcome == 'failure') }}",
+        )
 
     def test_overlap_job_timeout_tracks_scan_budget(self) -> None:
-        """Fit the recorded pull check and both scan budgets inside the job timeout."""
+        """Fit the recorded pull check and the scan budget inside the job timeout."""
         workflow = load_upstream_workflow()
         job = workflow["jobs"]["links"]
         self.assertNotIn("needs", job)
         self.assertEqual(
             job["timeout-minutes"] * 60,
-            2 * upstream_forge.SCAN_BUDGET_SECONDS + OVERLAP_JOB_OVERHEAD_SECONDS,
+            upstream_forge.SCAN_BUDGET_SECONDS + OVERLAP_JOB_OVERHEAD_SECONDS,
         )
         recorded = next(step for step in job["steps"] if step.get("id") == "recorded")
         self.assertEqual(recorded.get("timeout-minutes"), 5)
         self.assertLessEqual(
-            2 * (upstream_forge.SCAN_BUDGET_SECONDS + upstream_forge.REQUEST_TIMEOUT)
+            upstream_forge.SCAN_BUDGET_SECONDS
+            + upstream_forge.REQUEST_TIMEOUT
             + recorded["timeout-minutes"] * 60,
             job["timeout-minutes"] * 60,
         )

@@ -8,14 +8,18 @@
         Share one candidate scan and changed-file memo across the selected
         pulls, extract issue numbers after Fixes, Closes or Refs in each body,
         and write fixes_issues and related into upstream-contributions.json.
-    upstream_links.py [--root DIR] check [--pull N]... [--since DATE]
+    upstream_links.py [--root DIR] check [--pull N]... [--since DATE] [--warn-file PATH]
         For every open manifest pull and each --pull N, list new related
         pulls and issues not yet recorded in the manifest and exit 1 when at
         least one is an overlap by another author. Scan updates since the
         manifest's checked date minus CHECK_MARGIN_DAYS, or --since DATE.
+        With --warn-file PATH, write the findings to PATH and exit 0 instead
+        of 1. PATH must not exist yet; without findings or after a failed
+        scan it is not created.
 
 Exit status: 0 on success or non-overlapping check, 1 on an overlap by
-another author or undecided file comparison in check, 2 on a read, input or incomplete-scan error,
+another author or undecided file comparison in check without --warn-file,
+2 on a read, input or incomplete-scan error,
 3 when fill published the manifest but cleanup left a staging file or lock.
 SCAN_BUDGET_SECONDS gives network waits an 1800-second monotonic budget;
 requests reserve pacing and a full per-operation timeout. Waiting for a fetch
@@ -24,7 +28,7 @@ Fill checks the same deadline during preparation and immediately before atomic
 replacement; detected expiry refuses publication with status 2 and attempts
 staging-file and lock cleanup, reporting every failed path. Local CPU work and
 file operations are not interrupted, so the budget is not a hard whole-run time limit.
-CI gives the overlap job twice this budget.
+CI gives the overlap job this budget plus 10 minutes.
 REQUEST_TIMEOUT is the 30-second timeout of each blocking network operation.
 Pagination reads each Link entry's rel parameter regardless of parameter order,
 case or quoting, splitting space-separated relation values. Only an exact next
@@ -36,7 +40,9 @@ forge and manifest authors share that allow-list, excluding controls and line se
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -205,6 +211,28 @@ def _check_overlaps(
     return lines, loud
 
 
+def _publish_warn_file(path: Path, text: str) -> None:
+    """Link the finished report to path; an existing path or a failed write raises OSError."""
+    with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as staging:
+        staged = Path(staging) / path.name
+        staged.write_text(text, encoding="utf-8")
+        os.link(staged, path)
+
+
+def _run_check(
+    args: argparse.Namespace, request: Fetch, today: date | None
+) -> tuple[list[str], int]:
+    """Return the report lines and exit status, moving findings to --warn-file when given."""
+    if args.warn_file is not None and args.warn_file.exists():
+        raise DriftError(f"--warn-file {args.warn_file} already exists")
+    lines, loud = check_overlaps(args.root, args.pull, request, today=today, since=args.since)
+    lines = lines[: upstream_drift.MAX_SERIES_ENTRIES * (MAX_CANDIDATES + series.MAX_RELATED)]
+    if not loud or args.warn_file is None:
+        return lines, 1 if loud else 0
+    _publish_warn_file(args.warn_file, "".join(f"{line}\n" for line in lines))
+    return lines, 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line parser for the fill and check subcommands."""
     default_root = Path(__file__).resolve().parent.parent
@@ -225,11 +253,16 @@ def build_parser() -> argparse.ArgumentParser:
             f"{MAX_FILL_MAX_AGE_DAYS}; default {DEFAULT_FILL_MAX_AGE_DAYS})"
         ),
     )
-    check_p = sub.add_parser("check", help="list new related items and fail on overlaps")
+    check_p = sub.add_parser(
+        "check", help="list new related items; overlaps fail without --warn-file"
+    )
     check_p.add_argument("--root", type=Path, default=argparse.SUPPRESS)
     check_p.add_argument("--pull", type=int, action="append", default=[], metavar="N")
     check_p.add_argument(
         "--since", metavar="DATE", help="override the checked-date window (YYYY-MM-DD)"
+    )
+    check_p.add_argument(
+        "--warn-file", type=Path, metavar="PATH", help="write findings to new file PATH and exit 0"
     )
     return parser
 
@@ -257,7 +290,7 @@ def main(
     *,
     sleep: Sleep | None = None,
 ) -> int:
-    """Run fill/check; return 1 for overlaps, 2 for errors or 3 for published leftovers."""
+    """Run fill/check; return 1 for unwarned overlaps, 2 for errors, 3 for published leftovers."""
     try:
         args = build_parser().parse_args(argv)
     except SystemExit as exc:
@@ -280,13 +313,13 @@ def main(
             for line in changes[: upstream_drift.MAX_SERIES_ENTRIES * (MAX_CANDIDATES + 2) + 3]:
                 print(line)
             return PUBLISHED_WITH_LEFTOVERS if changes.cleanup_incomplete else 0
-        lines, loud = check_overlaps(args.root, args.pull, request, today=today, since=args.since)
+        lines, status = _run_check(args, request, today)
     except _caught_errors() as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    for line in lines[: upstream_drift.MAX_SERIES_ENTRIES * (MAX_CANDIDATES + series.MAX_RELATED)]:
+    for line in lines:
         print(line)
-    return 1 if loud else 0
+    return status
 
 
 if __name__ == "__main__":

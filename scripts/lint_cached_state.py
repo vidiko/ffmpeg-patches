@@ -5,8 +5,10 @@
 Only direct, same-module uses are checked. Imported classes, base-class
 attributes and nested containers are outside this check.
 A reset counts when its receiver is a call to a module-level function that caches the
-class, or a name assigned from such a call. It clears an attribute with a top-level
-clear() or an assignment that does not read the attribute, before any return or raise.
+class, or a name directly assigned from such a call. Copies of that name, unpacked
+values and conditional expressions are not followed. It clears an attribute with a
+top-level clear() or an assignment that does not read the attribute, before any
+return or raise. Methods that a reset calls in turn are not followed.
 """
 
 from __future__ import annotations
@@ -59,11 +61,18 @@ def _scope(root: ast.Module | Function | ast.ClassDef) -> Iterator[ast.AST]:
 
 
 def _assignments(nodes: list[ast.AST]) -> Iterator[tuple[ast.expr, ast.expr]]:
-    """Pair direct assignment targets with their values, skipping bare annotations."""
+    """Pair assignment targets with their values; an unpacked value comes as Starred."""
     for node in nodes:
         if isinstance(node, ast.Assign):
             for target in node.targets:
-                yield target, node.value
+                if not isinstance(target, (ast.Tuple, ast.List)):
+                    yield target, node.value
+                    continue
+                for part in ast.walk(target):
+                    if isinstance(part, (ast.Name, ast.Attribute, ast.Subscript)) and isinstance(
+                        part.ctx, ast.Store
+                    ):
+                        yield part, ast.Starred(node.value, ast.Load())
         elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
             yield node.target, node.value
 
@@ -253,7 +262,7 @@ def _own_attributes(cls: ast.ClassDef) -> set[str]:
 
 def _held(value: ast.expr, factories: Cached, names: Cached) -> set[str]:
     """Return the cached classes a factory call or a name assigned from one can hold."""
-    match value:
+    match value.value if isinstance(value, ast.Await) else value:
         case ast.Call(func=ast.Name(id=name)):
             return factories.get(name, set())
         case ast.Name(id=name):
@@ -261,10 +270,28 @@ def _held(value: ast.expr, factories: Cached, names: Cached) -> set[str]:
     return set()
 
 
+def _global_names(tree: ast.Module, factories: Cached) -> Cached:
+    """Collect the module names that functions assign from a factory call through global."""
+    names: Cached = {}
+    for function in ast.walk(tree):
+        if not isinstance(function, Function):
+            continue
+        nodes = list(_scope(function))
+        declared = {name for n in nodes if isinstance(n, ast.Global) for name in n.names}
+        if not declared:
+            continue
+        local = _bindings(function, nodes) - declared
+        known = {name: held for name, held in factories.items() if name not in local}
+        for target, value in _assignments(nodes):
+            if isinstance(target, ast.Name) and target.id in declared:
+                names[target.id] = names.get(target.id, set()) | _held(value, known, {})
+    return names
+
+
 def _instance_calls(tree: ast.Module, factories: Cached) -> Iterator[tuple[ast.Call, set[str]]]:
     """Pair method calls with the cached classes their receiver is shown to hold."""
     pending: list[tuple[ast.Module | Function | ast.ClassDef, Cached, Cached]]
-    pending = [(tree, factories, {})]
+    pending = [(tree, factories, _global_names(tree, factories))]
     for _ in range(sum(1 for _ in ast.walk(tree))):
         if not pending:
             break

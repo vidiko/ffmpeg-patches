@@ -347,6 +347,53 @@ class Parser:
         use = "class User:\n    item = parser()\n    def run(self):\n        item.reset_budget()\n"
         self._check(COUNTER + RESET + CACHE + use, (5, "_used"))
 
+    def test_reset_through_a_global_name(self) -> None:
+        """A name that a function assigns through global holds the instance everywhere."""
+        start = "cur = None\ndef start():\n    global cur\n    cur = parser()\n"
+        for use in (
+            "def use():\n    cur.reset_budget()\n",
+            "def use():\n    global cur\n    cur.reset_budget()\n    cur = None\n",
+        ):
+            with self.subTest(use=use):
+                self._check(COUNTER + RESET + CACHE + start + use)
+        for change in (
+            ("    global cur\n", ""),
+            ("cur = parser", "parser = str\n    cur = parser"),
+        ):
+            with self.subTest(change=change):
+                source = COUNTER + RESET + CACHE + start.replace(*change)
+                self._check(source + "def use():\n    cur.reset_budget()\n", (5, "_used"))
+        local = start + "    item = parser()\ndef use():\n    item.reset_budget()\n"
+        self._check(COUNTER + RESET + CACHE + local, (5, "_used"))
+
+    def test_reset_on_an_awaited_factory(self) -> None:
+        """Awaiting an async factory gives the instance it stores."""
+        source = "pool = []\nasync def get():\n    pool.append(Parser())\n    return pool[0]\n"
+        source += "async def use():\n    item = await get()\n    item.reset_budget()\n"
+        self._check(COUNTER + RESET + source)
+        self._check(COUNTER + RESET + source.replace("await get()", "await other()"), (5, "_used"))
+
+    def test_name_from_two_factories(self) -> None:
+        """A name assigned from two factories resets the class of each."""
+        second = (COUNTER + RESET + CACHE).replace("Parser", "Other").replace("parser", "other")
+        use = "def use(flag):\n    if flag:\n        item = parser()\n    else:\n"
+        use += "        item = other()\n    item.reset_budget()\n"
+        self._check(COUNTER + RESET + CACHE + second + use)
+
+    def test_unpacked_clears(self) -> None:
+        """Unpacking clears each target unless the value reads that attribute."""
+        source = "class Parser:\n    def parse(self):\n        self.a += 1\n        self.b += 1\n"
+        use = CACHE + "def use():\n    parser().reset()\n"
+        for clear, findings in (
+            ("self.a, self.b = 0, 0", ()),
+            ("[self.a, *self.b] = 0, 0", ()),
+            ("self.a, self.b = self.b, self.a", ((3, "a"), (4, "b"))),
+            ("self.a, self.b.x = 0, 0", ((4, "b"),)),
+        ):
+            with self.subTest(clear=clear):
+                reset = f"    def reset(self):\n        {clear}\n"
+                self._check(source + reset + use, *findings)
+
     def test_constructor_reset_is_not_a_change(self) -> None:
         """A reset that only the constructor calls runs once per instance."""
         source = "class Parser:\n    def __init__(self):\n        self.reset()\n"

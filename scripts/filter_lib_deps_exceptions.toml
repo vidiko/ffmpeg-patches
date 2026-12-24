@@ -2,71 +2,15 @@
 # SPDX-License-Identifier: EUPL-1.2
 
 [[exceptions]]
-filter = "derain"
-library = "swscale"
-reason = "DNN dependency gap raised in upstream review of 25638; fix pending in upstream pull request 25858"
-category = "D"
-entered = 2026-11-08
-
-[[exceptions]]
-filter = "dnn_classify"
-library = "swscale"
-reason = "DNN dependency gap raised in upstream review of 25638; fix pending in upstream pull request 25858"
-category = "D"
-entered = 2026-11-08
-
-[[exceptions]]
-filter = "dnn_detect"
-library = "swscale"
-reason = "DNN dependency gap raised in upstream review of 25638; fix pending in upstream pull request 25858"
-category = "D"
-entered = 2026-11-08
-
-[[exceptions]]
-filter = "dnn_processing"
-library = "swscale"
-reason = "DNN dependency gap raised in upstream review of 25638; fix pending in upstream pull request 25858"
-category = "D"
-entered = 2026-11-08
-
-[[exceptions]]
-filter = "derain"
-library = "avformat"
-reason = "DNN dependency gap raised in upstream review of 25638; fix pending in upstream pull request 25858"
-category = "D"
-entered = 2026-11-08
-
-[[exceptions]]
-filter = "dnn_classify"
-library = "avformat"
-reason = "DNN dependency gap raised in upstream review of 25638; fix pending in upstream pull request 25858"
-category = "D"
-entered = 2026-11-08
-
-[[exceptions]]
-filter = "dnn_detect"
-library = "avformat"
-reason = "DNN dependency gap raised in upstream review of 25638; fix pending in upstream pull request 25858"
-category = "D"
-entered = 2026-11-08
-
-[[exceptions]]
-filter = "dnn_processing"
-library = "avformat"
-reason = "DNN dependency gap raised in upstream review of 25638; fix pending in upstream pull request 25858"
-category = "D"
-entered = 2026-11-08
-
-[[exceptions]]
 filter = "qrencode"
 library = "swscale"
-reason = "qrencode_filter_deps is missing the swscale configure edge"
+reason = "qrencode_filter_deps is missing the swscale configure edge; fix open as FFmpeg pull 27184"
 category = "C"
-entered = 2026-11-08
+entered = 2026-12-24
 
 [[exceptions]]
 filter = "qrencodesrc"
 library = "swscale"
-reason = "qrencodesrc_filter_deps is missing the swscale configure edge"
+reason = "qrencodesrc_filter_deps is missing the swscale configure edge; fix open as FFmpeg pull 27184"
 category = "C"
-entered = 2026-11-08
+entered = 2026-12-24

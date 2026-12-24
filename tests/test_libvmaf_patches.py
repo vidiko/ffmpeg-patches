@@ -12,7 +12,23 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH_NUMBERS = ("0037", "0038", "0039")
+# Looked up by subject, so a renumbered series still finds them.
+PATCH_SUBJECTS = (
+    "avfilter-vf_libvmaf-accept-more-planar-pixel-formats",
+    "avfilter-vf_libvmaf-copy-all-planes-of-CUDA-hardware",
+    "avfilter-vf_libvmaf-pop-the-CUDA-context-when-a-plan",
+)
+
+
+def libvmaf_patches() -> list[Path]:
+    """The three libvmaf CUDA patches in series order, each exactly once."""
+    patches = ROOT / "patches"
+    found = [sorted(patches.glob(f"[0-9][0-9][0-9][0-9]-{s}.patch")) for s in PATCH_SUBJECTS]
+    if any(len(paths) != 1 for paths in found):
+        raise RuntimeError(f"libvmaf patches not found once each: {found}")
+    return [paths[0] for paths in found]
+
+
 FORMATS = {
     "AV_PIX_FMT_YUV420P",
     "AV_PIX_FMT_YUV422P",
@@ -158,7 +174,7 @@ class LibvmafPatchesTest(unittest.TestCase):
         target = cls.tree / "libavfilter/vf_libvmaf.c"
         target.parent.mkdir()
         shutil.copyfile(ROOT / "tests/fixtures/libvmaf_cuda/vf_libvmaf.c", target)
-        patches = [next((ROOT / "patches").glob(f"{number}-*.patch")) for number in PATCH_NUMBERS]
+        patches = libvmaf_patches()
         run("git", "apply", "--whitespace=error", *(str(path) for path in patches), cwd=cls.tree)
         cls.source = target.read_text(encoding="utf-8")
         target.write_text(
@@ -273,7 +289,7 @@ class LibvmafPatchesTest(unittest.TestCase):
 
     def test_planted_added_trailing_space_is_rejected(self) -> None:
         """git apply refuses a patch whose added line ends in a space."""
-        patches = [next((ROOT / "patches").glob(f"{n}-*.patch")) for n in PATCH_NUMBERS]
+        patches = libvmaf_patches()
         bad = (
             patches[2]
             .read_text(encoding="utf-8")

@@ -1,0 +1,6 @@
+status = "unsubmitted"
+upstream = ""
+consumers = ["vmafx", "pelorus"]
+origin = "backport of FFmpeg master 250f0aa2c8a3b1d400f93f99d7b1b2c7a3fc2519 (Michael Niedermayer, 2026-11-28, on master since 2026-12-18)"
+notes = """
+Already on FFmpeg master; release/9.1 does not carry it (checked 2026-12-19 against release/9.1 7b14643730). Drop the patch once the pinned base contains the commit. The commit reached master without a pull request, so this sidecar has no upstream link and keeps status unsubmitted: status merged needs a pull request record in upstream-contributions.json. On master the apply finds its lines and reports the patch as a drop candidate. It applies to n9.1 unchanged. The CL_RELEASE_*() macros of n9.1 release an object but leave the pointer set; this patch clears it, which 0016 needs to stop the second release in uninit after a failed initialization."""

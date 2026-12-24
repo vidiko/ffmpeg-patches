@@ -17,6 +17,10 @@ The software decoder returns 90 frames. Without the patch, h264_qsv in system
 memory returns 88 frames whose first two are pre-roll pictures, and the
 hardware-frame path with async_depth 1 returns 91.
 
+A TimeStamp offset that the runtime does not return exactly loses discard
+flags. The first pass hides that, as its pre-roll has negative timestamps that
+the output drops. A loop restart and -fps_mode passthrough show it.
+
 The hardware cases need an FFmpeg built with the series and an Intel GPU:
 
     QSV_FFMPEG=/path/to/ffmpeg QSV_DEVICE=/dev/dri/renderD128 \
@@ -109,6 +113,24 @@ class QsvEditListTest(unittest.TestCase):
                 "-i", str(FIXTURE), "-pix_fmt", "nv12", "-f", "framecrc", "-",
             )
         )  # fmt: skip
+
+    def assert_same_with(self, frames: int, before: list[str], after: list[str]) -> None:
+        """Compare h264_qsv with the software decoder under the same options."""
+        rest = ["-i", str(FIXTURE), *after, "-pix_fmt", "nv12", "-f", "framecrc", "-"]
+        want = framecrc(*before, "-c:v", "h264", *rest)
+        got = framecrc(
+            "-init_hw_device", f"qsv=hw:{DEVICE}", *before, "-c:v", "h264_qsv", *rest
+        )  # fmt: skip
+        self.assertEqual(len(want), frames)
+        self.assertEqual(first_difference(want, got), "")
+
+    def test_looped_input(self) -> None:
+        """No pre-roll frame shows at a loop restart."""
+        self.assert_same_with(270, ["-stream_loop", "2"], [])
+
+    def test_all_timestamps_passed_through(self) -> None:
+        """No pre-roll frame shows when negative timestamps are kept."""
+        self.assert_same_with(90, [], ["-fps_mode", "passthrough"])
 
     def test_hardware_frames(self) -> None:
         for depth in ("1", "4"):

@@ -1,48 +1,63 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: lusoris <lusoris@proton.me>
-Date: Sat, 17 Oct 2026 19:01:24 +0200
+Date: Tue, 10 Nov 2026 13:16:42 +0100
 Subject: [PATCH] avfilter/vf_tonemap: add the bt2408_hable tone map
 
 The new value maps HDR input to SDR BT.709 with the shared bt2408_hable
 helper. The peak comes from the content light level or the mastering
 display side data, as for the other curves, and the helper is rebuilt
 only when the peak or the primaries change. The output is tagged
-BT.709 and drops the light level side data, since it no longer
-describes the frame. The existing curves are untouched.
+linear BT.709, as the helper returns linear light, and drops all
+color-dependent side data, since it no longer describes the frame.
+
+The curve is chosen once per slice, outside the pixel loops, so the
+existing curves keep their per-pixel work; their measured CPU time
+stays within 5% of the base. The desaturation warning, which does not
+apply to the new curve, is not printed for it.
 
 The test runs the filter in a graph on the helper's test colours and
-checks the peak from MaxCLL, the peak from the mastering display, the
-output tags and a planted wrong MaxCLL.
+prints, per case, the result, the output colours, tags and side data:
+the peak from MaxCLL, from the mastering display and from a higher
+MaxCLL, an input tagged PQ, an input without luma coefficients and
+unnamed primaries. FATE compares them with tests/ref through
+tests/refcmp-metadata.awk, so the references hold the expected results.
+
+A second check sends three frames through one graph: BT.2020 with a
+MaxCLL of 1000 and of 4000 cd/m^2, then BT.709 with 4000 cd/m^2. Each
+output must match the output of a fresh graph, else the test exits with
+a nonzero status, so a helper that is not rebuilt after a change of peak
+or primaries fails the test even with a regenerated reference.
 
 Signed-off-by: lusoris <lusoris@proton.me>
 ---
- doc/filters.texi                           |  18 +++
+ doc/filters.texi                           |  24 ++
  libavfilter/Makefile                       |   2 +-
- libavfilter/tests/bt2408_hable.c           | 146 ++++++++++++++++++++-
- libavfilter/vf_tonemap.c                   | 102 +++++++++++---
- tests/fate/filter-video.mak                |   4 +
- tests/ref/fate/filter-tonemap-bt2408-hable |   4 +
- 6 files changed, 256 insertions(+), 20 deletions(-)
+ libavfilter/tests/bt2408_hable.c           | 306 ++++++++++++++++++++-
+ libavfilter/vf_tonemap.c                   |  74 ++++-
+ tests/fate/filter-video.mak                |   5 +
+ tests/ref/fate/filter-tonemap-bt2408-hable | 144 ++++++++++
+ 6 files changed, 547 insertions(+), 8 deletions(-)
  create mode 100644 tests/ref/fate/filter-tonemap-bt2408-hable
 
 diff --git a/doc/filters.texi b/doc/filters.texi
-index b3bfa8cc7fd56c0c89cf160a8ea87c5a253b9eec..95c6ec12584dc12ccf57806d178e537d5de07053 100644
+index b3bfa8cc7fd56c0c89cf160a8ea87c5a253b9eec..61b5b0a5b380c5c79d5043ebd2ee316e56a7fb0f 100644
 --- a/doc/filters.texi
 +++ b/doc/filters.texi
-@@ -24728,6 +24728,12 @@ data should be linearized beforehand (and possibly correctly tagged).
+@@ -24728,6 +24728,13 @@ data should be linearized beforehand (and possibly correctly tagged).
  ffmpeg -i INPUT -vf zscale=transfer=linear,tonemap=clip,zscale=transfer=bt709,format=yuv420p OUTPUT
  @end example
  
-+Tone map a Dolby Vision profile 5 or an HDR10 input to SDR BT.709:
++Tone map an HDR10 input mastered for a peak of 4000 cd/m^2 to SDR BT.709. The
++linearizing @code{zscale} drops the content light level and mastering display
++side data, so the peak is given with @option{peak}, in units of 100 cd/m^2:
 +@example
-+ffmpeg -i INPUT -vf dovi_reshape,zscale=transfer=linear,format=gbrpf32le,tonemap=bt2408_hable,zscale=transfer=bt709:matrix=bt709:range=tv,format=yuv420p OUTPUT
++ffmpeg -i INPUT -vf zscale=transfer=linear,format=gbrpf32le,tonemap=bt2408_hable:peak=40,zscale=transfer=bt709:matrix=bt709:range=tv,format=yuv420p OUTPUT
 +@end example
-+For HDR10 input, leave out @code{dovi_reshape}.
 +
  @subsection Options
  The filter accepts the following options.
  
-@@ -24763,6 +24769,18 @@ important than color and brightness accuracy.
+@@ -24763,6 +24770,23 @@ important than color and brightness accuracy.
  Smoothly map out-of-range values, while retaining contrast and colors for
  in-range material as much as possible. Use it when color accuracy is more
  important than detail preservation.
@@ -51,13 +66,18 @@ index b3bfa8cc7fd56c0c89cf160a8ea87c5a253b9eec..95c6ec12584dc12ccf57806d178e537d
 +Map HDR input to SDR BT.709 the way libplacebo does with its @code{hable}
 +tone mapping and clipping gamut mapping: the Hable curve is applied to the
 +intensity of IPT, with the SDR reference white at 203 cd/m^2 (ITU-R BT.2408),
-+and chroma is reduced as the curve compresses intensity. The input must use
-+D65 primaries, with 1.0 = 100 cd/m^2 as @ref{zscale} produces with its default
-+@option{npl}. The output is in BT.709 primaries and tagged as such, still in
++and chroma is reduced as the curve compresses intensity. The input must be
++tagged with primaries that have a D65 white point, such as BT.2020, with
++1.0 = 100 cd/m^2 as @ref{zscale} produces with its default @option{npl}.
++Frames with other primaries, or with no primaries tag, are refused; for
++untagged input known to be BT.2020, insert
++@code{setparams=color_primaries=bt2020} before this filter.
++The output is in BT.709 primaries and tagged as such, still in
 +linear light, so that a following @code{zscale=transfer=bt709} encodes it for
-+a BT.1886 display with a 1000:1 contrast. The content light level and
-+mastering display side data are dropped from the output. The options
-+@option{param} and @option{desat} are ignored.
++a BT.1886 display with a 1000:1 contrast. Color-dependent side data, such
++as the content light level, mastering display metadata and ICC profile, is
++dropped from the output. The options @option{param} and @option{desat} are
++ignored.
  @end table
  
  Default is none.
@@ -75,10 +95,10 @@ index aeb33af91dc96f6a65e2e44faffa3638087549c2..631be90b53367812ca8abf669dd01a98
                                                  opencl/tonemap.o opencl/colorspace_common.o
  OBJS-$(CONFIG_TONEMAP_VAAPI_FILTER)          += vf_tonemap_vaapi.o vaapi_vpp.o
 diff --git a/libavfilter/tests/bt2408_hable.c b/libavfilter/tests/bt2408_hable.c
-index 52edc725b8528815211f9cc24bae67eda8bf1d7b..f867ba2bfb7bb5d8bfb0f1c0a3a01d5496d026e2 100644
+index 41e1515f18bc4be9126cdd14660fd797c1462c62..969daeb95356eeabed3306414df218d1ff3accdd 100644
 --- a/libavfilter/tests/bt2408_hable.c
 +++ b/libavfilter/tests/bt2408_hable.c
-@@ -18,9 +18,15 @@
+@@ -18,8 +18,18 @@
  
  #include <math.h>
  #include <stdio.h>
@@ -86,21 +106,75 @@ index 52edc725b8528815211f9cc24bae67eda8bf1d7b..f867ba2bfb7bb5d8bfb0f1c0a3a01d54
  
  #include "libavutil/error.h"
 +#include "libavutil/frame.h"
++#include "libavutil/log.h"
 +#include "libavutil/mastering_display_metadata.h"
- 
++#include "libavutil/pixdesc.h"
++#include "libavutil/pixfmt.h"
++
 +#include "libavfilter/avfilter.h"
 +#include "libavfilter/buffersink.h"
 +#include "libavfilter/buffersrc.h"
+ 
  #include "libavfilter/bt2408_hable.c"
  
- #define PEAK 1000.0
-@@ -107,11 +113,149 @@ static int expect_refusal(enum AVColorPrimaries prim, double peak, const char *w
-     return ret != want;
+@@ -40,6 +50,26 @@ static const struct {
+     { "black",        { 0.0f,  0.0f,  0.0f  } },
+ };
+ 
++static const struct {
++    const char *name;
++    unsigned max_cll;
++    unsigned mastering_max;
++    enum AVColorTransferCharacteristic trc;
++    enum AVColorSpace colorspace;
++    enum AVColorPrimaries primaries;
++} graph_cases[] = {
++    { "cll1000",        1000,    0, AVCOL_TRC_LINEAR,    AVCOL_SPC_RGB,   AVCOL_PRI_BT2020 },
++    { "cll1000_pq",     1000,    0, AVCOL_TRC_SMPTE2084, AVCOL_SPC_RGB,   AVCOL_PRI_BT2020 },
++    { "mastering1000",     0, 1000, AVCOL_TRC_LINEAR,    AVCOL_SPC_RGB,   AVCOL_PRI_BT2020 },
++    { "cll4000",        4000,    0, AVCOL_TRC_LINEAR,    AVCOL_SPC_RGB,   AVCOL_PRI_BT2020 },
++    { "no_luma_coeffs", 1000,    0, AVCOL_TRC_LINEAR,    AVCOL_SPC_ICTCP, AVCOL_PRI_BT2020 },
++    /* 13 is a primaries value without a name. */
++    { "bad_primaries",  1000,    0, AVCOL_TRC_LINEAR,    AVCOL_SPC_RGB,   (enum AVColorPrimaries)13 },
++};
++
++static char log_line[1024];
++static size_t log_len;
++
+ /* Print an RGB triplet as three key=value lines. */
+ static void print_rgb(const char *name, const float rgb[3])
+ {
+@@ -60,14 +90,286 @@ static const char *ret_name(int ret)
+     return "other";
  }
  
+-/* Run the BT.2408 Hable tone mapping unit test and print actual values. */
 -int main(void)
-+/* Runs buffer -> tonemap=bt2408_hable -> buffersink on one frame. */
-+static int run_filter(AVFrame *in, AVFrame *out)
++/* Capture warning and error log messages into log=<line> lines. */
++static void log_callback(void *avcl, int level, const char *fmt, va_list vl)
++{
++    char buf[1024];
++    int n;
++
++    if (level > AV_LOG_WARNING)
++        return;
++    n = vsnprintf(buf, sizeof(buf), fmt, vl);
++    if (n < 0)
++        return;
++    for (int i = 0; buf[i]; i++) {
++        if (buf[i] == '\n') {
++            log_line[log_len] = '\0';
++            printf("log=%s\n", log_line);
++            log_len = 0;
++        } else if (log_len + 1 < sizeof(log_line)) {
++            log_line[log_len++] = buf[i];
++        }
++    }
++}
++
++/* Allocate and configure a buffer -> tonemap=bt2408_hable -> buffersink graph. */
++static int open_graph(const AVFrame *in, AVFilterGraph **pg,
++                      AVFilterContext **psrc, AVFilterContext **psink)
 +{
 +    AVFilterGraph *g = avfilter_graph_alloc();
 +    AVFilterContext *src = NULL, *tm = NULL, *sink = NULL;
@@ -111,28 +185,70 @@ index 52edc725b8528815211f9cc24bae67eda8bf1d7b..f867ba2bfb7bb5d8bfb0f1c0a3a01d54
 +        return AVERROR(ENOMEM);
 +    snprintf(args, sizeof(args), "video_size=%dx%d:pix_fmt=%d:time_base=1/25",
 +             in->width, in->height, in->format);
-+    ret = avfilter_graph_create_filter(&src, avfilter_get_by_name("buffer"), "in", args, NULL, g);
++    ret = avfilter_graph_create_filter(&src, avfilter_get_by_name("buffer"), "in",
++                                       args, NULL, g);
 +    if (ret >= 0)
 +        ret = avfilter_graph_create_filter(&tm, avfilter_get_by_name("tonemap"), "tm",
-+                                           "tonemap=bt2408_hable", NULL, g);
++                                           "bt2408_hable", NULL, g);
 +    if (ret >= 0)
-+        ret = avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", NULL, NULL, g);
++        ret = avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out",
++                                           NULL, NULL, g);
 +    if (ret >= 0)
 +        ret = avfilter_link(src, 0, tm, 0);
 +    if (ret >= 0)
 +        ret = avfilter_link(tm, 0, sink, 0);
 +    if (ret >= 0)
 +        ret = avfilter_graph_config(g, NULL);
-+    if (ret >= 0)
-+        ret = av_buffersrc_add_frame_flags(src, in, AV_BUFFERSRC_FLAG_KEEP_REF);
-+    if (ret >= 0)
-+        ret = av_buffersrc_add_frame(src, NULL);
++    if (ret < 0) {
++        avfilter_graph_free(&g);
++        return ret;
++    }
++    *pg = g;
++    *psrc = src;
++    *psink = sink;
++    return 0;
++}
++
++/* Push one frame into the source filter and fetch the result from the sink. */
++static int push_frame(AVFilterContext *src, AVFilterContext *sink,
++                      AVFrame *in, AVFrame *out)
++{
++    int ret = av_buffersrc_add_frame_flags(src, in, AV_BUFFERSRC_FLAG_KEEP_REF |
++                                                    AV_BUFFERSRC_FLAG_NO_CHECK_FORMAT);
 +    if (ret >= 0)
 +        ret = av_buffersink_get_frame(sink, out);
++    return ret;
++}
++
++/* Run buffer -> tonemap=bt2408_hable -> buffersink on one frame. */
++static int run_filter(AVFrame *in, AVFrame *out)
++{
++    AVFilterGraph *g = NULL;
++    AVFilterContext *src = NULL, *sink = NULL;
++    int ret = open_graph(in, &g, &src, &sink);
++
++    if (ret < 0)
++        return ret;
++    ret = push_frame(src, sink, in, out);
 +    avfilter_graph_free(&g);
 +    return ret;
 +}
 +
++/* Return 1 when planes 0, 1 and 2 hold the same row-0 floats, else 0. */
++static int same_planes(const AVFrame *a, const AVFrame *b)
++{
++    const size_t bytes = a->width * sizeof(float);
++
++    if (a->width != b->width)
++        return 0;
++    for (int p = 0; p < 3; p++) {
++        if (!a->data[p] || !b->data[p] || memcmp(a->data[p], b->data[p], bytes))
++            return 0;
++    }
++    return 1;
++}
++
++/* Attach MaxCLL and mastering-display peak side data to a frame. */
 +static int add_light_levels(AVFrame *f, unsigned max_cll, unsigned mastering_max)
 +{
 +    if (max_cll) {
@@ -152,24 +268,34 @@ index 52edc725b8528815211f9cc24bae67eda8bf1d7b..f867ba2bfb7bb5d8bfb0f1c0a3a01d54
 +    return 0;
 +}
 +
-+/* One row of the test colours in linear BT.2020, with the given light levels. */
-+static AVFrame *make_frame(unsigned max_cll, unsigned mastering_max)
++/* Allocate and populate one row of test colours with metadata and side data. */
++static AVFrame *make_frame(unsigned max_cll, unsigned mastering_max,
++                           enum AVColorTransferCharacteristic trc,
++                           enum AVColorSpace colorspace,
++                           enum AVColorPrimaries primaries)
 +{
 +    const int w = FF_ARRAY_ELEMS(cases);
 +    AVFrame *f = av_frame_alloc();
++    AVFrameSideData *icc;
 +
 +    if (!f)
 +        return NULL;
-+    f->format = AV_PIX_FMT_GBRPF32;
-+    f->width  = w;
-+    f->height = 1;
-+    f->color_primaries = AVCOL_PRI_BT2020;
-+    f->color_trc       = AVCOL_TRC_LINEAR;
-+    f->colorspace      = AVCOL_SPC_RGB;
++    f->format          = AV_PIX_FMT_GBRPF32;
++    f->width           = w;
++    f->height          = 1;
++    f->color_primaries = primaries;
++    f->color_trc       = trc;
++    f->colorspace      = colorspace;
 +    if (av_frame_get_buffer(f, 0) < 0 || add_light_levels(f, max_cll, mastering_max) < 0) {
 +        av_frame_free(&f);
 +        return NULL;
 +    }
++    icc = av_frame_new_side_data(f, AV_FRAME_DATA_ICC_PROFILE, 4);
++    if (!icc) {
++        av_frame_free(&f);
++        return NULL;
++    }
++    memset(icc->data, 0, 4);
 +    for (int x = 0; x < w; x++) {
 +        ((float *)f->data[2])[x] = cases[x].in[0];
 +        ((float *)f->data[0])[x] = cases[x].in[1];
@@ -178,75 +304,137 @@ index 52edc725b8528815211f9cc24bae67eda8bf1d7b..f867ba2bfb7bb5d8bfb0f1c0a3a01d54
 +    return f;
 +}
 +
-+/* Returns 1 when every pixel matches its expected colour. */
-+static int frame_matches(const AVFrame *out)
++/* Run each graph case and print its actual result and output metadata. */
++static int check_filter(void)
 +{
-+    for (int x = 0; x < out->width; x++) {
-+        const float got[3] = {
-+            ((const float *)out->data[2])[x],
-+            ((const float *)out->data[0])[x],
-+            ((const float *)out->data[1])[x],
-+        };
-+        if (!near(got, cases[x].out))
-+            return 0;
++    av_log_set_callback(log_callback);
++
++    for (size_t i = 0; i < FF_ARRAY_ELEMS(graph_cases); i++) {
++        const char *name = graph_cases[i].name;
++        AVFrame *in = make_frame(graph_cases[i].max_cll, graph_cases[i].mastering_max,
++                                 graph_cases[i].trc, graph_cases[i].colorspace,
++                                 graph_cases[i].primaries);
++        AVFrame *out = av_frame_alloc();
++        int ret;
++
++        if (!in || !out) {
++            av_frame_free(&in);
++            av_frame_free(&out);
++            printf("alloc=ENOMEM\n");
++            return 1;
++        }
++
++        ret = run_filter(in, out);
++        printf("%s.ret=%s\n", name, ret_name(ret));
++
++        if (ret >= 0) {
++            const char *pname = av_color_primaries_name(out->color_primaries);
++            const char *tname = av_color_transfer_name(out->color_trc);
++
++            for (size_t n = 0; n < FF_ARRAY_ELEMS(cases); n++) {
++                char key[64];
++                float rgb[3];
++
++                rgb[0] = ((const float *)out->data[2])[n];
++                rgb[1] = ((const float *)out->data[0])[n];
++                rgb[2] = ((const float *)out->data[1])[n];
++                snprintf(key, sizeof(key), "%s.%s", name, cases[n].name);
++                print_rgb(key, rgb);
++            }
++            printf("%s.primaries=%s\n", name, pname ? pname : "unknown");
++            printf("%s.trc=%s\n", name, tname ? tname : "unknown");
++            printf("%s.cll=%d\n", name,
++                   !!av_frame_get_side_data(out, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL));
++            printf("%s.mastering=%d\n", name,
++                   !!av_frame_get_side_data(out, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA));
++            printf("%s.icc=%d\n", name,
++                   !!av_frame_get_side_data(out, AV_FRAME_DATA_ICC_PROFILE));
++        }
++
++        av_frame_free(&in);
++        av_frame_free(&out);
 +    }
-+    return 1;
++
++    return 0;
 +}
 +
-+/* Returns 1 on a match, 0 on a mismatch, a negative error when the run failed. */
-+static int filter_case(unsigned max_cll, unsigned mastering_max, int *tags_ok)
-+{
-+    AVFrame *in = make_frame(max_cll, mastering_max), *out = av_frame_alloc();
-+    int ret = in && out ? run_filter(in, out) : AVERROR(ENOMEM);
++static const struct {
++    unsigned max_cll;
++    unsigned mastering_max;
++    enum AVColorTransferCharacteristic trc;
++    enum AVColorSpace colorspace;
++    enum AVColorPrimaries primaries;
++} seq_cases[] = {
++    { 1000, 0, AVCOL_TRC_LINEAR, AVCOL_SPC_RGB, AVCOL_PRI_BT2020 },
++    { 4000, 0, AVCOL_TRC_LINEAR, AVCOL_SPC_RGB, AVCOL_PRI_BT2020 },
++    { 4000, 0, AVCOL_TRC_LINEAR, AVCOL_SPC_RGB, AVCOL_PRI_BT709  },
++};
 +
-+    if (ret >= 0) {
-+        if (tags_ok)
-+            *tags_ok = out->color_primaries == AVCOL_PRI_BT709 &&
-+                       out->color_trc == AVCOL_TRC_LINEAR &&
-+                       !av_frame_get_side_data(out, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL) &&
-+                       !av_frame_get_side_data(out, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
-+        ret = frame_matches(out);
++/* Push successive frames through one graph; return 1 unless each matches a fresh graph. */
++static int check_sequence(void)
++{
++    AVFilterGraph *g = NULL;
++    AVFilterContext *src = NULL, *sink = NULL;
++    AVFrame *in[FF_ARRAY_ELEMS(seq_cases)] = { 0 };
++    AVFrame *out_shared = NULL, *out_fresh = NULL;
++    int ok = 1;
++    int ret = 0;
++
++    for (size_t i = 0; i < FF_ARRAY_ELEMS(seq_cases); i++) {
++        in[i] = make_frame(seq_cases[i].max_cll, seq_cases[i].mastering_max,
++                           seq_cases[i].trc, seq_cases[i].colorspace,
++                           seq_cases[i].primaries);
++        if (!in[i])
++            ok = 0;
 +    }
-+    av_frame_free(&in);
-+    av_frame_free(&out);
++    out_shared = av_frame_alloc();
++    out_fresh  = av_frame_alloc();
++    if (!ok || !out_shared || !out_fresh || open_graph(in[0], &g, &src, &sink) < 0) {
++        printf("alloc=ENOMEM\n");
++        ret = 1;
++    } else {
++        for (size_t i = 0; i < FF_ARRAY_ELEMS(seq_cases); i++) {
++            int ret_shared = push_frame(src, sink, in[i], out_shared);
++            int ret_fresh  = run_filter(in[i], out_fresh);
++            int fresh = (ret_shared >= 0 && ret_fresh >= 0 &&
++                         same_planes(out_shared, out_fresh));
++
++            printf("seq%zu.ret=%s\n", i, ret_name(ret_shared));
++            printf("seq%zu.fresh=%d\n", i, fresh);
++            if (ret_shared < 0 || !fresh)
++                ret = 1;
++            av_frame_unref(out_shared);
++            av_frame_unref(out_fresh);
++        }
++    }
++
++    avfilter_graph_free(&g);
++    av_frame_free(&out_shared);
++    av_frame_free(&out_fresh);
++    for (size_t i = 0; i < FF_ARRAY_ELEMS(seq_cases); i++)
++        av_frame_free(&in[i]);
 +    return ret;
 +}
 +
-+static int check_filter(void)
-+{
-+    int fails = 0, tags_ok = 0, ret;
-+
-+    ret = filter_case(1000, 0, &tags_ok);
-+    printf("peak from MaxCLL: %s\n", ret == 1 ? "ok" : "WRONG");
-+    printf("output tagged BT.709, light levels dropped: %s\n", tags_ok ? "ok" : "WRONG");
-+    fails += ret != 1 || !tags_ok;
-+
-+    ret = filter_case(0, 1000, NULL);
-+    printf("peak from mastering display: %s\n", ret == 1 ? "ok" : "WRONG");
-+    fails += ret != 1;
-+
-+    /* The planted error: a frame whose MaxCLL says 4000 cd/m^2 must map differently. */
-+    ret = filter_case(4000, 0, NULL);
-+    printf("planted wrong MaxCLL: %s\n", ret == 0 ? "detected" : "MISSED");
-+    fails += ret != 0;
-+    return fails;
-+}
-+
++/* Run the unit test or, with the "filter" argument, the filter graph check. */
 +int main(int argc, char **argv)
  {
+     const float low_in[3] = { 0.6f, 0.4f, 0.3f };
      FFBT2408Hable s;
-     int fails = 0;
+     float out[3];
+     int ret;
  
 +    if (argc > 1 && !strcmp(argv[1], "filter")) {
-+        av_log_set_level(AV_LOG_QUIET);
-+        return check_filter() != 0;
++        int ret_filter = check_filter();
++        int ret_seq = check_sequence();
++        return ret_filter ? ret_filter : ret_seq;
 +    }
 +
-     if (ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, PEAK) < 0) {
-         printf("init failed\n");
-         return 1;
+     ret = ff_bt2408_hable_init(&s, AVCOL_PRI_BT2020, PEAK);
+     if (ret < 0) {
+         printf("init=%s\n", ret_name(ret));
 diff --git a/libavfilter/vf_tonemap.c b/libavfilter/vf_tonemap.c
-index 40bed9b394cc462fc6e25880adde220f3dfe5fb6..54a382a969a6e4328cd439d80e5081480b3e5e74 100644
+index 40bed9b394cc462fc6e25880adde220f3dfe5fb6..497e5f7fe05b275e3911e08dfcf69a9fc7cb6f85 100644
 --- a/libavfilter/vf_tonemap.c
 +++ b/libavfilter/vf_tonemap.c
 @@ -35,6 +35,7 @@
@@ -276,10 +464,11 @@ index 40bed9b394cc462fc6e25880adde220f3dfe5fb6..54a382a969a6e4328cd439d80e508148
  } TonemapContext;
  
  static av_cold int init(AVFilterContext *ctx)
-@@ -172,6 +178,22 @@ static void tonemap(TonemapContext *s, AVFrame *out, const AVFrame *in,
+@@ -172,6 +178,23 @@ static void tonemap(TonemapContext *s, AVFrame *out, const AVFrame *in,
      *b_out *= sig / sig_orig;
  }
  
++/* Tone maps the float RGB pixel at (x, y) of in into out with ff_bt2408_hable_pixel(). */
 +static void tonemap_bt2408(const FFBT2408Hable *s, AVFrame *out, const AVFrame *in,
 +                           const AVPixFmtDescriptor *desc, int x, int y)
 +{
@@ -299,78 +488,53 @@ index 40bed9b394cc462fc6e25880adde220f3dfe5fb6..54a382a969a6e4328cd439d80e508148
  typedef struct ThreadData {
      AVFrame *in, *out;
      const AVPixFmtDescriptor *desc;
-@@ -189,13 +211,58 @@ static int tonemap_slice(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs
+@@ -189,13 +212,42 @@ static int tonemap_slice(AVFilterContext *ctx, void *arg, int jobnr, int nb_jobs
      const int slice_end = ff_slice_pos(in->height, jobnr + 1, nb_jobs);
      double peak = td->peak;
  
 -    for (int y = slice_start; y < slice_end; y++)
 -        for (int x = 0; x < out->width; x++)
 -            tonemap(s, out, in, desc, x, y, peak);
-+    for (int y = slice_start; y < slice_end; y++) {
-+        for (int x = 0; x < out->width; x++) {
-+            if (s->tonemap == TONEMAP_BT2408_HABLE)
++    if (s->tonemap == TONEMAP_BT2408_HABLE) {
++        for (int y = slice_start; y < slice_end; y++)
++            for (int x = 0; x < out->width; x++)
 +                tonemap_bt2408(&s->bt2408, out, in, desc, x, y);
-+            else
++    } else {
++        for (int y = slice_start; y < slice_end; y++)
++            for (int x = 0; x < out->width; x++)
 +                tonemap(s, out, in, desc, x, y, peak);
-+        }
 +    }
-+
-+    return 0;
-+}
  
-+/* The output is SDR BT.709: the HDR metadata of the input no longer applies. */
+     return 0;
+ }
+ 
++/* The output is linear SDR BT.709: color-dependent side data of the input no longer applies. */
 +static int setup_bt2408(AVFilterContext *ctx, AVFrame *out, const AVFrame *in, double peak)
 +{
 +    TonemapContext *s = ctx->priv;
-+    int ret;
 +
 +    if (peak != s->bt2408_peak || in->color_primaries != s->bt2408_prim) {
-+        ret = ff_bt2408_hable_init(&s->bt2408, in->color_primaries, peak * REFERENCE_WHITE);
++        int ret = ff_bt2408_hable_init(&s->bt2408, in->color_primaries, peak * REFERENCE_WHITE);
 +        if (ret < 0) {
++            const char *name = av_color_primaries_name(in->color_primaries);
 +            av_log(ctx, AV_LOG_ERROR, "Unsupported primaries '%s' or peak %f\n",
-+                   av_color_primaries_name(in->color_primaries), peak);
++                   name ? name : "unknown", peak);
 +            return ret;
 +        }
 +        s->bt2408_peak = peak;
 +        s->bt2408_prim = in->color_primaries;
 +    }
 +    out->color_primaries = AVCOL_PRI_BT709;
-+    av_frame_remove_side_data(out, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
-+    av_frame_remove_side_data(out, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
-     return 0;
- }
- 
-+static void handle_alpha(AVFrame *out, const AVFrame *in,
-+                         const AVPixFmtDescriptor *desc,
-+                         const AVPixFmtDescriptor *odesc, int h)
-+{
-+    if (desc->flags & AV_PIX_FMT_FLAG_ALPHA && odesc->flags & AV_PIX_FMT_FLAG_ALPHA) {
-+        av_image_copy_plane(out->data[3], out->linesize[3],
-+                            in->data[3], in->linesize[3],
-+                            out->width * odesc->comp[3].step, h);
-+    } else if (odesc->flags & AV_PIX_FMT_FLAG_ALPHA) {
-+        for (int y = 0; y < out->height; y++) {
-+            for (int x = 0; x < out->width; x++) {
-+                AV_WN32(out->data[3] + x * odesc->comp[3].step + y * out->linesize[3],
-+                        av_float2int(1.0f));
-+            }
-+        }
-+    }
++    out->color_trc = AVCOL_TRC_LINEAR;
++    av_frame_side_data_remove_by_props(&out->side_data, &out->nb_side_data,
++                                       AV_SIDE_DATA_PROP_COLOR_DEPENDENT);
++    return 0;
 +}
 +
  static int filter_frame(AVFilterLink *link, AVFrame *in)
  {
      AVFilterContext *ctx = link->dst;
-@@ -205,7 +272,7 @@ static int filter_frame(AVFilterLink *link, AVFrame *in)
-     AVFrame *out;
-     const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(link->format);
-     const AVPixFmtDescriptor *odesc = av_pix_fmt_desc_get(outlink->format);
--    int ret, x, y;
-+    int ret;
-     double peak = s->peak;
- 
-     if (!desc || !odesc) {
-@@ -239,6 +306,15 @@ static int filter_frame(AVFilterLink *link, AVFrame *in)
+@@ -239,9 +291,19 @@ static int filter_frame(AVFilterLink *link, AVFrame *in)
          av_log(ctx, AV_LOG_DEBUG, "Computed signal peak: %f\n", peak);
      }
  
@@ -385,25 +549,13 @@ index 40bed9b394cc462fc6e25880adde220f3dfe5fb6..54a382a969a6e4328cd439d80e508148
 +
      /* load original color space even if pixel format is RGB to compute overbrights */
      s->coeffs = av_csp_luma_coeffs_from_avcsp(in->colorspace);
-     if (s->desat > 0 && (in->colorspace == AVCOL_SPC_UNSPECIFIED || !s->coeffs)) {
-@@ -259,23 +335,12 @@ static int filter_frame(AVFilterLink *link, AVFrame *in)
-     ff_filter_execute(ctx, tonemap_slice, &td, NULL,
-                       FFMIN(in->height, ff_filter_get_nb_threads(ctx)));
- 
--    /* copy/generate alpha if needed */
--    if (desc->flags & AV_PIX_FMT_FLAG_ALPHA && odesc->flags & AV_PIX_FMT_FLAG_ALPHA) {
--        av_image_copy_plane(out->data[3], out->linesize[3],
--                            in->data[3], in->linesize[3],
--                            out->width * odesc->comp[3].step, outlink->h);
--    } else if (odesc->flags & AV_PIX_FMT_FLAG_ALPHA) {
--        for (y = 0; y < out->height; y++) {
--            for (x = 0; x < out->width; x++) {
--                AV_WN32(out->data[3] + x * odesc->comp[3].step + y * out->linesize[3],
--                        av_float2int(1.0f));
--            }
--        }
--    }
-+    handle_alpha(out, in, desc, odesc, outlink->h);
+-    if (s->desat > 0 && (in->colorspace == AVCOL_SPC_UNSPECIFIED || !s->coeffs)) {
++    if (s->tonemap != TONEMAP_BT2408_HABLE && s->desat > 0 &&
++        (in->colorspace == AVCOL_SPC_UNSPECIFIED || !s->coeffs)) {
+         if (in->colorspace == AVCOL_SPC_UNSPECIFIED)
+             av_log(ctx, AV_LOG_WARNING, "Missing color space information, ");
+         else if (!s->coeffs)
+@@ -275,7 +337,8 @@ static int filter_frame(AVFilterLink *link, AVFrame *in)
  
      av_frame_free(&in);
  
@@ -413,7 +565,7 @@ index 40bed9b394cc462fc6e25880adde220f3dfe5fb6..54a382a969a6e4328cd439d80e508148
  
      return ff_filter_frame(outlink, out);
  }
-@@ -291,6 +356,7 @@ static const AVOption tonemap_options[] = {
+@@ -291,6 +354,7 @@ static const AVOption tonemap_options[] = {
      {     "reinhard", 0, 0, AV_OPT_TYPE_CONST, {.i64 = TONEMAP_REINHARD},          0, 0, FLAGS, .unit = "tonemap" },
      {     "hable",    0, 0, AV_OPT_TYPE_CONST, {.i64 = TONEMAP_HABLE},             0, 0, FLAGS, .unit = "tonemap" },
      {     "mobius",   0, 0, AV_OPT_TYPE_CONST, {.i64 = TONEMAP_MOBIUS},            0, 0, FLAGS, .unit = "tonemap" },
@@ -422,27 +574,168 @@ index 40bed9b394cc462fc6e25880adde220f3dfe5fb6..54a382a969a6e4328cd439d80e508148
      { "desat",        "desaturation strength", OFFSET(desat), AV_OPT_TYPE_DOUBLE, {.dbl = 2}, 0, DBL_MAX, FLAGS },
      { "peak",         "signal peak override", OFFSET(peak), AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, DBL_MAX, FLAGS },
 diff --git a/tests/fate/filter-video.mak b/tests/fate/filter-video.mak
-index 4391db43c20703e6cafe3069bc174be028aef2ae..66238f0eaf8b80d70ef1e5ae4a2106259c1bc32b 100644
+index 988b48e5f38d2ff89df6b59089aae0f7e4d0c221..1dacb4833cbbd76563f926375c3a79400f71df38 100644
 --- a/tests/fate/filter-video.mak
 +++ b/tests/fate/filter-video.mak
-@@ -544,6 +544,10 @@ FATE_FILTER-yes += fate-filter-bt2408-hable
- fate-filter-bt2408-hable: libavfilter/tests/bt2408_hable$(EXESUF)
- fate-filter-bt2408-hable: CMD = run libavfilter/tests/bt2408_hable$(EXESUF)
+@@ -536,6 +536,11 @@ fate-filter-bt2408-hable: libavfilter/tests/bt2408_hable$(EXESUF)
+ fate-filter-bt2408-hable: CMD = run_refcmp_metadata libavfilter/tests/bt2408_hable$(EXESUF)
+ fate-filter-bt2408-hable: FUZZ = 0.002
  
-+FATE_FILTER-$(CONFIG_TONEMAP_FILTER) += fate-filter-tonemap-bt2408-hable
++FATE_LIBAVFILTER-$(CONFIG_TONEMAP_FILTER) += fate-filter-tonemap-bt2408-hable
 +fate-filter-tonemap-bt2408-hable: libavfilter/tests/bt2408_hable$(EXESUF)
-+fate-filter-tonemap-bt2408-hable: CMD = run libavfilter/tests/bt2408_hable$(EXESUF) filter
++fate-filter-tonemap-bt2408-hable: CMD = run_refcmp_metadata libavfilter/tests/bt2408_hable$(EXESUF) filter
++fate-filter-tonemap-bt2408-hable: FUZZ = 0.002
 +
- DRAWVG_SCRIPT_ALL = $(SRC_PATH)/tests/ref/lavf/drawvg.all
- 
- FATE_FILTER-$(CONFIG_DRAWVG_FILTER) += fate-filter-drawvg-interpreter
+ FATE_LIBAVFILTER-yes += fate-filter-drawutils
+ fate-filter-drawutils: libavfilter/tests/drawutils$(EXESUF)
+ fate-filter-drawutils: CMD = run libavfilter/tests/drawutils$(EXESUF)
 diff --git a/tests/ref/fate/filter-tonemap-bt2408-hable b/tests/ref/fate/filter-tonemap-bt2408-hable
 new file mode 100644
-index 0000000000000000000000000000000000000000..173577053a7f942b1a64bfe3d580bfa4f5e52b9e
+index 0000000000000000000000000000000000000000..56470040bb8e3a4a0ef174d5102a3ff6f14450af
 --- /dev/null
 +++ b/tests/ref/fate/filter-tonemap-bt2408-hable
-@@ -0,0 +1,4 @@
-+peak from MaxCLL: ok
-+output tagged BT.709, light levels dropped: ok
-+peak from mastering display: ok
-+planted wrong MaxCLL: detected
+@@ -0,0 +1,144 @@
++cll1000.ret=ok
++cll1000.grey.r=0.1159553
++cll1000.grey.g=0.1159567
++cll1000.grey.b=0.1159577
++cll1000.white.r=0.3907311
++cll1000.white.g=0.3907358
++cll1000.white.b=0.3907388
++cll1000.warm.r=0.7224485
++cll1000.warm.g=0.3583310
++cll1000.warm.b=0.2667013
++cll1000.sky.r=0.0842569
++cll1000.sky.g=0.2573591
++cll1000.sky.b=0.5698795
++cll1000.clipped_blue.r=0.0000000
++cll1000.clipped_blue.g=0.0704822
++cll1000.clipped_blue.b=1.0000000
++cll1000.near_peak.r=0.8532771
++cll1000.near_peak.g=0.7344868
++cll1000.near_peak.b=0.7876622
++cll1000.black.r=0.0000000
++cll1000.black.g=0.0000000
++cll1000.black.b=0.0000000
++cll1000.primaries=bt709
++cll1000.trc=linear
++cll1000.cll=0
++cll1000.mastering=0
++cll1000.icc=0
++log=Tonemapping works on linear light only
++cll1000_pq.ret=ok
++cll1000_pq.grey.r=0.1159553
++cll1000_pq.grey.g=0.1159567
++cll1000_pq.grey.b=0.1159577
++cll1000_pq.white.r=0.3907311
++cll1000_pq.white.g=0.3907358
++cll1000_pq.white.b=0.3907388
++cll1000_pq.warm.r=0.7224485
++cll1000_pq.warm.g=0.3583310
++cll1000_pq.warm.b=0.2667013
++cll1000_pq.sky.r=0.0842569
++cll1000_pq.sky.g=0.2573591
++cll1000_pq.sky.b=0.5698795
++cll1000_pq.clipped_blue.r=0.0000000
++cll1000_pq.clipped_blue.g=0.0704822
++cll1000_pq.clipped_blue.b=1.0000000
++cll1000_pq.near_peak.r=0.8532771
++cll1000_pq.near_peak.g=0.7344868
++cll1000_pq.near_peak.b=0.7876622
++cll1000_pq.black.r=0.0000000
++cll1000_pq.black.g=0.0000000
++cll1000_pq.black.b=0.0000000
++cll1000_pq.primaries=bt709
++cll1000_pq.trc=linear
++cll1000_pq.cll=0
++cll1000_pq.mastering=0
++cll1000_pq.icc=0
++mastering1000.ret=ok
++mastering1000.grey.r=0.1159553
++mastering1000.grey.g=0.1159567
++mastering1000.grey.b=0.1159577
++mastering1000.white.r=0.3907311
++mastering1000.white.g=0.3907358
++mastering1000.white.b=0.3907388
++mastering1000.warm.r=0.7224485
++mastering1000.warm.g=0.3583310
++mastering1000.warm.b=0.2667013
++mastering1000.sky.r=0.0842569
++mastering1000.sky.g=0.2573591
++mastering1000.sky.b=0.5698795
++mastering1000.clipped_blue.r=0.0000000
++mastering1000.clipped_blue.g=0.0704822
++mastering1000.clipped_blue.b=1.0000000
++mastering1000.near_peak.r=0.8532771
++mastering1000.near_peak.g=0.7344868
++mastering1000.near_peak.b=0.7876622
++mastering1000.black.r=0.0000000
++mastering1000.black.g=0.0000000
++mastering1000.black.b=0.0000000
++mastering1000.primaries=bt709
++mastering1000.trc=linear
++mastering1000.cll=0
++mastering1000.mastering=0
++mastering1000.icc=0
++cll4000.ret=ok
++cll4000.grey.r=0.0815706
++cll4000.grey.g=0.0815716
++cll4000.grey.b=0.0815723
++cll4000.white.r=0.2748616
++cll4000.white.g=0.2748648
++cll4000.white.b=0.2748670
++cll4000.warm.r=0.5074549
++cll4000.warm.g=0.2523239
++cll4000.warm.b=0.1877993
++cll4000.sky.r=0.0595087
++cll4000.sky.g=0.1814583
++cll4000.sky.b=0.3995146
++cll4000.clipped_blue.r=0.0000000
++cll4000.clipped_blue.g=0.0527852
++cll4000.clipped_blue.b=0.7360713
++cll4000.near_peak.r=0.6000947
++cll4000.near_peak.g=0.5168322
++cll4000.near_peak.b=0.5540546
++cll4000.black.r=0.0000000
++cll4000.black.g=0.0000000
++cll4000.black.b=0.0000000
++cll4000.primaries=bt709
++cll4000.trc=linear
++cll4000.cll=0
++cll4000.mastering=0
++cll4000.icc=0
++no_luma_coeffs.ret=ok
++no_luma_coeffs.grey.r=0.1159553
++no_luma_coeffs.grey.g=0.1159567
++no_luma_coeffs.grey.b=0.1159577
++no_luma_coeffs.white.r=0.3907311
++no_luma_coeffs.white.g=0.3907358
++no_luma_coeffs.white.b=0.3907388
++no_luma_coeffs.warm.r=0.7224485
++no_luma_coeffs.warm.g=0.3583310
++no_luma_coeffs.warm.b=0.2667013
++no_luma_coeffs.sky.r=0.0842569
++no_luma_coeffs.sky.g=0.2573591
++no_luma_coeffs.sky.b=0.5698795
++no_luma_coeffs.clipped_blue.r=0.0000000
++no_luma_coeffs.clipped_blue.g=0.0704822
++no_luma_coeffs.clipped_blue.b=1.0000000
++no_luma_coeffs.near_peak.r=0.8532771
++no_luma_coeffs.near_peak.g=0.7344868
++no_luma_coeffs.near_peak.b=0.7876622
++no_luma_coeffs.black.r=0.0000000
++no_luma_coeffs.black.g=0.0000000
++no_luma_coeffs.black.b=0.0000000
++no_luma_coeffs.primaries=bt709
++no_luma_coeffs.trc=linear
++no_luma_coeffs.cll=0
++no_luma_coeffs.mastering=0
++no_luma_coeffs.icc=0
++log=Unsupported primaries 'unknown' or peak 10.000000
++bad_primaries.ret=ENOTSUP
++seq0.ret=ok
++seq0.fresh=1
++seq1.ret=ok
++seq1.fresh=1
++seq2.ret=ok
++seq2.fresh=1

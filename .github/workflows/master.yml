@@ -4,6 +4,8 @@
 # Nightly check of the series against FFmpeg master. Submitted patches use
 # their recorded upstream PR form, so conflicts fail the run. Consumers stay
 # on the pinned release; fixes already in master are reported as drop candidates.
+# The filter dependency check runs on plain master: gaps and expired or stale
+# exceptions only warn, a read error or a crash of the check fails the run.
 name: series on FFmpeg master
 
 'on':
@@ -32,6 +34,7 @@ jobs:
       - uses: ./.github/actions/setup-python
       - uses: ./.github/actions/load-base
       - name: Fetch FFmpeg master and the pinned release
+        id: fetch
         # The release's blobs let git am --3way rebuild each patch's preimage.
         run: |
           git init -q ffmpeg
@@ -40,7 +43,23 @@ jobs:
           git -C ffmpeg checkout -q --detach FETCH_HEAD
           git -C ffmpeg fetch -q --no-tags --depth=1 origin "refs/tags/${FFMPEG_TAG}:refs/tags/${FFMPEG_TAG}"
           git -C ffmpeg log -1 --format='FFmpeg master %H %cs %s'
+      - name: Check filter library dependencies on plain master
+        id: filter-deps
+        # A stalled scan must leave time for the patch report.
+        timeout-minutes: 5
+        run: |
+          python3 scripts/filter_lib_deps.py --warn-file filter-deps.txt ffmpeg
+          if [ -f filter-deps.txt ]; then
+            {
+              printf '### Filter library dependencies on FFmpeg master\n\n```text\n'
+              cat filter-deps.txt
+              printf '```\n\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+            sed 's/^/::warning title=Filter dependency::/' filter-deps.txt
+          fi
       - name: Apply every patch and report
+        id: apply
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
         run: |
           status=0
           python3 scripts/series.py apply --keep-going ffmpeg \

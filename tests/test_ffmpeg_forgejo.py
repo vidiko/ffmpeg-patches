@@ -5193,8 +5193,10 @@ class TopLevelTrapTest(unittest.TestCase):
             [],
             "top-level EXIT trap expands a function-local name",
         )
-        self.assertEqual(source.count('trap \'rm -f "$reply_snapshot" "$reply_payload"\' EXIT'), 1)
-        self.assertEqual(source.count("trap 'rm -f \"$close_payload\"' EXIT"), 1)
+        self.assertEqual(
+            source.count('trap \'/bin/rm -f "$reply_snapshot" "$reply_payload"\' EXIT'), 1
+        )
+        self.assertEqual(source.count("trap '/bin/rm -f \"$close_payload\"' EXIT"), 1)
 
     def test_planted_shadowed_trap_is_found(self) -> None:
         """Shadowed top-level EXIT traps in dispatch branches or at column zero are reported."""

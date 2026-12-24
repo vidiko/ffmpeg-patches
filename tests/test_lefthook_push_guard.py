@@ -861,6 +861,7 @@ class CommitMsgRunTextTest(GitFixture):
                 self.assertEqual(refused.returncode, 1, refused.stderr)
                 self.assertNotIn("here-document", refused.stderr.casefold())
 
+    @unittest.skipUnless(os.name == "posix", "fixture path is not a valid Windows name")
     def test_commit_msg_run_text_stops_after_early_delimiter(self) -> None:
         """Stop the job after the reader when a path line closes the here-document early."""
         config = yaml.safe_load((ROOT / "lefthook.yml").read_text(encoding="utf-8"))
@@ -884,6 +885,7 @@ class CommitMsgRunTextTest(GitFixture):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("cannot decide", result.stderr)
 
+    @unittest.skipUnless(os.name == "posix", "fixture path is not a valid Windows name")
     def test_commit_msg_run_text_refuses_signed_path_prefix(self) -> None:
         """Refuse a truncated path prefix that names a signed file instead of the real message."""
         config = yaml.safe_load((ROOT / "lefthook.yml").read_text(encoding="utf-8"))
@@ -941,10 +943,12 @@ class LefthookSignoffTest(GitFixture):
         """Pass and refuse merges when the message file path names a shell variable."""
         self._check_merge_hook_with_git_dir("git $HOME dir")
 
+    @unittest.skipUnless(os.name == "posix", "fixture path is not a valid Windows name")
     def test_merge_hook_double_quote_in_git_dir(self) -> None:
         """Pass and refuse merges when the message file path holds double quotes."""
         self._check_merge_hook_with_git_dir('git "dir" quoted')
 
+    @unittest.skipUnless(os.name == "posix", "fixture path is not a valid Windows name")
     def test_merge_hook_trailing_space_in_git_dir(self) -> None:
         """Pass and refuse merges when the Git directory name ends in a space."""
         self._check_merge_hook_with_git_dir("git dir ")
@@ -958,6 +962,7 @@ class LefthookSignoffTest(GitFixture):
         self.assertIn(f"/{name}/", self.git("rev-parse", "--git-path", "MERGE_MSG"))
         self._run_merge_hook_signoff_checks(lefthook)
 
+    @unittest.skipUnless(os.name == "posix", "fixture path is not a valid Windows name")
     def test_merge_hook_command_substitution_in_git_dir_is_literal(self) -> None:
         """Never run shell metacharacters embedded in the Git directory path."""
         lefthook = shutil.which("lefthook")
@@ -969,6 +974,7 @@ class LefthookSignoffTest(GitFixture):
         self._run_merge_hook_signoff_checks(lefthook)
         self.assertFalse(marker.exists(), "shell interpreted the git directory path")
 
+    @unittest.skipUnless(os.name == "posix", "fixture path is not a valid Windows name")
     def test_merge_hook_early_delimiter_in_git_dir_stops_after_reader(self) -> None:
         """Refuse a signed merge without running path lines after an early delimiter."""
         lefthook = shutil.which("lefthook")
@@ -995,6 +1001,7 @@ class LefthookSignoffTest(GitFixture):
         self.assertIn("signoff: cannot decide", refused.stdout + refused.stderr)
         self.assertFalse(marker.exists(), "shell ran path lines after early delimiter")
 
+    @unittest.skipUnless(os.name == "posix", "fixture path is not a valid Windows name")
     def test_merge_hook_refuses_signed_path_prefix_in_git_dir(self) -> None:
         """Refuse an unsigned merge when a signed file sits where the path prefix points."""
         lefthook = shutil.which("lefthook")

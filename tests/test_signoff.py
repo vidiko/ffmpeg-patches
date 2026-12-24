@@ -1401,7 +1401,15 @@ class MessagePathStdinTest(GitFixture):
 
     def test_message_path_stdin_accepts_raw_and_shell_quoted_path(self) -> None:
         """Judge the same file for the path as it is and for its shell-quoted form."""
-        names = ("a b", "a$HOME b", "$(id)", "a'b", "a' b", "'q'", 'a"b', "a`id`", "a\\b", "end ")
+        self._check_raw_and_quoted("a b", "a$HOME b", "$(id)", "a'b", "a' b", "'q'", "a`id`")
+
+    @unittest.skipUnless(os.name == "posix", "fixture path is not a valid Windows name")
+    def test_message_path_stdin_accepts_posix_only_names(self) -> None:
+        """Judge both forms for a double quote, a backslash and a trailing space."""
+        self._check_raw_and_quoted('a"b', "a\\b", "end ")
+
+    def _check_raw_and_quoted(self, *names: str) -> None:
+        """Pass a signed and refuse an unsigned message in either form of each path."""
         for name in names:
             message = self._reinit_git_dir(name) / "MERGE_MSG"
             quoted = shlex.quote(str(message))

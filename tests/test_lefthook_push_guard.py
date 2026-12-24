@@ -937,6 +937,27 @@ class LefthookSignoffTest(GitFixture):
         self.assertIn(" ", merge_msg)
         self._run_merge_hook_signoff_checks(lefthook)
 
+    def test_merge_hook_dollar_sign_in_git_dir(self) -> None:
+        """Pass and refuse merges when the message file path names a shell variable."""
+        self._check_merge_hook_with_git_dir("git $HOME dir")
+
+    def test_merge_hook_double_quote_in_git_dir(self) -> None:
+        """Pass and refuse merges when the message file path holds double quotes."""
+        self._check_merge_hook_with_git_dir('git "dir" quoted')
+
+    def test_merge_hook_trailing_space_in_git_dir(self) -> None:
+        """Pass and refuse merges when the Git directory name ends in a space."""
+        self._check_merge_hook_with_git_dir("git dir ")
+
+    def _check_merge_hook_with_git_dir(self, name: str) -> None:
+        """Run the merge checks with a Git directory of the given name."""
+        lefthook = shutil.which("lefthook")
+        if lefthook is None:
+            self.skipTest("lefthook binary is not on PATH")
+        self._reinit_with_git_dir_named(name)
+        self.assertIn(f"/{name}/", self.git("rev-parse", "--git-path", "MERGE_MSG"))
+        self._run_merge_hook_signoff_checks(lefthook)
+
     def test_merge_hook_command_substitution_in_git_dir_is_literal(self) -> None:
         """Never run shell metacharacters embedded in the Git directory path."""
         lefthook = shutil.which("lefthook")

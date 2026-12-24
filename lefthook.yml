@@ -51,9 +51,10 @@ pre-commit:
 
 commit-msg:
   jobs:
-    # Lefthook 2.2.2 does not escape {N} arguments: a quoted here-document keeps the path
-    # literal, | keeps the final newline so a trailing space cannot break the delimiter, and
-    # exec stops the job after the reader so no line after an early delimiter runs.
+    # Lefthook 2.2.2 writes {N} unchanged and 2.3.3 shell-quotes it, which signoff.py undoes.
+    # The quoted here-document keeps the path literal, | keeps the final newline so a trailing
+    # space cannot break the delimiter, and exec stops the job after the reader so no line
+    # after an early delimiter runs.
     - name: signoff
       run: |
         exec sh .config/lefthook/python.sh scripts/signoff.py --message-path-stdin <<'SIGNOFF_HOOK_PATH'

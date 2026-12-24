@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Pass one exact call of the lusoris/praetor booking script without reading the script.
+"""Pass one exact call of the stand-in review booking script without reading the script.
 
 The call is `bash <script> --stand-in` with five plain words. The guard judges the command text,
 the place of the script and the inherited startup environment, nothing else. It does not see

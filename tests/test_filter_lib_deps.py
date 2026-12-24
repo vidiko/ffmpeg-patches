@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -559,7 +560,7 @@ class FilterLibDepsTest(unittest.TestCase):
         )
         status, _, err = self.run_check()
         self.assertEqual(status, 2)
-        self.assertIn("unmatched #endif", err)
+        self.assertIn("unmatched preprocessor endif", err)
 
     def test_unmatched_else_is_input_error(self) -> None:
         """An unmatched #else directive is rejected as an input error."""
@@ -570,7 +571,7 @@ class FilterLibDepsTest(unittest.TestCase):
         )
         status, _, err = self.run_check()
         self.assertEqual(status, 2)
-        self.assertIn("unmatched #else", err)
+        self.assertIn("unmatched preprocessor else", err)
 
     def test_unterminated_if_is_input_error(self) -> None:
         """An unterminated #if branch is rejected as an input error."""
@@ -741,7 +742,7 @@ class FilterLibDepsTest(unittest.TestCase):
 
     @unittest.skipUnless(Path("/dev/zero").exists(), "needs /dev/zero")
     def test_device_symlink_source_is_input_error(self) -> None:
-        """A character device symlink is rejected as not a regular file."""
+        """A character device symlink is rejected as a link."""
         self.write_tree(
             "",
             {},
@@ -750,7 +751,90 @@ class FilterLibDepsTest(unittest.TestCase):
         (self.tree / "libavfilter" / "vf_zero.c").symlink_to("/dev/zero")
         status, _, err = self.run_check()
         self.assertEqual(status, 2)
-        self.assertIn("not a regular file", err)
+        self.assertIn("symbolic link in the tree", err)
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX links")
+    def test_link_below_the_root_is_input_error(self) -> None:
+        """A linked source, build script or directory is refused, wherever it points."""
+        with tempfile.TemporaryDirectory() as directory:
+            outside = Path(directory).resolve()
+            (outside / "vf_real.c").write_text("int run(void) { return 0; }\n", encoding="utf-8")
+            for name, target in (
+                ("libavfilter/vf_link.c", outside / "vf_real.c"),
+                ("libavfilter/vf_link.c", Path("allfilters.c")),
+                ("libavfilter/vf_##[error].c", Path("vf_##[error].c")),
+                ("configure", Path("configure")),
+                ("libavformat", outside / "libavformat"),
+                ("libavformat", outside / ("a" * 300)),
+            ):
+                with self.subTest(name=name, target=target):
+                    self.write_tree("", {}, {})
+                    path = self.tree / name
+                    if path.is_dir():
+                        path.rename(outside / f"moved{len(target.name)}")
+                    path.unlink(missing_ok=True)
+                    path.symlink_to(target)
+                    status, _, err = self.run_check()
+                    path.unlink()
+                    self.assertEqual(status, 2)
+                    self.assertIn("symbolic link in the tree", err)
+                    self.assertNotIn("#", err)
+
+    def test_listing_error_is_input_error(self) -> None:
+        """An error while listing the tree is escaped and never a traceback."""
+        self.write_tree("", {}, {})
+        for error in (OSError(36, "File name too long", "##[error]"), RecursionError("#")):
+            with (
+                self.subTest(error=error),
+                unittest.mock.patch.object(Path, "rglob", side_effect=error),
+            ):
+                status, _, err = self.run_check()
+                self.assertEqual(status, 2)
+                self.assertIn("\\u0023", err)
+                self.assertNotIn("#", err)
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX links")
+    def test_linked_root_is_read(self) -> None:
+        """Only links below the root are refused, so a linked checkout still works."""
+        self.write_tree("", {"vf_odd.c": "int run(void) { return 0; }\n"}, {"odd": ["vf_odd.o"]})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ffmpeg"
+            root.symlink_to(self.tree, target_is_directory=True)
+            with unittest.mock.patch.object(self, "tree", root):
+                self.assertEqual(self.run_check()[0], 0)
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX file names")
+    def test_unsafe_file_name_is_escaped_in_every_output(self) -> None:
+        """A file name cannot start a log command, close a fence or break the output."""
+        name = "vf_a\n::error::x\r##[error]%0A```.c"
+        source = "const FFFilter ff_vf_odd = {0};\nint run(void) { return sws_scale(); }\n"
+        self.write_tree("", {name: source}, {}, registered=("odd",))
+        warn = self.tree / "warn.txt"
+        status, out, _ = self.run_check("--warn-file", str(warn))
+        self.assertEqual(status, 0)
+        shown = "vf_a\\u000a::error::x\\u000d\\u0023\\u0023[error]\\u00250A" + "\\u0060" * 3
+        shown += ".c:2 (sws_scale)"
+        self.assertIn(shown, out)
+        self.assertEqual(
+            warn.read_text(encoding="utf-8"),
+            f"odd libswscale: new gap, libavfilter/{shown}\n",
+        )
+        path = self.tree / "libavfilter" / name
+        path.unlink()
+        path.mkdir()
+        status, _, err = self.run_check()
+        self.assertEqual(status, 2)
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn("\\u000a::error::x", err)
+
+    @unittest.skipUnless(sys.platform == "linux", "needs file names that are not UTF-8")
+    def test_file_name_that_is_not_utf8_is_reported(self) -> None:
+        """A file name with an invalid byte is escaped, not a crash while printing."""
+        source = "const FFFilter ff_vf_odd = {0};\n#endif\n"
+        self.write_tree("", {"vf_\udcff.c": source}, {}, registered=("odd",))
+        status, _, err = self.run_check()
+        self.assertEqual(status, 2)
+        self.assertIn("libavfilter/vf_\\udcff.c:2", err)
 
     def test_exceptions_file_over_byte_bound_is_input_error(self) -> None:
         """An exceptions file exceeding MAX_BYTES_PER_FILE raises an input error."""

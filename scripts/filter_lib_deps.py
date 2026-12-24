@@ -20,6 +20,8 @@ MAX_SOURCE_FILES = 4096
 MAX_BYTES_PER_FILE = 8 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_CLOSURE_STEPS = 100_000
+# File names come from the scanned tree; other characters could form log commands or Markdown.
+UNSAFE_CHARACTER = re.compile(r"[^\w ./:,;()'\"=+*<>\[\]@~-]", re.ASCII)
 
 LIBRARIES = ("avformat", "avcodec", "swscale", "swresample")
 SOURCE_SUFFIXES = {".c", ".h", ".cpp", ".cc", ".m", ".mm", ".cu", ".cl", ".S", ".asm", ".glsl"}
@@ -57,6 +59,10 @@ class CallSite:
     symbol: str
     library: str
 
+    def __str__(self) -> str:
+        """Return path, line and symbol as printable text."""
+        return _printable(f"{self.path}:{self.line} ({self.symbol})")
+
 
 @dataclass(frozen=True)
 class ExceptionEntry:
@@ -79,6 +85,11 @@ class Gap:
     site: CallSite
     declared: bool
     linked: bool
+
+
+def _printable(text: str) -> str:
+    """Escape every character outside a plain ASCII set."""
+    return UNSAFE_CHARACTER.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
 
 
 def _nonblocking_opener(name: str, flags: int) -> int:
@@ -104,10 +115,15 @@ def _read_regular(path: Path, limit: int, label: str) -> bytes:
 class ReadBudget:
     """Track bounded bytes read from one input tree."""
 
+    root: Path
     total: int = 0
 
     def text(self, path: Path) -> str:
         """Read one bounded UTF-8 file or raise an input error."""
+        # FFmpeg holds no links. Path.is_symlink() can raise before Python 3.14.
+        depth = len(path.relative_to(self.root).parts)
+        if any(os.path.islink(part) for part in (path, *path.parents)[:depth]):
+            raise InputError(f"symbolic link in the tree: {path}")
         payload = _read_regular(path, MAX_BYTES_PER_FILE, "file")
         self.total += len(payload)
         if self.total > MAX_TOTAL_BYTES:
@@ -287,10 +303,10 @@ def _line_guards(text: str, path: str) -> list[tuple[tuple[str, str] | None, ...
                 stack.append(_guard(kind, expression))
             elif kind in {"elif", "else"}:
                 if not stack:
-                    raise InputError(f"unmatched #{kind}: {path}:{line_number}")
+                    raise InputError(f"unmatched preprocessor {kind}: {path}:{line_number}")
                 stack[-1] = _guard(kind, expression) if kind == "elif" else None
             elif not stack:
-                raise InputError(f"unmatched #endif: {path}:{line_number}")
+                raise InputError(f"unmatched preprocessor endif: {path}:{line_number}")
             else:
                 stack.pop()
         guards.append(tuple(stack))
@@ -440,7 +456,7 @@ def _report(
         )
         excepted += int(live)
         print(
-            f"| {gap.filter_name} | {gap.site.path}:{gap.site.line} ({gap.site.symbol}) | "
+            f"| {gap.filter_name} | {gap.site} | "
             f"lib{gap.library} | {'yes' if gap.declared else 'no'} | "
             f"{'yes' if gap.linked else 'no'} | {verdict} |"
         )
@@ -458,8 +474,7 @@ def _findings(gaps: list[Gap], exceptions: list[ExceptionEntry], today: date) ->
         if entry is not None and entry.expires >= today:
             continue
         kind = f"exception expired {entry.expires.isoformat()}" if entry else "new gap"
-        site = f"{gap.site.path}:{gap.site.line} ({gap.site.symbol})"
-        lines.append(f"{gap.filter_name} lib{gap.library}: {kind}, {site}")
+        lines.append(f"{gap.filter_name} lib{gap.library}: {kind}, {gap.site}")
     lines.extend(
         f"{entry.filter_name} lib{entry.library}: stale exception, no such gap"
         for entry in entries.values()
@@ -490,7 +505,7 @@ def _report_exception_errors(expired: list[ExceptionEntry], stale: list[Exceptio
 def _scan(root: Path, exceptions: list[ExceptionEntry], today: date, warn_file: Path | None) -> int:
     if warn_file is not None and os.path.lexists(warn_file):
         raise InputError(f"--warn-file {warn_file} already exists")
-    budget = ReadBudget()
+    budget = ReadBudget(root)
     configure = budget.text(root / "configure")
     registry = budget.text(root / "libavfilter" / "allfilters.c")
     avformat_header = budget.text(root / "libavformat" / "avformat.h")
@@ -543,8 +558,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         exceptions = _read_exceptions(arguments.exceptions)
         return _scan(arguments.tree, exceptions, arguments.today, arguments.warn_file)
-    except InputError as error:
-        print(f"filter-lib-deps: {error}", file=sys.stderr)
+    except (InputError, OSError, RecursionError) as error:
+        # Listing a very deep tree raises the last two before Python 3.12.
+        print(f"filter-lib-deps: {_printable(str(error))}", file=sys.stderr)
         return 2
 
 

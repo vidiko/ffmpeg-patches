@@ -2699,6 +2699,28 @@ class FailClosedForgeTest(unittest.TestCase):
         self.own["body"] = "\n".join(f"Fixes #{n}" for n in range(1, 66))
         self.assert_rejected("65", 10)
 
+    def test_planted_own_body_over_length_limit_is_error(self) -> None:
+        """An own pull body one character over the ceiling aborts both commands."""
+        self.own["body"] = "x" * 262145
+        self.assert_rejected("body", 10)
+
+    def test_planted_listed_pull_body_over_limits_is_accepted(self) -> None:
+        """Another author's long body or 65 issue clauses stop neither command."""
+        self.answers[f"{API}/pulls/101/files?limit=50&page=1"] = [{"filename": "other.c"}]
+        clauses = "\n".join(f"Fixes #{n}" for n in range(1, 66))
+        for name, body in (("clauses", clauses), ("length", "x" * 262145)):
+            for command in ("fill", "check"):
+                with self.subTest(body=name, command=command):
+                    self.path.write_bytes(self.before)
+                    self.candidate["body"] = body
+                    rc, _, err = run_cli(self.root, FakeForge(self.answers), command)
+                    self.assertEqual((rc, err), (0, ""))
+
+    def test_listed_pull_body_type_is_still_checked(self) -> None:
+        """A listed pull whose body is no string remains an error."""
+        self.candidate["body"] = 123
+        self.assert_rejected("body")
+
     def assert_issue_items(self, body: str, expected: list[int], ignored: int = 0) -> None:
         """Fill a real fixture manifest and verify complete local items and one count line."""
         self.path.write_bytes(self.before)
@@ -3116,8 +3138,8 @@ class FailClosedForgeTest(unittest.TestCase):
         self.assertEqual(out.count("foreign issue addresses"), 1)
 
     def test_text_field_limits_reject_overflow(self) -> None:
-        """Titles, account names, branch names, bodies and inline paths have hard ceilings."""
-        for field, limit in (("title", 4096), ("body", 262144), ("files", 4096)):
+        """Titles, account names, branch names and inline paths of listed pulls have ceilings."""
+        for field, limit in (("title", 4096), ("files", 4096)):
             original = self.candidate.get(field)
             value = "x" * (limit + 1)
             self.candidate[field] = [value] if field == "files" else value

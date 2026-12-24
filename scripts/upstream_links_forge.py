@@ -498,7 +498,8 @@ def _parse_forge_pull(raw: object, partial_files: bool) -> dict[str, object]:
     body = checked["body"]
     if body is not None and not isinstance(body, str):
         raise DriftError(f"pull {item['number']}: invalid body")
-    if body is not None:
+    # Only an own pull's body is read later; a listed pull (partial_files) may exceed the limits.
+    if body is not None and not partial_files:
         _bounded_text(body, "body", MAX_BODY_CHARS)
         _issue_matches(body, int(item["number"]))
     item["updated_at"] = checked["updated_at"]

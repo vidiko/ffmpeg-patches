@@ -801,13 +801,15 @@ remove the lock before retrying. No automatic lock
 removal occurs. Other writers must coordinate
 with that lock to exclude edits during the final compare-and-replace step.
 Missing or malformed decision fields, responses over 16 MiB, titles or paths
-over 4096 characters, names over 256 characters, bodies over 256 Ki characters,
+over 4096 characters, names over 256 characters, own pull bodies over 256 Ki characters,
 inline file lists over 3000 names, duplicate JSON keys, and JSON objects over
 1024 keys fail with exit 2. Related authors use the shared
 `MAX_RELATED_AUTHOR_CHARS` limit of 256; only nonblank printable text is
 accepted, excluding every control character and line separator before
 diagnostics. Issue parsing permits
 at most 64 clauses and 1024 references, including repeats; excess is an error.
+The body limits apply to own pulls only: the body of a listed pull is never
+parsed, and only its type is checked.
 Each closing clause starts a comma-, `and`- or `or`-separated item list.
 Only whole `#N` items and exact configured repository issue URLs are local.
 Repository-prefixed hashes (including the configured repository) and foreign

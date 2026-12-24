@@ -423,6 +423,76 @@ class FilterLibDepsTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("stale exception: clean libavformat", err)
 
+    def write_warn_fixture(self) -> Path:
+        """Write one gap, one expired and one stale exception; return a new warn path."""
+        self.write_tree(
+            "",
+            {
+                "vf_gap.c": "int run(void) {\n    return avio_open();\n}\n",
+                "vf_old.c": "\nint run(void) { return sws_scale(); }\n",
+            },
+            {"gap": ["vf_gap.o"], "old": ["vf_old.o"]},
+        )
+        row = '[[exceptions]]\nfilter = "{}"\nlibrary = "swscale"\nreason = "x"\n'
+        row += 'category = "B"\nentered = 2026-11-01\n'
+        self.exceptions.write_text(row.format("old") + row.format("gone"), encoding="utf-8")
+        return self.tree / "warn.txt"
+
+    def test_warn_file_lists_each_finding_and_passes(self) -> None:
+        """A gap, an expired and a stale exception give one line each and exit 0."""
+        warn = self.write_warn_fixture()
+        status, out, _ = self.run_check("--today", "2026-11-08", "--warn-file", str(warn))
+        self.assertEqual(status, 0)
+        self.assertIn("gaps=2 excepted=0", out)
+        self.assertEqual(
+            warn.read_text(encoding="utf-8").splitlines(),
+            [
+                "gap libavformat: new gap, libavfilter/vf_gap.c:2 (avio_open)",
+                "old libswscale: exception expired 2026-11-04, libavfilter/vf_old.c:2 (sws_scale)",
+                "gone libswscale: stale exception, no such gap",
+            ],
+        )
+
+    def test_warn_file_omits_live_exceptions(self) -> None:
+        """On its last valid day an exception stays out of the warnings."""
+        warn = self.write_warn_fixture()
+        status, _, _ = self.run_check("--today", "2026-11-04", "--warn-file", str(warn))
+        self.assertEqual(status, 0)
+        self.assertNotIn("old", warn.read_text(encoding="utf-8"))
+
+    def test_clean_tree_creates_no_warn_file(self) -> None:
+        """Without findings the warn file is not created."""
+        self.write_tree(
+            "", {"vf_clean.c": "int run(void) { return 0; }\n"}, {"clean": ["vf_clean.o"]}
+        )
+        warn = self.tree / "warn.txt"
+        self.assertEqual(self.run_check("--warn-file", str(warn))[0], 0)
+        self.assertFalse(warn.exists())
+        warn.write_text("old finding\n", encoding="utf-8")
+        self.assertEqual(self.run_check("--warn-file", str(warn))[0], 2)
+
+    def test_tree_without_filters_is_input_error(self) -> None:
+        """A scan that finds no filter at all is no clean result."""
+        self.write_tree("", {}, {})
+        status, _, err = self.run_check()
+        self.assertEqual(status, 2)
+        self.assertIn("no filters found", err)
+
+    def test_warn_file_never_hides_an_input_error(self) -> None:
+        """A missing input and an existing warn file both exit 2."""
+        warn = self.write_warn_fixture()
+        warn.write_text("kept\n", encoding="utf-8")
+        status, _, err = self.run_check("--warn-file", str(warn))
+        self.assertEqual(status, 2)
+        self.assertIn("already exists", err)
+        self.assertEqual(warn.read_text(encoding="utf-8"), "kept\n")
+        missing = self.tree / "missing" / "warn.txt"
+        status, _, err = self.run_check("--today", "2026-11-08", "--warn-file", str(missing))
+        self.assertEqual(status, 2)
+        self.assertIn("cannot write --warn-file", err)
+        (self.tree / "configure").unlink()
+        self.assertEqual(self.run_check("--warn-file", str(self.tree / "other.txt"))[0], 2)
+
     def test_malformed_exception_is_input_error(self) -> None:
         """An unknown exception field is rejected as malformed input."""
         self.write_tree(

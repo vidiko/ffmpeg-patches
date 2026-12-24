@@ -191,6 +191,52 @@ class WorkflowActionsTest(unittest.TestCase):
                 result.stdout.startswith("::warning title=Upstream overlaps::2 report lines")
             )
 
+    def run_filter_deps_step(self, root: Path, stub: str) -> tuple[int, str, str]:
+        """Run the filter dependency step with a python3 stub; return status, log and summary."""
+        workflow = yaml.safe_load(
+            (ROOT / ".github/workflows/master.yml").read_text(encoding="utf-8")
+        )
+        steps = workflow["jobs"]["master"]["steps"]
+        names = [step.get("id") for step in steps]
+        self.assertEqual(names[-3:], ["fetch", "filter-deps", "apply"])
+        self.assertEqual(steps[-1]["if"], "${{ !cancelled() && steps.fetch.outcome == 'success' }}")
+        for item in (workflow["jobs"]["master"], *steps):
+            self.assertNotIn("continue-on-error", item)
+        self.assertNotIn("if", steps[-2])
+        python3, summary = root / "python3", root / "summary"
+        wanted = "scripts/filter_lib_deps.py --warn-file filter-deps.txt ffmpeg"
+        guard = f'[ "$*" = "{wanted}" ] || exit 99'
+        python3.write_text(f"#!/bin/sh\n{guard}\n{stub}\n", encoding="utf-8")
+        python3.chmod(0o700)
+        summary.touch()
+        env = dict(
+            os.environ,
+            PATH=f"{root}{os.pathsep}{os.environ['PATH']}",
+            GITHUB_STEP_SUMMARY=str(summary),
+        )
+        result = run_workflow_shell([*BASH_STEP, "-c", steps[-2]["run"]], root, env)
+        return result.returncode, result.stdout, summary.read_text(encoding="utf-8")
+
+    def test_filter_deps_step_warns_per_finding(self) -> None:
+        """Each finding is one annotation and one summary line, and the step passes."""
+        stub = 'printf "a libx: new gap, f.c:2 (g)\\nb liby: stale exception\\n" > "$3"'
+        with tempfile.TemporaryDirectory() as directory:
+            status, log, summary = self.run_filter_deps_step(Path(directory), stub)
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            log,
+            "::warning title=Filter dependency::a libx: new gap, f.c:2 (g)\n"
+            "::warning title=Filter dependency::b liby: stale exception\n",
+        )
+        self.assertIn("```text\na libx: new gap, f.c:2 (g)\nb liby: stale exception\n```", summary)
+
+    def test_filter_deps_step_is_silent_when_clean_and_red_on_failure(self) -> None:
+        """No findings leave no trace; a crash (1) or an input error (2) fails the step."""
+        for wanted in (0, 1, 2):
+            with self.subTest(status=wanted), tempfile.TemporaryDirectory() as directory:
+                result = self.run_filter_deps_step(Path(directory), f"exit {wanted}")
+                self.assertEqual(result, (wanted, "", ""))
+
     def test_drift_job_stays_red_on_series_drift(self) -> None:
         """A changed record or a failed comparison ends the drift job with exit 1."""
         steps = load_upstream_workflow()["jobs"]["drift"]["steps"]

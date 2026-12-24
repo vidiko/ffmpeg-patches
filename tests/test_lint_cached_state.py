@@ -136,6 +136,7 @@ class Parser:
             ("set()", "pool.add(obj)"),
             ("{None}", "pool.add(Parser())"),
             ("None", "global pool\n    pool = obj"),
+            ("[]", "global pool\n    pool += [Parser()]"),
         ):
             with self.subTest(initial=initial, body=body):
                 cache = f"pool = {initial}\ndef get(key):\n    obj = Parser()\n    {body}\n"
@@ -153,6 +154,10 @@ class Parser:
             with self.subTest(change=change):
                 source = f"class Parser:\n    def use(self, n):\n        {change}\n"
                 self._check(source + CACHE, (3, "x"))
+
+    def test_bare_annotation(self) -> None:
+        """An annotation without a value does not change the attribute."""
+        self._check("class Parser:\n    def use(self):\n        self.x: int\n" + CACHE)
 
     def test_no_cache(self) -> None:
         """Ignore ordinary factories, nested returns, unrelated decorators and tuple results."""
@@ -288,6 +293,9 @@ class Parser:
             "return\n        self._used = 0",
             "if x:\n            return\n        self._used = 0",
             "raise ValueError\n        self._used = 0",
+            "with x:\n            return\n        self._used = 0",
+            "try:\n            return\n        finally:\n            x()\n        self._used = 0",
+            "try:\n            self._used = 0\n        finally:\n            x()",
         ):
             with self.subTest(body=body):
                 reset = f"    def reset(self, x=()):\n        {body}\n"
@@ -304,6 +312,9 @@ class Parser:
             "self._used = self._zero()",
             "self._used.clear()",
             "self._used = 0\n        return",
+            "with self.lock:\n            self._used = 0",
+            "try:\n            return\n        finally:\n            self._used = 0",
+            "def zero(): return 0\n        self._used = zero()",
         ):
             with self.subTest(body=body):
                 reset = f"    def reset(self):\n        {body}\n"
@@ -335,6 +346,22 @@ class Parser:
         ):
             with self.subTest(use=use):
                 self._check(COUNTER + RESET + CACHE + use + "\n")
+
+    def test_reset_in_a_lambda_or_header(self) -> None:
+        """Lambda bodies, defaults and decorators are read in the scope that runs them."""
+        for use in (
+            "hook(lambda: parser().reset_budget())",
+            "item = parser()\nhooks = [lambda: item.reset_budget()]",
+            "def use(x=parser().reset_budget()): pass",
+            "def use(*, y, x=parser().reset_budget()): pass",
+            "hook(lambda x=parser().reset_budget(): x)",
+            "@hook(parser().reset_budget())\ndef use(): pass",
+            "class Use(hook(parser().reset_budget())): pass",
+        ):
+            with self.subTest(use=use):
+                self._check(COUNTER + RESET + CACHE + use + "\n")
+        use = "item = parser()\nhook(lambda item: item.reset_budget())\n"
+        self._check(COUNTER + RESET + CACHE + use, (5, "_used"))
 
     def test_reset_receiver_scopes(self) -> None:
         """Methods and closures see an instance name; a class body name stays in the class."""

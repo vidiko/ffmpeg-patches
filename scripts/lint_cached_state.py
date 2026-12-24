@@ -6,9 +6,10 @@ Only direct, same-module uses are checked. Imported classes, base-class
 attributes and nested containers are outside this check.
 A reset counts when its receiver is a call to a module-level function that caches the
 class, or a name directly assigned from such a call. Copies of that name, unpacked
-values and conditional expressions are not followed. It clears an attribute with a
-top-level clear() or an assignment that does not read the attribute, before any
-return or raise. Methods that a reset calls in turn are not followed.
+values, conditional expressions and names assigned through nonlocal are not followed.
+It clears an attribute with a clear() call or an assignment that does not read the
+attribute, at the top level or in a with or finally body, before any return or raise.
+Methods that a reset calls in turn are not followed.
 """
 
 from __future__ import annotations
@@ -48,16 +49,30 @@ CACHE_DECORATORS = {"cache", "lru_cache"}
 COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
-def _scope(root: ast.Module | Function | ast.ClassDef) -> Iterator[ast.AST]:
+def _header(node: ast.AST) -> list[ast.AST]:
+    """List the parts of a nested definition that run in the enclosing scope."""
+    match node:
+        case ast.ClassDef():
+            return [*node.decorator_list, *node.bases, *node.keywords]
+        case ast.Lambda(args=args):
+            decorators = []
+        case ast.FunctionDef(args=args) | ast.AsyncFunctionDef(args=args):
+            decorators = node.decorator_list
+        case _:
+            return []
+    return [*decorators, *args.defaults, *(value for value in args.kw_defaults if value)]
+
+
+def _scope(root: ast.Module | Function | ast.ClassDef | ast.Lambda) -> Iterator[ast.AST]:
     """Visit statements and expressions without crossing into nested definitions."""
-    pending = list(root.body)
+    pending: list[ast.AST] = [root.body] if isinstance(root, ast.Lambda) else list(root.body)
     for _ in range(sum(1 for _ in ast.walk(root))):
         if not pending:
             break
         node = pending.pop()
         yield node
-        if not isinstance(node, (Function, ast.ClassDef, ast.Lambda)):
-            pending.extend(ast.iter_child_nodes(node))
+        nested = isinstance(node, (Function, ast.ClassDef, ast.Lambda))
+        pending.extend(_header(node) if nested else ast.iter_child_nodes(node))
 
 
 def _assignments(nodes: list[ast.AST]) -> Iterator[tuple[ast.expr, ast.expr]]:
@@ -136,7 +151,7 @@ def _comprehension_names(nodes: list[ast.AST]) -> set[ast.AST]:
     return own
 
 
-def _bindings(function: Function, nodes: list[ast.AST]) -> set[str]:
+def _bindings(function: Function | ast.Lambda, nodes: list[ast.AST]) -> set[str]:
     """Collect names that can shadow a module name inside this function."""
     names = {arg.arg for arg in ast.iter_child_nodes(function.args) if isinstance(arg, ast.arg)}
     own = _comprehension_names(nodes)
@@ -165,6 +180,11 @@ def _stored_values(
                 yield value
             case ast.Subscript(value=ast.Name(id=name)) if name in containers:
                 yield value
+    yield from _added_values(nodes, containers)
+
+
+def _added_values(nodes: list[ast.AST], containers: set[str]) -> Iterator[ast.expr]:
+    """Yield values that method calls or += put into module containers."""
     own = _comprehension_names(nodes)
     for node in nodes:
         match node:
@@ -177,6 +197,9 @@ def _stored_values(
                     yield args[0]
                 elif method == "setdefault" and len(args) == 2:
                     yield args[1]
+            case ast.AugAssign(target=ast.Name(id=name), value=ast.List() | ast.Set() as added):
+                if name in containers:
+                    yield from added.elts
 
 
 def _constructor(value: ast.expr) -> str | None:
@@ -230,12 +253,37 @@ def _changes(nodes: list[ast.AST]) -> Iterator[tuple[str, int]]:
             yield name, node.lineno
 
 
+def _leaves(*statements: ast.stmt) -> bool:
+    """Tell whether these statements can return or raise in their own scope."""
+    nodes = _scope(ast.Module(list(statements), []))
+    return any(isinstance(node, (ast.Return, ast.Raise)) for node in nodes)
+
+
+def _reached(method: Function) -> Iterator[ast.stmt]:
+    """Yield statements every call runs, also those in with and finally bodies."""
+    pending = method.body[::-1]
+    for _ in range(sum(1 for _ in ast.walk(method))):
+        if not pending:
+            break
+        statement = pending.pop()
+        match statement:
+            case ast.With(body=body) | ast.AsyncWith(body=body):
+                pending.extend(body[::-1])
+            case ast.Try(finalbody=[_, *_]):
+                # The finally body still runs when the rest of the try leaves.
+                if _leaves(*statement.body, *statement.handlers, *statement.orelse):
+                    pending.append(ast.Return())
+                pending.extend(statement.finalbody[::-1])
+            case _:
+                if _leaves(statement):
+                    break
+                yield statement
+
+
 def _clears(method: Function) -> set[str]:
     """Collect attributes every call of this method replaces or clears."""
     cleared = set()
-    for statement in method.body:
-        if any(isinstance(node, (ast.Return, ast.Raise)) for node in ast.walk(statement)):
-            break
+    for statement in _reached(method):
         for target, value in _assignments([statement]):
             name = _attribute(target)
             if name and all(_attribute(node) != name for node in ast.walk(value)):
@@ -290,14 +338,14 @@ def _global_names(tree: ast.Module, factories: Cached) -> Cached:
 
 def _instance_calls(tree: ast.Module, factories: Cached) -> Iterator[tuple[ast.Call, set[str]]]:
     """Pair method calls with the cached classes their receiver is shown to hold."""
-    pending: list[tuple[ast.Module | Function | ast.ClassDef, Cached, Cached]]
+    pending: list[tuple[ast.Module | Function | ast.ClassDef | ast.Lambda, Cached, Cached]]
     pending = [(tree, factories, _global_names(tree, factories))]
     for _ in range(sum(1 for _ in ast.walk(tree))):
         if not pending:
             break
         scope, known, outer = pending.pop()
         nodes = list(_scope(scope))
-        if isinstance(scope, Function):
+        if isinstance(scope, (Function, ast.Lambda)):
             shared = (n.names for n in nodes if isinstance(n, (ast.Global, ast.Nonlocal)))
             local = _bindings(scope, nodes).difference(*shared)
             known = {name: held for name, held in known.items() if name not in local}
@@ -309,7 +357,7 @@ def _instance_calls(tree: ast.Module, factories: Cached) -> Iterator[tuple[ast.C
         # Names bound in a class body are not visible in its methods.
         visible = outer if isinstance(scope, ast.ClassDef) else names
         for node in nodes:
-            if isinstance(node, (Function, ast.ClassDef)):
+            if isinstance(node, (Function, ast.ClassDef, ast.Lambda)):
                 pending.append((node, known, visible))
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 yield node, _held(node.func.value, known, names)

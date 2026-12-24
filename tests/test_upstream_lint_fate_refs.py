@@ -1074,6 +1074,18 @@ class LiteralStepTest(StepCase):
         step = self.step(before, self.commit_executable("tests/ref/fate/t", "fate: empty it"))
         self.assertEqual(self.finding_targets(step), ["fate-t"], step.output)
 
+    def test_symlink_replaced_by_empty_reference_is_checked(self) -> None:
+        """A symlink that becomes an empty regular file has status T and is checked."""
+        self.write("tests/fate/a.mak", "fate-t: CMD = ffmpeg -i x -f null -\n")
+        reference = self.root / "tests/ref/fate/t"
+        reference.parent.mkdir(parents=True, exist_ok=True)
+        reference.symlink_to("other")
+        before = self.commit("fate: add a linked reference")
+        reference.unlink()
+        self.write("tests/ref/fate/t", "")
+        step = self.step(before, self.commit("fate: replace the link"))
+        self.assertEqual(self.finding_targets(step), ["fate-t"], step.output)
+
     def test_added_empty_reference_is_checked(self) -> None:
         """A newly added empty reference with an unsafe command is a finding."""
         step = self.commit_files({"tests/fate/a.mak": "fate-t: CMD = ffmpeg -i x -f null -\n"})

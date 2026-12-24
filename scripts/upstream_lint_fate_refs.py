@@ -33,7 +33,7 @@ MAKE_DOLLAR = re.compile(
 )
 MAKE_PLACEHOLDER = r"(?:\$\([A-Za-z0-9_]+\)|\$\{[A-Za-z0-9_]+\})"
 TEST_PROGRAM = re.compile(
-    r"(?:\$(?:\(TARGET_PATH\)|\{TARGET_PATH\})/)?"
+    r"(?!\S*/\.\.(?:/|$))(?:\$(?:\(TARGET_PATH\)|\{TARGET_PATH\})/)?"
     rf"(?:lib[a-z0-9_]+|tools|tests)/(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})+"
 )
 PLAIN_ARGUMENT = re.compile(rf"(?:[A-Za-z0-9_./=:+,@%-]|{MAKE_PLACEHOLDER})+")
@@ -174,12 +174,17 @@ def _label(command: str) -> str:
 
 @dataclass(frozen=True)
 class MakeLine:
-    """One logical makefile line, its file, first physical line number and define state."""
+    """One logical makefile line, its file, first physical line number and open define headers."""
 
     file: str
     number: int
     text: str
-    in_define: bool
+    defines: tuple[str, ...]
+
+    @property
+    def in_define(self) -> bool:
+        """Return True for a define header, a line of its body and an inner endef."""
+        return bool(self.defines)
 
     @property
     def where(self) -> str:
@@ -233,17 +238,16 @@ def _logical_lines(text: str) -> list[tuple[int, str]]:
 
 
 def _scan(files: Mapping[str, str]) -> list[MakeLine]:
-    """Return every logical line of every file, marking those inside define blocks."""
+    """Return every logical line of every file with the headers of the define blocks round it."""
     lines = []
     for name in sorted(files):
-        depth = 0
+        headers: tuple[str, ...] = ()
         for number, text in _logical_lines(files[name]):
-            inside = depth > 0
+            inside = headers
             if inside and ENDEF.match(text):
-                depth -= 1
+                headers = headers[:-1]
             elif DEFINE.match(text):
-                depth += 1
-                inside = True
+                headers = inside = (*headers, text)
             lines.append(MakeLine(name, number, text, inside))
     return lines
 
@@ -281,14 +285,33 @@ def _reference_name(reference: str) -> str | None:
     return inner if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", inner) else None
 
 
+def _fits(literals: Sequence[str], name: str) -> bool:
+    """Return True when the name is the literals in order with any text between them.
+
+    Each literal takes its first place, so the time is bounded; a regex could backtrack for hours.
+    """
+    first, *middle = literals
+    if not middle:
+        return name == first
+    last = middle.pop()
+    end = len(name) - len(last)
+    if not (name.startswith(first) and name.endswith(last)):
+        return False
+    place = len(first)
+    for literal in middle:
+        found = name.find(literal, place, end)
+        if found < 0:
+            return False
+        place = found + len(literal)
+    return place <= end
+
+
 @lru_cache(maxsize=1 << 16)
-def _computed_names(text: str) -> tuple[tuple[int, re.Pattern[str]], ...]:
-    """Return the start and wildcard pattern of each assigned name that holds a reference."""
+def _computed_names(text: str) -> tuple[tuple[int, tuple[str, ...]], ...]:
+    """Return the start and the literal parts of each assigned name that holds a reference."""
     matches = [*ASSIGNED_NAME.finditer(text), *DEFINED_NAME.finditer(text)]
     return tuple(
-        (match.start(1), re.compile(".*".join(map(re.escape, NESTING_RE.split(match[1])))))
-        for match in matches
-        if "$" in match[1]
+        (match.start(1), tuple(NESTING_RE.split(match[1]))) for match in matches if "$" in match[1]
     )
 
 
@@ -296,7 +319,13 @@ def _computed_starts(text: str, name: str) -> list[int]:
     """Return where the text assigns a computed name that can be the given name."""
     if "$" not in text:
         return []
-    return [start for start, pattern in _computed_names(text) if pattern.fullmatch(name)]
+    return [start for start, literals in _computed_names(text) if _fits(literals, name)]
+
+
+def _defines(header: str, name: str) -> bool:
+    """Return True when a define header names the variable, literally or with wildcards."""
+    match = DEFINED_NAME.match(header)
+    return match is not None and _fits(NESTING_RE.split(match[1]), name)
 
 
 def _variable_names(lines: Sequence[MakeLine], reference: str, target: str) -> bool:
@@ -308,7 +337,11 @@ def _variable_names(lines: Sequence[MakeLine], reference: str, target: str) -> b
     for current in queue:
         assign = re.compile(rf"(?<![A-Za-z0-9_.-]){re.escape(current)}{ASSIGN}")
         for line in lines:
-            if not assign.search(line.text) and not _computed_starts(line.text, current):
+            if (
+                not assign.search(line.text)
+                and not _computed_starts(line.text, current)
+                and not any(_defines(header, current) for header in line.defines)
+            ):
                 continue
             if _names(line.text, target) or _piece_names(line.text, target):
                 return True
@@ -324,7 +357,7 @@ def _word_concerns(word: str, target: str, lines: Sequence[MakeLine]) -> bool:
         return word == target
     literals = HOLE.split(word)
     if any(literals):
-        return re.fullmatch(".*".join(map(re.escape, literals)), target) is not None
+        return _fits(literals, target)
     return "%" in holes or any(_variable_names(lines, hole, target) for hole in holes)
 
 

@@ -4,13 +4,18 @@
 
 from __future__ import annotations
 
+import itertools
+import re
+import signal
 import tempfile
 import unittest
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
 
 from scripts import upstream_lint
-from scripts.upstream_lint_fate_refs import findings
+from scripts.upstream_lint_fate_refs import _fits, accepted, findings
 from tests.helpers import run_git
 
 MAK = "tests/fate/a.mak"
@@ -23,6 +28,22 @@ FUNCTIONS = frozenset({"run"})
 def check(files: Mapping[str, str]) -> list[str]:
     """Return the findings for the empty reference fate-t."""
     return findings(["t"], files, FUNCTIONS)
+
+
+@contextmanager
+def time_limit(seconds: float) -> Iterator[None]:
+    """Fail the test when its body runs longer, also inside one regex match."""
+
+    def stop(_signal: int, _frame: FrameType | None) -> None:
+        raise AssertionError(f"still running after {seconds} s")
+
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 class NameCase(unittest.TestCase):
@@ -62,6 +83,82 @@ class TargetNameTest(NameCase):
         for target in ("$(addprefix fate-,$(L))", "$(FATE_$(X)-yes)", "${FATE_${X}}"):
             with self.subTest(target=target):
                 self.refused({MAK: f"{target}: CMD = true\n{CMD_RUN}"}, f"{MAK}:1")
+
+
+class DefineValueTest(NameCase):
+    """Read the body of a define block as the value of the variable it names."""
+
+    def test_define_body_names_the_target(self) -> None:
+        """An append or an override through a define-valued list is refused."""
+        for header in ("define FATE_T", "override define FATE_T =", "define FATE_$(X)"):
+            for operator in ("+=", "="):
+                with self.subTest(header=header, operator=operator):
+                    source = f"{header}\nfate-t\nendef\n$(FATE_T): CMD {operator} ; true\n"
+                    self.refused({MAK: CMD_RUN + source}, f"{MAK}:5")
+
+    def test_define_body_in_a_nested_or_linked_block(self) -> None:
+        """An inner define and a list that the body reads are followed as well."""
+        inner = "define OUTER\ndefine FATE_T\nfate-t\nendef\nendef\n$(FATE_T): CMD = true\n"
+        self.refused({MAK: CMD_RUN + inner}, f"{MAK}:7")
+        linked = "define FATE_T\n$(LIST)\nendef\nLIST = fate-t\n$(FATE_T): CMD = true\n"
+        self.refused({MAK: CMD_RUN + linked}, f"{MAK}:6")
+
+    def test_other_define_bodies_are_accepted(self) -> None:
+        """A body of another variable, of other tests or after endef does not concern fate-t."""
+        for source in (
+            "define FATE_U\nfate-t\nendef\n",
+            "define FATE_T\nfate-u\nendef\n",
+            "define FATE_T\nfate-u\nendef\nfate-t: x\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(check({MAK: f"{CMD_RUN}{source}$(FATE_T): CMD = true\n"}), [])
+
+
+class WildcardTest(unittest.TestCase):
+    """Match a name with one wildcard per reference in bounded time."""
+
+    def test_same_verdict_as_a_regex(self) -> None:
+        """Every short pattern gives the verdict of the equal regex."""
+        parts = ("", "a", "b", "ab")
+        names = ["".join(n) for size in range(5) for n in itertools.product("ab", repeat=size)]
+        for size in range(1, 5):
+            for literals in itertools.product(parts, repeat=size):
+                pattern = re.compile(".*".join(literals))
+                for name in names:
+                    if _fits(literals, name) != (pattern.fullmatch(name) is not None):
+                        self.fail(f"{literals} on {name}")
+
+    def test_many_references_finish(self) -> None:
+        """Adjacent and separated references without a match end at once."""
+        name = "a" * 40
+        lines = f"{CMD_RUN}FATE_T = fate-u\n"
+        for word in ("$(A)" * 24 + "X", "$(A)a" * 24 + "X"):
+            with self.subTest(word=word[:12]), time_limit(5):
+                self.assertEqual(check({MAK: f"{lines}{word} = y\n$(FATE_T): CMD = true\n"}), [])
+                target = findings([name], {MAK: f"{word}: CMD = true\n"}, FUNCTIONS)
+                self.assertEqual(target, [f"fate-{name}: empty reference and no CMD in tests/fate"])
+
+
+class ProgramPathTest(unittest.TestCase):
+    """Keep a test program path below its own directory."""
+
+    def test_parent_directory_is_refused(self) -> None:
+        """A path that leaves its directory can name ffprobe."""
+        for path in ("tests/../ffprobe", "tests/x/../../ffprobe", "tests/..", "tools/a/.."):
+            for prefix in ("", "$(TARGET_PATH)/"):
+                with self.subTest(path=prefix + path):
+                    self.assertFalse(accepted(f"run {prefix}{path} -i x", FUNCTIONS))
+
+    def test_dots_inside_a_name_are_accepted(self) -> None:
+        """Two dots inside a longer name and a plain argument with .. stay accepted."""
+        for command in (
+            "run tests/a..b",
+            "run tests/..x/y",
+            "run tests/x.. -v",
+            "run tests/x ../y",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(accepted(command, FUNCTIONS))
 
 
 class VariableNameTest(NameCase):

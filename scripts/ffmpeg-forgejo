@@ -333,7 +333,7 @@ check_base_and_dependencies() (
   local self="$1" body="$2" body_file="$3" dependencies dependency rc
   shift 3
   local -a args=("$@") numbers=() dependency_files=()
-  trap 'rm -f -- "${dependency_files[@]}"' EXIT
+  trap '/bin/rm -f -- "${dependency_files[@]}"' EXIT
   if dependencies="$(timeout 120 python3 -I "${self%/*}/base_claims.py" "${args[@]}" --list-dependencies "$body_file" <<<"$body")"; then
     rc=0
   else

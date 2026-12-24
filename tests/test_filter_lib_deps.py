@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -177,6 +179,128 @@ class FilterLibDepsTest(unittest.TestCase):
             out,
         )
 
+    def write_dnn_tree(self, edge: str, body: str = "return avio_open();") -> None:
+        """Write a detect filter that selects dnn, plus one extra configure line."""
+        self.write_tree(
+            'detect_filter_select="dnn"\ndnn_deps="avformat swscale"\n' + edge,
+            {"vf_detect.c": f"int run(void) {{ {body} }}\n"},
+            {"detect": ["vf_detect.o"]},
+        )
+
+    def test_selected_subsystem_edge_links_filter(self) -> None:
+        """An edge on a selected subsystem alone closes the filter's gap."""
+        self.write_dnn_tree('enabled dnn && prepend avfilter_deps "avformat"\n')
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 0)
+        self.assertIn("calls=1 gaps=0", out)
+
+    def test_unselected_subsystem_edge_does_not_link_filter(self) -> None:
+        """An edge on a subsystem outside the closure leaves the filter unlinked."""
+        self.write_dnn_tree('enabled other && prepend avfilter_deps "avformat"\n')
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn("| libavformat | yes | no | gap |", out)
+
+    def test_subsystem_edge_links_only_the_named_library(self) -> None:
+        """A subsystem edge naming one of two called libraries leaves the other a gap."""
+        self.write_dnn_tree(
+            'enabled dnn && prepend avfilter_deps "avformat"\n',
+            "sws_scale(); return avio_open();",
+        )
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn("| libswscale | yes | no | gap |", out)
+        self.assertIn("calls=2 gaps=1", out)
+
+    def assert_dnn_unlinked(self, edge: str) -> None:
+        """Assert that the extra configure text leaves the avformat call unlinked."""
+        self.write_dnn_tree(edge)
+        status, out, _ = self.run_check()
+        self.assertEqual(status, 1)
+        self.assertIn("| libavformat | yes | no | gap |", out)
+
+    def test_compound_edge_with_all_conditions_selected_links_filter(self) -> None:
+        """A line whose conditions are all in the closure links in either order."""
+        for first, second in (("dnn", "detect_filter"), ("detect_filter", "dnn")):
+            with self.subTest(first=first):
+                self.write_dnn_tree(
+                    f'enabled {first} && enabled {second} && prepend avfilter_deps "avformat"\n'
+                )
+                status, out, _ = self.run_check()
+                self.assertEqual(status, 0)
+                self.assertIn("calls=1 gaps=0", out)
+
+    def test_compound_edge_with_one_unselected_condition_is_not_credited(self) -> None:
+        """One condition outside the closure voids the edge, whatever the order."""
+        for selected in ("dnn", "detect_filter"):
+            for first, second in ((selected, "other"), ("other", selected)):
+                with self.subTest(first=first, second=second):
+                    self.assert_dnn_unlinked(
+                        f'enabled {first} && enabled {second} && prepend avfilter_deps "avformat"\n'
+                    )
+
+    def test_commented_edge_is_not_credited(self) -> None:
+        """A commented-out edge leaves the gap visible."""
+        for prefix in ("# ", "    #", ": # "):
+            with self.subTest(prefix=prefix):
+                self.assert_dnn_unlinked(
+                    f'{prefix}enabled dnn && prepend avfilter_deps "avformat"\n'
+                )
+
+    def test_negated_edge_is_not_credited(self) -> None:
+        """A `!` negation leaves the gap visible."""
+        for condition in ("! enabled dnn", "enabled dnn && ! enabled other"):
+            with self.subTest(condition=condition):
+                self.assert_dnn_unlinked(f'{condition} && prepend avfilter_deps "avformat"\n')
+
+    def test_disabled_edge_is_not_credited(self) -> None:
+        """A `disabled` condition leaves the gap visible."""
+        for condition in ("disabled dnn", "enabled dnn && disabled other"):
+            with self.subTest(condition=condition):
+                self.assert_dnn_unlinked(f'{condition} && prepend avfilter_deps "avformat"\n')
+
+    def test_alternative_edge_is_not_credited(self) -> None:
+        """An `||` alternative leaves the gap visible."""
+        for head in (
+            "enabled dnn || enabled other &&",
+            "enabled other || enabled dnn &&",
+            "enabled dnn || enabled detect_filter &&",
+            "enabled detect_filter && enabled dnn ||",
+            "enabled dnn ||",
+        ):
+            with self.subTest(head=head):
+                self.assert_dnn_unlinked(f'{head} prepend avfilter_deps "avformat"\n')
+
+    def test_continued_condition_is_not_credited(self) -> None:
+        """A line continuing an earlier condition is not read as a chain of its own."""
+        for head in ("enabled other ||", "enabled other &&", "! \\"):
+            with self.subTest(head=head):
+                self.assert_dnn_unlinked(
+                    f'{head}\n    enabled dnn && prepend avfilter_deps "avformat"\n'
+                )
+
+    def test_long_unmatched_line_is_read_in_linear_time(self) -> None:
+        """A long line without a prepend is read quickly and earns no edge."""
+        started = time.monotonic()
+        self.assert_dnn_unlinked("enabled dnn && " * 40_000 + ":\n")
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_exception_closed_by_subsystem_edge_is_stale(self) -> None:
+        """An exception for a gap the subsystem edge closes is stale and fails."""
+        self.write_dnn_tree('enabled dnn && prepend avfilter_deps "avformat"\n')
+        self.exceptions.write_text(
+            "[[exceptions]]\n"
+            'filter = "detect"\n'
+            'library = "avformat"\n'
+            'reason = "temporary configure edge"\n'
+            'category = "C"\n'
+            "entered = 2026-11-08\n",
+            encoding="utf-8",
+        )
+        status, _, err = self.run_check("--today", "2026-11-09")
+        self.assertEqual(status, 1)
+        self.assertIn("stale exception: detect libavformat", err)
+
     def test_missing_conditional_object_group_adds_nothing(self) -> None:
         """A referenced object group without definitions adds no objects or failures."""
         self.write_tree(
@@ -300,6 +424,76 @@ class FilterLibDepsTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("stale exception: clean libavformat", err)
 
+    def write_warn_fixture(self) -> Path:
+        """Write one gap, one expired and one stale exception; return a new warn path."""
+        self.write_tree(
+            "",
+            {
+                "vf_gap.c": "int run(void) {\n    return avio_open();\n}\n",
+                "vf_old.c": "\nint run(void) { return sws_scale(); }\n",
+            },
+            {"gap": ["vf_gap.o"], "old": ["vf_old.o"]},
+        )
+        row = '[[exceptions]]\nfilter = "{}"\nlibrary = "swscale"\nreason = "x"\n'
+        row += 'category = "B"\nentered = 2026-11-01\n'
+        self.exceptions.write_text(row.format("old") + row.format("gone"), encoding="utf-8")
+        return self.tree / "warn.txt"
+
+    def test_warn_file_lists_each_finding_and_passes(self) -> None:
+        """A gap, an expired and a stale exception give one line each and exit 0."""
+        warn = self.write_warn_fixture()
+        status, out, _ = self.run_check("--today", "2026-11-08", "--warn-file", str(warn))
+        self.assertEqual(status, 0)
+        self.assertIn("gaps=2 excepted=0", out)
+        self.assertEqual(
+            warn.read_text(encoding="utf-8").splitlines(),
+            [
+                "gap libavformat: new gap, libavfilter/vf_gap.c:2 (avio_open)",
+                "old libswscale: exception expired 2026-11-04, libavfilter/vf_old.c:2 (sws_scale)",
+                "gone libswscale: stale exception, no such gap",
+            ],
+        )
+
+    def test_warn_file_omits_live_exceptions(self) -> None:
+        """On its last valid day an exception stays out of the warnings."""
+        warn = self.write_warn_fixture()
+        status, _, _ = self.run_check("--today", "2026-11-04", "--warn-file", str(warn))
+        self.assertEqual(status, 0)
+        self.assertNotIn("old", warn.read_text(encoding="utf-8"))
+
+    def test_clean_tree_creates_no_warn_file(self) -> None:
+        """Without findings the warn file is not created."""
+        self.write_tree(
+            "", {"vf_clean.c": "int run(void) { return 0; }\n"}, {"clean": ["vf_clean.o"]}
+        )
+        warn = self.tree / "warn.txt"
+        self.assertEqual(self.run_check("--warn-file", str(warn))[0], 0)
+        self.assertFalse(warn.exists())
+        warn.write_text("old finding\n", encoding="utf-8")
+        self.assertEqual(self.run_check("--warn-file", str(warn))[0], 2)
+
+    def test_tree_without_filters_is_input_error(self) -> None:
+        """A scan that finds no filter at all is no clean result."""
+        self.write_tree("", {}, {})
+        status, _, err = self.run_check()
+        self.assertEqual(status, 2)
+        self.assertIn("no filters found", err)
+
+    def test_warn_file_never_hides_an_input_error(self) -> None:
+        """A missing input and an existing warn file both exit 2."""
+        warn = self.write_warn_fixture()
+        warn.write_text("kept\n", encoding="utf-8")
+        status, _, err = self.run_check("--warn-file", str(warn))
+        self.assertEqual(status, 2)
+        self.assertIn("already exists", err)
+        self.assertEqual(warn.read_text(encoding="utf-8"), "kept\n")
+        missing = self.tree / "missing" / "warn.txt"
+        status, _, err = self.run_check("--today", "2026-11-08", "--warn-file", str(missing))
+        self.assertEqual(status, 2)
+        self.assertIn("cannot write --warn-file", err)
+        (self.tree / "configure").unlink()
+        self.assertEqual(self.run_check("--warn-file", str(self.tree / "other.txt"))[0], 2)
+
     def test_malformed_exception_is_input_error(self) -> None:
         """An unknown exception field is rejected as malformed input."""
         self.write_tree(
@@ -366,7 +560,7 @@ class FilterLibDepsTest(unittest.TestCase):
         )
         status, _, err = self.run_check()
         self.assertEqual(status, 2)
-        self.assertIn("unmatched #endif", err)
+        self.assertIn("unmatched preprocessor endif", err)
 
     def test_unmatched_else_is_input_error(self) -> None:
         """An unmatched #else directive is rejected as an input error."""
@@ -377,7 +571,7 @@ class FilterLibDepsTest(unittest.TestCase):
         )
         status, _, err = self.run_check()
         self.assertEqual(status, 2)
-        self.assertIn("unmatched #else", err)
+        self.assertIn("unmatched preprocessor else", err)
 
     def test_unterminated_if_is_input_error(self) -> None:
         """An unterminated #if branch is rejected as an input error."""
@@ -548,7 +742,7 @@ class FilterLibDepsTest(unittest.TestCase):
 
     @unittest.skipUnless(Path("/dev/zero").exists(), "needs /dev/zero")
     def test_device_symlink_source_is_input_error(self) -> None:
-        """A character device symlink is rejected as not a regular file."""
+        """A character device symlink is rejected as a link."""
         self.write_tree(
             "",
             {},
@@ -557,7 +751,90 @@ class FilterLibDepsTest(unittest.TestCase):
         (self.tree / "libavfilter" / "vf_zero.c").symlink_to("/dev/zero")
         status, _, err = self.run_check()
         self.assertEqual(status, 2)
-        self.assertIn("not a regular file", err)
+        self.assertIn("symbolic link in the tree", err)
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX links")
+    def test_link_below_the_root_is_input_error(self) -> None:
+        """A linked source, build script or directory is refused, wherever it points."""
+        with tempfile.TemporaryDirectory() as directory:
+            outside = Path(directory).resolve()
+            (outside / "vf_real.c").write_text("int run(void) { return 0; }\n", encoding="utf-8")
+            for name, target in (
+                ("libavfilter/vf_link.c", outside / "vf_real.c"),
+                ("libavfilter/vf_link.c", Path("allfilters.c")),
+                ("libavfilter/vf_##[error].c", Path("vf_##[error].c")),
+                ("configure", Path("configure")),
+                ("libavformat", outside / "libavformat"),
+                ("libavformat", outside / ("a" * 300)),
+            ):
+                with self.subTest(name=name, target=target):
+                    self.write_tree("", {}, {})
+                    path = self.tree / name
+                    if path.is_dir():
+                        path.rename(outside / f"moved{len(target.name)}")
+                    path.unlink(missing_ok=True)
+                    path.symlink_to(target)
+                    status, _, err = self.run_check()
+                    path.unlink()
+                    self.assertEqual(status, 2)
+                    self.assertIn("symbolic link in the tree", err)
+                    self.assertNotIn("#", err)
+
+    def test_listing_error_is_input_error(self) -> None:
+        """An error while listing the tree is escaped and never a traceback."""
+        self.write_tree("", {}, {})
+        for error in (OSError(36, "File name too long", "##[error]"), RecursionError("#")):
+            with (
+                self.subTest(error=error),
+                unittest.mock.patch.object(Path, "rglob", side_effect=error),
+            ):
+                status, _, err = self.run_check()
+                self.assertEqual(status, 2)
+                self.assertIn("\\u0023", err)
+                self.assertNotIn("#", err)
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX links")
+    def test_linked_root_is_read(self) -> None:
+        """Only links below the root are refused, so a linked checkout still works."""
+        self.write_tree("", {"vf_odd.c": "int run(void) { return 0; }\n"}, {"odd": ["vf_odd.o"]})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ffmpeg"
+            root.symlink_to(self.tree, target_is_directory=True)
+            with unittest.mock.patch.object(self, "tree", root):
+                self.assertEqual(self.run_check()[0], 0)
+
+    @unittest.skipIf(os.name == "nt", "needs POSIX file names")
+    def test_unsafe_file_name_is_escaped_in_every_output(self) -> None:
+        """A file name cannot start a log command, close a fence or break the output."""
+        name = "vf_a\n::error::x\r##[error]%0A```.c"
+        source = "const FFFilter ff_vf_odd = {0};\nint run(void) { return sws_scale(); }\n"
+        self.write_tree("", {name: source}, {}, registered=("odd",))
+        warn = self.tree / "warn.txt"
+        status, out, _ = self.run_check("--warn-file", str(warn))
+        self.assertEqual(status, 0)
+        shown = "vf_a\\u000a::error::x\\u000d\\u0023\\u0023[error]\\u00250A" + "\\u0060" * 3
+        shown += ".c:2 (sws_scale)"
+        self.assertIn(shown, out)
+        self.assertEqual(
+            warn.read_text(encoding="utf-8"),
+            f"odd libswscale: new gap, libavfilter/{shown}\n",
+        )
+        path = self.tree / "libavfilter" / name
+        path.unlink()
+        path.mkdir()
+        status, _, err = self.run_check()
+        self.assertEqual(status, 2)
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn("\\u000a::error::x", err)
+
+    @unittest.skipUnless(sys.platform == "linux", "needs file names that are not UTF-8")
+    def test_file_name_that_is_not_utf8_is_reported(self) -> None:
+        """A file name with an invalid byte is escaped, not a crash while printing."""
+        source = "const FFFilter ff_vf_odd = {0};\n#endif\n"
+        self.write_tree("", {"vf_\udcff.c": source}, {}, registered=("odd",))
+        status, _, err = self.run_check()
+        self.assertEqual(status, 2)
+        self.assertIn("libavfilter/vf_\\udcff.c:2", err)
 
     def test_exceptions_file_over_byte_bound_is_input_error(self) -> None:
         """An exceptions file exceeding MAX_BYTES_PER_FILE raises an input error."""

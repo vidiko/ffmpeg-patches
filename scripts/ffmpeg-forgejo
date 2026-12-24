@@ -97,7 +97,7 @@ api() (
   local method="$1" path="$2" body="${3:-}" hdr tok
   tok="$(token)" || exit 1
   hdr="$(mktemp)"
-  trap 'rm -f "$hdr"' EXIT
+  trap '/bin/rm -f "$hdr"' EXIT
   chmod 600 "$hdr"
   printf 'Authorization: token %s\n' "$tok" >"$hdr"
   if [ -n "$body" ]; then
@@ -170,7 +170,7 @@ pull_status() {
   tok="$(token)" || exit 1
   hdr="$(mktemp)"
   response="$(mktemp)"
-  trap 'rm -f "$hdr" "$response"' RETURN
+  trap '/bin/rm -f "$hdr" "$response"' RETURN
   chmod 600 "$hdr" "$response"
   printf 'Authorization: token %s\n' "$tok" >"$hdr"
   if code="$(curl --no-fail -sS -o "$response" -w '%{http_code}' --max-time 60 -X GET \
@@ -448,7 +448,7 @@ OVERLAP_REF=""
 overlap_cleanup() {
   local save_status=$?
   if [ -n "$OVERLAP_CANDIDATES" ]; then
-    rm -f "$OVERLAP_CANDIDATES"
+    /bin/rm -f "$OVERLAP_CANDIDATES"
     OVERLAP_CANDIDATES=""
   fi
   if [ -n "$OVERLAP_REF" ]; then
@@ -987,14 +987,14 @@ request_bot_review() {
 users = [user["login"] for user in json.load(sys.stdin).get("requested_reviewers") or []]
 print(json.dumps({"reviewers": list(dict.fromkeys(users + [sys.argv[1]]))}))' \
     "$BOT_REVIEWER" <<<"$out" >"$body"; then
-    rm -f "$body"
+    /bin/rm -f "$body"
     return 1
   fi
   if ! api POST "/repos/$REPO/pulls/$number/requested_reviewers" "$body" >/dev/null; then
-    rm -f "$body"
+    /bin/rm -f "$body"
     return 1
   fi
-  rm -f "$body"
+  /bin/rm -f "$body"
   for ((i = 1; i <= 3; i++)); do
     out="$(api GET "/repos/$REPO/pulls/$number")" || return 1
     revs="$(python3 -c 'import json,sys
@@ -1156,7 +1156,7 @@ MERGE_TREE_MAX_BYTES=1048576
 merge_base_cleanup() {
   local save_status=$?
   if [ -n "$MERGE_TREE_OUT" ]; then
-    rm -f "$MERGE_TREE_OUT"
+    /bin/rm -f "$MERGE_TREE_OUT"
     MERGE_TREE_OUT=""
   fi
   if [ -n "$MERGE_BASE_REF" ]; then
@@ -1577,7 +1577,7 @@ for i in json.load(sys.stdin):
     else
       body="$(mktemp)"; echo '{}' >"$body"
       api POST "/repos/$REPO/forks" "$body" >/dev/null
-      rm -f "$body"
+      /bin/rm -f "$body"
       echo "forked $REPO to $HOST/$me/${REPO#*/}"
     fi
     ;;
@@ -1646,7 +1646,7 @@ for i in json.load(sys.stdin):
     body="$(mktemp)"
     json_body "head=$me:$1" "base=$BASE" "title=$2" "body=@$3" >"$body"
     out="$(api POST "/repos/$REPO/pulls" "$body")" || exit 1
-    rm -f "$body"
+    /bin/rm -f "$body"
     python3 -c 'import json,sys; print(json.load(sys.stdin)["html_url"])' <<<"$out"
     n="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["number"])' <<<"$out")"
     request_bot_review "$n"
@@ -1692,7 +1692,7 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     body="$(mktemp)"
     json_body "title=$1" "body=@$2" >"$body"
     api POST "/repos/$REPO/issues" "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["html_url"])'
-    rm -f "$body"
+    /bin/rm -f "$body"
     ;;
   comment)
     usage='comment (--tested-head <sha> --evidence <file> | --no-test-claims) <number> <body-file>'
@@ -1703,7 +1703,7 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     [ -f "$2" ] || die "no body file $2"
     snapshot="$(mktemp)"
     chmod 600 "$snapshot"
-    trap 'rm -f "$snapshot"' EXIT
+    trap '/bin/rm -f "$snapshot"' EXIT
     cat -- "$2" >"$snapshot" || die "cannot read body file $2"
     require_forge_text "$snapshot"
     [ "$claim_mode" != "tested-head" ] || require_claim_evidence "$evidence_file" "$tested_head"
@@ -1722,7 +1722,7 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     body="$(mktemp)"
     json_body "body=@$snapshot" >"$body"
     api POST "/repos/$REPO/issues/$1/comments" "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["html_url"])'
-    rm -f "$body"
+    /bin/rm -f "$body"
     ;;
   reply)
     usage='reply (--tested-head <sha> --evidence <file> | --no-test-claims) <number> <review-id> <comment-id> <body-file>'
@@ -1736,7 +1736,7 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     reply_snapshot="$(mktemp)"
     reply_payload="$(mktemp)"
     chmod 600 "$reply_snapshot"
-    trap 'rm -f "$reply_snapshot" "$reply_payload"' EXIT
+    trap '/bin/rm -f "$reply_snapshot" "$reply_payload"' EXIT
     cat -- "$4" >"$reply_snapshot" || die "cannot read body file $4"
     [ -n "$(tr -d '[:space:]' <"$reply_snapshot")" ] || die "empty body file $4"
     require_forge_text "$reply_snapshot"
@@ -1748,7 +1748,7 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     review_reply_body "$2" "$3" "$reply_snapshot" <<<"$out" >"$reply_payload"
     [ "$claim_mode" != "tested-head" ] || require_tested_head "$1" "$tested_head" "$evidence_file"
     api POST "/repos/$REPO/pulls/$1/reviews/$2/comments" "$reply_payload" >/dev/null
-    rm -f "$reply_payload"
+    /bin/rm -f "$reply_payload"
     out="$(api GET "/repos/$REPO/pulls/$1/reviews/$2/comments")" || die "cannot read back review $2 on #$1"
     require_reply_posted "$2" "$3" "$reply_snapshot" "$me" <<<"$out"
     ;;
@@ -1763,7 +1763,7 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     [ -f "$2" ] || die "no body file $2"
     snapshot="$(mktemp)"
     chmod 600 "$snapshot"
-    trap 'rm -f "$snapshot"' EXIT
+    trap '/bin/rm -f "$snapshot"' EXIT
     cat -- "$2" >"$snapshot" || die "cannot read body file $2"
     require_forge_text "$snapshot"
     [ "$claim_mode" != "tested-head" ] || require_claim_evidence "$evidence_file" "$tested_head"
@@ -1801,7 +1801,7 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     body="$(mktemp)"
     json_body "body=@$snapshot" >"$body"
     api PATCH "/repos/$REPO/pulls/$1" "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["html_url"])'
-    rm -f "$body"
+    /bin/rm -f "$body"
     ;;
   close)
     usage='close <number> <comment-file>'
@@ -1817,12 +1817,12 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
     check_comment_duplicate "$1" "$2" "$me" <<<"$out"
     require_own_open_pull "$1" "$me"
     close_payload="$(mktemp)"
-    trap 'rm -f "$close_payload"' EXIT
+    trap '/bin/rm -f "$close_payload"' EXIT
     json_body "body=@$2" >"$close_payload"
     api POST "/repos/$REPO/issues/$1/comments" "$close_payload" | python3 -c 'import json,sys; print(json.load(sys.stdin)["html_url"])'
     json_body "state=closed" >"$close_payload"
     api PATCH "/repos/$REPO/pulls/$1" "$close_payload" >/dev/null
-    rm -f "$close_payload"
+    /bin/rm -f "$close_payload"
     require_closed "$1"
     ;;
   reviewers)
@@ -1834,7 +1834,7 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
       body="$(mktemp)"
       python3 -c 'import json,sys; print(json.dumps({"reviewers": sys.argv[1:]}))' "$@" >"$body"
       api POST "/repos/$REPO/pulls/$n/requested_reviewers" "$body" >/dev/null
-      rm -f "$body"
+      /bin/rm -f "$body"
     fi
     api GET "/repos/$REPO/pulls/$n" | python3 -c 'import json,sys
 d = json.load(sys.stdin)

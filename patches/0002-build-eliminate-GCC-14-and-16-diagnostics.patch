@@ -11,6 +11,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  libavcodec/aacenc.c              |   6 ++
  libavcodec/aacsbr_template.c     |  13 +--
  libavcodec/adpcm.c               |  18 +++-
+ libavcodec/h264dec.c             |   7 +-
  libavcodec/rv60dec.c             |  21 ++++-
  libavcodec/svq1enc.c             |  17 ++--
  libavcodec/tests/apv.c           |  54 ++++++++----
@@ -49,7 +50,7 @@ Signed-off-by: lusoris <lusoris@proton.me>
  tests/checkasm/vvc_mc.c          | 107 +++++++++++++++++-------
  tests/checkasm/vvc_sao.c         |  66 ++++++++++-----
  tools/ismindex.c                 | 139 +++++++++++++++++++++++--------
- 42 files changed, 930 insertions(+), 420 deletions(-)
+ 43 files changed, 935 insertions(+), 422 deletions(-)
 
 diff --git a/libavcodec/a64multienc.c b/libavcodec/a64multienc.c
 index d81718dff5f73cc95a751554cab421a5bc5267a7..d93959b9c9774a47bb521b73c276a2da79a6e898 100644
@@ -232,6 +233,24 @@ index 3c294d9120af2f39bdd6c1720f0287b35e89d9d7..c095aa2ab6ce5ef0d1b95b063fdedbc0
  
  static inline int16_t adpcm_zork_expand_nibble(ADPCMChannelStatus *c, uint8_t nibble)
  {
+diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
+index 9e4b1222aba563d8d48a690a7dd40cd2bf76e032..a2a930dac6b822a2dc85685854fcd222963c6b9f 100644
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -1038,8 +1038,11 @@ static int finalize_frame(H264Context *h, AVFrame *dst, H264Picture *out, int *g
+             av_log(h->avctx, AV_LOG_DEBUG, "Duplicating field %d to fill missing\n", field);
+ 
+             for (p = 0; p<4; p++) {
+-                dst_data[p] = FF_PTR_ADD(f->data[p], (field^1)*f->linesize[p]);
+-                src_data[p] = FF_PTR_ADD(f->data[p],  field   *f->linesize[p]);
++                const int dst_off = (field^1)*f->linesize[p];
++                const int src_off =  field   *f->linesize[p];
++
++                dst_data[p] = FF_PTR_ADD(f->data[p], dst_off);
++                src_data[p] = FF_PTR_ADD(f->data[p], src_off);
+                 linesizes[p] = 2*f->linesize[p];
+             }
+ 
 diff --git a/libavcodec/rv60dec.c b/libavcodec/rv60dec.c
 index 2a7c5c114709fd0319a6647102a0adadf37c2010..555e1b8081cf6d4e9e78de5b38c377afba48a237 100644
 --- a/libavcodec/rv60dec.c

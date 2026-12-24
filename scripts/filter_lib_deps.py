@@ -20,6 +20,8 @@ MAX_SOURCE_FILES = 4096
 MAX_BYTES_PER_FILE = 8 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_CLOSURE_STEPS = 100_000
+# File names come from the scanned tree; other characters could form log commands or Markdown.
+UNSAFE_CHARACTER = re.compile(r"[^\w ./:,;()'\"=+*<>\[\]@~-]", re.ASCII)
 
 LIBRARIES = ("avformat", "avcodec", "swscale", "swresample")
 SOURCE_SUFFIXES = {".c", ".h", ".cpp", ".cc", ".m", ".mm", ".cu", ".cl", ".S", ".asm", ".glsl"}
@@ -38,7 +40,9 @@ OBJECT_GROUPS = re.compile(
 OBJECT_GROUP_REFERENCE = re.compile(r"\$\(([A-Za-z0-9_-]+)-yes\)")
 OBJECT_FILE = re.compile(r"[A-Za-z0-9_./-]+\.o\b")
 REGISTERED = re.compile(r"^extern const FFFilter ff_[a-z0-9]+_([a-z0-9_]+);", re.MULTILINE)
-CONDITIONAL = re.compile(r'enabled\s+([a-z0-9_]+)_filter\b.*?\bprepend\s+avfilter_deps\s+"([^"]*)"')
+CONDITION = re.compile(r"\s*enabled\s+([a-z0-9_]+)\s*")
+PREPEND = re.compile(r'\s*prepend\s+avfilter_deps\s+"([^"]*)"\s*')
+CONTINUATIONS = ("\\", "&&", "||", "|")
 PREPROCESSOR = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
 
 
@@ -54,6 +58,10 @@ class CallSite:
     line: int
     symbol: str
     library: str
+
+    def __str__(self) -> str:
+        """Return path, line and symbol as printable text."""
+        return _printable(f"{self.path}:{self.line} ({self.symbol})")
 
 
 @dataclass(frozen=True)
@@ -79,6 +87,11 @@ class Gap:
     linked: bool
 
 
+def _printable(text: str) -> str:
+    """Escape every character outside a plain ASCII set."""
+    return UNSAFE_CHARACTER.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
+
+
 def _nonblocking_opener(name: str, flags: int) -> int:
     """Open one path for the builtin open without blocking on FIFOs or devices."""
     return os.open(name, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
@@ -102,10 +115,15 @@ def _read_regular(path: Path, limit: int, label: str) -> bytes:
 class ReadBudget:
     """Track bounded bytes read from one input tree."""
 
+    root: Path
     total: int = 0
 
     def text(self, path: Path) -> str:
         """Read one bounded UTF-8 file or raise an input error."""
+        # FFmpeg holds no links. Path.is_symlink() can raise before Python 3.14.
+        depth = len(path.relative_to(self.root).parts)
+        if any(os.path.islink(part) for part in (path, *path.parents)[:depth]):
+            raise InputError(f"symbolic link in the tree: {path}")
         payload = _read_regular(path, MAX_BYTES_PER_FILE, "file")
         self.total += len(payload)
         if self.total > MAX_TOTAL_BYTES:
@@ -153,12 +171,33 @@ def _closure(starts: list[str], declarations: dict[str, list[str]]) -> set[str]:
     return seen
 
 
-def _parse_configure(text: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+def _conditional_edge(line: str) -> tuple[frozenset[str], list[str]] | None:
+    """Read one plain `enabled X && ... && prepend` chain, or nothing."""
+    *conditions, action = line.split("&&")
+    prepend = PREPEND.fullmatch(action)
+    if prepend is None or not conditions:
+        return None
+    matches = [CONDITION.fullmatch(item) for item in conditions]
+    symbols = [match[1] for match in matches if match]
+    if len(symbols) != len(conditions):
+        return None
+    return frozenset(symbols), prepend[1].split()
+
+
+def _parse_configure(
+    text: str,
+) -> tuple[dict[str, list[str]], list[tuple[frozenset[str], list[str]]]]:
+    """Return symbol declarations and the libraries linked per set of enabled symbols."""
     declarations = {name: value.split() for name, value in ASSIGNMENT.findall(text)}
-    conditionals: dict[str, list[str]] = collections.defaultdict(list)
-    for name, libraries in CONDITIONAL.findall(text):
-        conditionals[name].extend(libraries.split())
-    return declarations, dict(conditionals)
+    conditionals = []
+    previous = ""
+    for line in text.split("\n"):
+        # A continued line is only part of a condition, so it earns no edge.
+        edge = None if previous.endswith(CONTINUATIONS) else _conditional_edge(line)
+        if edge:
+            conditionals.append(edge)
+        previous = line.rstrip()
+    return declarations, conditionals
 
 
 def _source_paths(root: Path) -> list[Path]:
@@ -264,10 +303,10 @@ def _line_guards(text: str, path: str) -> list[tuple[tuple[str, str] | None, ...
                 stack.append(_guard(kind, expression))
             elif kind in {"elif", "else"}:
                 if not stack:
-                    raise InputError(f"unmatched #{kind}: {path}:{line_number}")
+                    raise InputError(f"unmatched preprocessor {kind}: {path}:{line_number}")
                 stack[-1] = _guard(kind, expression) if kind == "elif" else None
             elif not stack:
-                raise InputError(f"unmatched #endif: {path}:{line_number}")
+                raise InputError(f"unmatched preprocessor endif: {path}:{line_number}")
             else:
                 stack.pop()
         guards.append(tuple(stack))
@@ -306,9 +345,10 @@ def _find_gaps(
     ownership: dict[str, set[str]],
     sources: dict[str, str],
     declarations: dict[str, list[str]],
-    conditionals: dict[str, list[str]],
+    conditionals: list[tuple[frozenset[str], list[str]]],
     avformat_names: set[str],
 ) -> tuple[list[Gap], int]:
+    """Return undeclared or unlinked libraries per filter and the call count."""
     gaps = []
     call_count = 0
     for name, paths in sorted(ownership.items()):
@@ -318,7 +358,8 @@ def _find_gaps(
                 by_library[call.library].append(call)
                 call_count += 1
         declared = _closure([f"{name}_filter"], declarations)
-        linked = _closure(conditionals.get(name, []), declarations)
+        edges = [lib for symbols, libs in conditionals if symbols <= declared for lib in libs]
+        linked = _closure(edges, declarations)
         for library, calls in sorted(by_library.items()):
             if library not in declared or library not in linked:
                 gaps.append(Gap(name, library, calls[0], library in declared, library in linked))
@@ -415,13 +456,39 @@ def _report(
         )
         excepted += int(live)
         print(
-            f"| {gap.filter_name} | {gap.site.path}:{gap.site.line} ({gap.site.symbol}) | "
+            f"| {gap.filter_name} | {gap.site} | "
             f"lib{gap.library} | {'yes' if gap.declared else 'no'} | "
             f"{'yes' if gap.linked else 'no'} | {verdict} |"
         )
     print(f"filters={filters} calls={calls} gaps={len(gaps)} excepted={excepted}")
     _report_exception_errors(expired, stale)
     return int(excepted != len(gaps) or bool(expired) or bool(stale))
+
+
+def _findings(gaps: list[Gap], exceptions: list[ExceptionEntry], today: date) -> list[str]:
+    """Return one line per gap without a live exception and per stale exception."""
+    entries = {(entry.filter_name, entry.library): entry for entry in exceptions}
+    lines = []
+    for gap in gaps:
+        entry = entries.pop((gap.filter_name, gap.library), None)
+        if entry is not None and entry.expires >= today:
+            continue
+        kind = f"exception expired {entry.expires.isoformat()}" if entry else "new gap"
+        lines.append(f"{gap.filter_name} lib{gap.library}: {kind}, {gap.site}")
+    lines.extend(
+        f"{entry.filter_name} lib{entry.library}: stale exception, no such gap"
+        for entry in entries.values()
+    )
+    return lines
+
+
+def _write_warn_file(path: Path, lines: list[str]) -> None:
+    """Write the findings to a new file; an existing path is an input error."""
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.writelines(f"{line}\n" for line in lines)
+    except OSError as error:
+        raise InputError(f"cannot write --warn-file {path}: {error}") from error
 
 
 def _report_exception_errors(expired: list[ExceptionEntry], stale: list[ExceptionEntry]) -> None:
@@ -435,8 +502,10 @@ def _report_exception_errors(expired: list[ExceptionEntry], stale: list[Exceptio
         print(f"stale exception: {entry.filter_name} lib{entry.library}", file=sys.stderr)
 
 
-def _scan(root: Path, exceptions: list[ExceptionEntry], today: date) -> int:
-    budget = ReadBudget()
+def _scan(root: Path, exceptions: list[ExceptionEntry], today: date, warn_file: Path | None) -> int:
+    if warn_file is not None and os.path.lexists(warn_file):
+        raise InputError(f"--warn-file {warn_file} already exists")
+    budget = ReadBudget(root)
     configure = budget.text(root / "configure")
     registry = budget.text(root / "libavfilter" / "allfilters.c")
     avformat_header = budget.text(root / "libavformat" / "avformat.h")
@@ -444,9 +513,15 @@ def _scan(root: Path, exceptions: list[ExceptionEntry], today: date) -> int:
     object_map = _read_object_map(root, budget)
     sources = _read_sources(root, budget)
     ownership = _filter_sources(registry, declarations, object_map, sources)
+    if not ownership:
+        raise InputError(f"no filters found in {root}")
     avformat_names = set(re.findall(r"\b(av\w+)\s*\(", _clean(avformat_header)))
     gaps, calls = _find_gaps(ownership, sources, declarations, conditionals, avformat_names)
-    return _report(gaps, exceptions, today, len(ownership), calls)
+    status = _report(gaps, exceptions, today, len(ownership), calls)
+    if warn_file is None or not status:
+        return status
+    _write_warn_file(warn_file, _findings(gaps, exceptions, today))
+    return 0
 
 
 def _date_argument(value: str) -> date:
@@ -464,21 +539,28 @@ def _parser() -> argparse.ArgumentParser:
         default=Path(__file__).with_name("filter_lib_deps_exceptions.toml"),
     )
     parser.add_argument("--today", type=_date_argument, default=date.today())
+    parser.add_argument(
+        "--warn-file",
+        type=Path,
+        metavar="PATH",
+        help="write findings to new file PATH and exit 0; without findings PATH is not created",
+    )
     parser.add_argument("tree", type=Path)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Scan one FFmpeg tree and return 0, 1 for gaps, or 2 for input errors."""
+    """Scan one tree; return 0, 1 for findings without --warn-file, or 2 for input errors."""
     try:
         arguments = _parser().parse_args(argv)
     except SystemExit as error:
         return int(error.code)
     try:
         exceptions = _read_exceptions(arguments.exceptions)
-        return _scan(arguments.tree, exceptions, arguments.today)
-    except InputError as error:
-        print(f"filter-lib-deps: {error}", file=sys.stderr)
+        return _scan(arguments.tree, exceptions, arguments.today, arguments.warn_file)
+    except (InputError, OSError, RecursionError) as error:
+        # Listing a very deep tree raises the last two before Python 3.12.
+        print(f"filter-lib-deps: {_printable(str(error))}", file=sys.stderr)
         return 2
 
 

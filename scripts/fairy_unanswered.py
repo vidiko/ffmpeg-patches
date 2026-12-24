@@ -15,8 +15,9 @@ import urllib.request
 
 try:
     import forge_settings
+    import series
 except ModuleNotFoundError:
-    from scripts import forge_settings
+    from scripts import forge_settings, series
 
 PAGE_CACHE = {}
 REQUEST_TIMEOUT_S = 30
@@ -81,16 +82,26 @@ def discover_page_size():
 
 
 def get(path):
-    """Decode an API GET with a deadline and allow-listed initial and redirect URLs."""
+    """Decode an API GET with a timeout and allow-listed initial and redirect URLs."""
     url = path if urllib.parse.urlsplit(path).scheme else api_url() + path
     check_url(url)
     with OPENER.open(url, timeout=REQUEST_TIMEOUT_S) as r:
-        return json.load(r)
+        return json.load(r, object_pairs_hook=series.refuse_duplicates)
 
 
-def paginated(path, max_pages=1000, older="entries"):
-    """Read bounded pages, warning if the last permitted page is full."""
-    result = []
+class IncompleteListing(RuntimeError):
+    """Report a page limit reached before an empty page."""
+
+
+class _Listing(list):
+    """Keep the nonempty page count when the server returns short pages."""
+
+    nonempty_pages: int
+
+
+def paginated(path, max_pages=1000, older="entries", *, until_empty: bool = False):
+    """Stop at a short page by default or require an empty page within the limit."""
+    result = _Listing() if until_empty else []
     page_size = discover_page_size()
     separator = "&" if "?" in path else "?"
     for page in range(1, max_pages + 1):
@@ -98,8 +109,13 @@ def paginated(path, max_pages=1000, older="entries"):
         if not isinstance(batch, list):
             raise ValueError(f"expected a list from {path}")
         result.extend(batch)
-        if len(batch) < page_size:
+        if until_empty and not batch:
+            result.nonempty_pages = page - 1
             return result
+        if not until_empty and len(batch) < page_size:
+            return result
+    if until_empty:
+        raise IncompleteListing(f"{path} returned no empty page in {max_pages} pages")
     print(
         f"warning: older {older} were not read; {path} reached {max_pages} full pages",
         file=sys.stderr,

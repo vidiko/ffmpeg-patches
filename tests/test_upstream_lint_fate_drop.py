@@ -65,14 +65,16 @@ class RecordTest(unittest.TestCase):
 
     def test_probe_and_framecrc_records_are_read(self) -> None:
         """ffprobe pts= records and framecrc stream 0 records give their pts in order."""
-        self.assertEqual(upstream_lint_fate_drop.record_pts(probe_ref(1, 2)), [1, 2])
+        self.assertEqual(upstream_lint_fate_drop.record_streams(probe_ref(1, 2)), [[1, 2]])
         crc = HEADER + CRC.format(0, 0, 1) + CRC.format(3, 3, 2)
-        self.assertEqual(upstream_lint_fate_drop.record_pts(crc), [0, 3])
+        self.assertEqual(upstream_lint_fate_drop.record_streams(crc), [[0, 3]])
+        reordered = HEADER + "".join(CRC.format(pts, pts, 1) for pts in (0, 3, 1, 2))
+        self.assertEqual(upstream_lint_fate_drop.record_streams(reordered), [[0, 1, 2, 3]])
 
     def test_headers_other_streams_and_text_give_no_record(self) -> None:
         """Header lines, stream 1 records and free text are not frame records."""
         text = HEADER + "1, 0, 0, 1024, 4096, 0x3\nnpts=4\nframe pts=5 kept\n"
-        self.assertEqual(upstream_lint_fate_drop.record_pts(text), [])
+        self.assertEqual(upstream_lint_fate_drop.record_streams(text), [])
 
     def test_kept_after_drop_needs_a_late_first_frame_or_a_gap(self) -> None:
         """A first pts above 0 or a pts gap shows a kept frame after a dropped one."""
@@ -91,7 +93,7 @@ class RecordTest(unittest.TestCase):
         bound = upstream_lint_fate_drop.MAX_RECORD_LINES
         over = probe_ref(*range(bound), bound + 1)
         for check in (
-            upstream_lint_fate_drop.record_pts,
+            upstream_lint_fate_drop.record_streams,
             lambda text: upstream_lint_fate_drop.findings(
                 {"a-discard": text}, FindingsTest.COMMANDS
             ),
@@ -105,7 +107,7 @@ class RecordTest(unittest.TestCase):
         """A reference of exactly MAX_RECORD_LINES lines keeps its gap at the last record."""
         bound = upstream_lint_fate_drop.MAX_RECORD_LINES
         try:
-            pts = upstream_lint_fate_drop.record_pts(probe_ref(*range(bound - 1), bound))
+            (pts,) = upstream_lint_fate_drop.record_streams(probe_ref(*range(bound - 1), bound))
         except ValueError as error:
             self.fail(f"a reference of exactly {bound} lines was refused: {error}")
         else:
@@ -131,13 +133,97 @@ class RecordTest(unittest.TestCase):
                 self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
 
     def test_drop_mode_reads_quoted_values(self) -> None:
-        """Quoted on values count; quoted off values and mismatched quotes do not."""
+        """Quoted on values count, quoted off values do not, and an open quote is an error."""
         for command in ("\"x,find_rect=discard='1'\"", "drop='on'", 'a:discard="true":b'):
             with self.subTest(command=command):
                 self.assertTrue(upstream_lint_fate_drop.drop_mode([command]))
-        for command in ("discard='0'", "drop='off'", "discard='1\"", "discard='1"):
+        for command in ("discard='0'", "drop='off'"):
             with self.subTest(command=command):
                 self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
+        for command in ("discard='1\"", "discard='1"):
+            with self.subTest(command=command), self.assertRaises(ValueError) as caught:
+                upstream_lint_fate_drop.drop_mode([command])
+            self.assertIn("cannot split the command into words", str(caught.exception))
+
+    def test_drop_mode_follows_the_quoting_of_filter_strings(self) -> None:
+        """Quoted or escaped separators stay in a value; option strings split at blanks."""
+        for command in (
+            "framecrc -i a.nut -vf \"movie='a\\\\:drop=1',scale\"",
+            "framecrc -i a.nut -vf 'movie=a\\\\:drop=1'",
+            "framecrc -metadata drop=1 -metadata:s:v discard=1 -i a.nut",
+            "framecrc -i a.nut -vf 'movie=a.nut:comment=drop=1'",
+            'transcode wav a.wav nut "-i x:drop=1 -c copy"',
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
+        for command in (
+            'transcode wav a.wav nut "-c copy -bsf:v noise=amount=-1:drop=1"',
+            'transcode wav a.wav nut "-bsf:v noise=drop=1 -c copy"',
+            "framecrc -i a.nut -vf \"movie='a:b':drop=1,scale\"",
+            "framecrc -i a.nut -vf \"find_rect='object=o.pgm:drop=1',scale\"",
+            "framecrc -i a.nut -vf 'movie=a\\:drop=1'",
+            'framecrc -i a.nut -filter_complex "[0:v]find_rect=drop=enable[x]"',
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(upstream_lint_fate_drop.drop_mode([command]))
+        self.assertFalse(
+            upstream_lint_fate_drop.drop_mode(['transcode a b "-bsf:v noise=drop=-4"'])
+        )
+
+    def test_quoted_input_name_is_no_option(self) -> None:
+        """A quoted input name holding drop=1 enables nothing."""
+        for command in ('framecrc -i "drop=1"', "framecrc -i 'a b:drop=1' -c copy"):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
+
+    def test_lavfi_input_is_a_filter_graph(self) -> None:
+        """The word after -i is a graph after -f lavfi, and a file for the next input."""
+        graph = 'framecrc -f lavfi -i "color=black,find_rect=o.pgm:drop=1"'
+        self.assertTrue(upstream_lint_fate_drop.drop_mode([graph]))
+        unread = "\ue000\ue003DURATION\ue001"
+        for command in (
+            "framecrc -f lavfi -i color -i x:drop=1",
+            "framecrc -f nut -i x:drop=1",
+            f"framecrc -f lavfi -t {unread} -i color",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
+        with self.assertRaisesRegex(ValueError, "cannot tell whether"):
+            upstream_lint_fate_drop.drop_mode([f"run ffprobe -f lavfi color,find_rect=o{unread}"])
+
+    def test_streams_are_judged_apart(self) -> None:
+        """Two streams that each run without a gap do not make one gap together."""
+        mixed = "".join(
+            f"packet|codec_type={kind}|stream_index={index}|pts={pts}|dts={pts}\n"
+            for kind, index, pts in (
+                ("video", 0, 0),
+                ("audio", 1, 0),
+                ("video", 0, 512),
+                ("audio", 1, 1024),
+            )
+        )
+        streams = upstream_lint_fate_drop.record_streams(mixed)
+        self.assertEqual(streams, [[0, 512], [0, 1024]])
+        self.assertFalse(any(map(upstream_lint_fate_drop.keeps_after_drop, streams)))
+        gap = "".join(f"[FRAME]\nstream_index=1\npts={pts}\n[/FRAME]\n" for pts in (0, 1, 3))
+        self.assertEqual(upstream_lint_fate_drop.record_streams(gap), [[0, 1, 3]])
+        sections = "".join(
+            f"[PACKET]\nstream_index={index}\npts={pts}\n[/PACKET]\n"
+            for index, pts in ((0, 0), (1, 1), (0, 2), (1, 5))
+        )
+        self.assertEqual(upstream_lint_fate_drop.record_streams(sections), [[0, 2], [1, 5]])
+
+    def test_mixed_records_without_a_stream_are_no_evidence(self) -> None:
+        """Records of two media types, or whose pts go back, name no single stream."""
+        for text in (
+            "frame|media_type=video|pts=0\nframe|media_type=video|pts=1\nframe|media_type=audio|pts=3",
+            probe_ref(0, 0, 2),
+            probe_ref(2, 1),
+            f"stream_index=0|pts=0\n{probe_ref(2)}",
+        ):
+            with self.subTest(text=text):
+                streams = upstream_lint_fate_drop.record_streams(text)
+                self.assertFalse(any(map(upstream_lint_fate_drop.keeps_after_drop, streams)))
 
     def test_drop_mode_ignores_option_text_in_file_names(self) -> None:
         """Input names holding drop=1 or drop=0 enable nothing; a real option beside one does."""
@@ -286,6 +372,90 @@ class FateDropStepTest(unittest.TestCase):
         else:
             self.assertEqual(result.rc, 2, result.output)
             self.assertIn(f"over the {bound}-line bound", result.output)
+
+    def variable_step(self, assignments: str, options: str) -> upstream_lint.Step:
+        """Run the step on one new framecrc test whose options come from make variables."""
+        self.write(MAK, METADATA + assignments + framecrc("x", options))
+        self.write(f"{REF}x", HEADER)
+        return self.step(self.base, self.commit("fate/filter-video: add a find_rect test"))
+
+    def test_option_value_from_a_make_variable_is_read(self) -> None:
+        """A value or a whole option from one plain variable is judged as if written out."""
+        for assignments, options, code in (
+            ("DISCARD = 1\n", ":discard=$(DISCARD)", 1),
+            ("DISCARD = 0\n", ":discard=$(DISCARD)", 0),
+            ("ON = 1\nOPTS := :discard=$(ON)\n", "${OPTS}", 1),
+            ("fate-filter-find_rect-%: D = 1\nD = 0\n", ":discard=$(D)", 1),
+            ("fate-other: D = 1\nD = 0\n", ":discard=$(D)", 0),
+        ):
+            with self.subTest(assignments=assignments):
+                result = self.variable_step(assignments, options)
+                self.assertEqual(result.rc, code, result.output)
+
+    def test_option_from_an_unread_variable_is_rc_2(self) -> None:
+        """A variable without one plain value that can switch drop mode on is an error."""
+        for assignments, options in (
+            ("", ":discard=$(DISCARD)"),
+            ("DISCARD = 1\nDISCARD = 0\n", ":discard=$(DISCARD)"),
+            ("DISCARD =\nDISCARD += 1\n", ":discard=$(DISCARD)"),
+            ("DISCARD += 1\n", ":discard=$(DISCARD)"),
+            ("$(TESTS): D = 0\nD = 1\n", ":discard=$(D)"),
+            ("OPTS =\nOPTS = :discard=1\n", "$(OPTS)"),
+            ("", "$(OPTS)"),
+            ("ON = 1\n", ":discard=$(if $(ON),1,0)"),
+            ("DISCARD+=1\n", ":discard=$(DISCARD)"),
+            ("D = 0\nN = D\n$(N) = 1\n", ":discard=$(D)"),
+            ("define OPTS\n:discard=1\nendef\n", "$(call OPTS)"),
+            ("OPTS != cat options\n", "$(OPTS)"),
+            ("", ":xmin=$(shell cat options)"),
+            ("filter = 0\nfilter = :discard=1\n", ":xmin=$(filter)"),
+        ):
+            with self.subTest(assignments=assignments, options=options):
+                result = self.variable_step(assignments, options)
+                self.assertEqual(result.rc, 2, result.output)
+                self.assertIn("cannot tell whether", result.output)
+
+    def test_unread_variable_without_an_option_is_harmless(self) -> None:
+        """Values without a drop option leave the command readable, whichever make picks."""
+        for assignments, options in (
+            ("SIZE = :xmin=1\nSIZE = :xmin=2\n", "$(SIZE)"),
+            ("define SIZE\n:xmin=1\nendef\ndefine T\n:discard=1\nendef\n", "$(SIZE)"),
+            ("SIZE = 1\nS$(E)X = :discard=1\n", ":xmin=$(SIZE)"),
+            ("", ":xmin=$(word 2, $(subst -, ,$(@)))"),
+        ):
+            with self.subTest(assignments=assignments, options=options):
+                result = self.variable_step(assignments, options)
+                self.assertEqual(result.rc, 0, result.output)
+
+    def test_unread_variable_outside_a_graph_counts_only_with_an_option(self) -> None:
+        """Beside the graph a variable matters when a value of it names a drop option."""
+        for assignments, code in (
+            ("", 0),
+            ("OPTS = -vf a=drop=1\nOPTS = -an\n", 2),
+            ("define T\nOPTS = $(1)\nendef\n", 2),
+            ("define OPTS\n-bsf:v noise=drop=1\nendef\n", 2),
+            ("OPTS$(E) = -bsf:v noise=drop=1\n", 2),
+            ("OPTS = $(if $(E),-bsf:v noise=drop=1)\n", 2),
+        ):
+            with self.subTest(assignments=assignments):
+                command = "fate-filter-find_rect-x: CMD = framecrc -i a.nut $(OPTS)\n"
+                self.write(MAK, METADATA + assignments + command)
+                self.write(f"{REF}x", HEADER + CRC.format(0, 0, code))
+                head = self.commit("fate/filter-video: add a find_rect test")
+                result = self.step(self.base, head)
+                self.assertEqual(result.rc, code, result.output)
+
+    def test_endless_and_growing_variables_are_rc_2(self) -> None:
+        """A variable that names itself, or doubles its text, ends in a bounded error."""
+        double = "".join(f"V{i} = $(V{i + 1})$(V{i + 1})\n" for i in range(17)) + "V17 = x\n"
+        for assignments, options, message in (
+            ("LOOP = $(LOOP)\nLOOP2 = a$(LOOP2)\n", "$(LOOP2)", "still expands after"),
+            (double, "$(V0)", "expands over"),
+        ):
+            with self.subTest(message=message):
+                result = self.variable_step(assignments, options)
+                self.assertEqual(result.rc, 2, result.output)
+                self.assertIn(message, result.output)
 
     def test_deleted_drop_reference_is_out_of_scope(self) -> None:
         """Deleting the drop-mode references leaves nothing to check."""

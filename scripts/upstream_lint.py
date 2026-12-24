@@ -318,6 +318,7 @@ from scripts.upstream_lint_fate_drop import findings as _fate_drop_findings  # n
 from scripts.upstream_lint_fate_refs import fate_functions as _fate_functions  # noqa: E402
 from scripts.upstream_lint_fate_refs import findings as _fate_ref_findings  # noqa: E402
 from scripts.upstream_lint_fate_refs import read_files as _fate_read_files  # noqa: E402
+from scripts.upstream_lint_fate_vars import commands as _fate_expanded_commands  # noqa: E402
 
 PRE_COMMIT = "pre-commit"
 ALLOWED_EXECUTABLES = frozenset({"git", "pre-commit", "bash"})
@@ -1687,15 +1688,6 @@ def _fate_makefiles(tree: Path, head: str) -> dict[str, str]:
     return {name: _git(tree, "show", f"{head}:{name}") for name in names}
 
 
-def _fate_commands(tree: Path, head: str) -> dict[str, list[str]]:
-    """Map every literal FATE target at head to the CMD texts of its literal lines."""
-    commands: dict[str, list[str]] = {}
-    for literal in _fate_read_files(_fate_makefiles(tree, head)).literals:
-        for target in literal.targets:
-            commands.setdefault(target, []).append(literal.text)
-    return commands
-
-
 def _fate_run_functions(tree: Path, head: str) -> frozenset[str]:
     """Return the functions tests/fate-run.sh defines at head, none when it is absent."""
     if not _git(tree, "ls-tree", "--name-only", head, "--", "tests/fate-run.sh").strip():
@@ -1726,7 +1718,9 @@ def _fate_drop(tree: Path, base: str, head: str) -> Step:
     prefix = "tests/ref/fate/"
     changed = _changed_paths(tree, base, head, f"{prefix}*", added_or_modified=True)
     names = [path.removeprefix(prefix) for path in changed]
-    commands = _fate_commands(tree, head) if names else {}
+    targets = [f"fate-{name}" for name in names]
+    makefiles = _fate_makefiles(tree, head) if names else {}
+    commands = _fate_expanded_commands(_fate_read_files(makefiles), targets)
     drops = _fate_drop_tests(names, commands)
     if not drops:
         return Step("fate-drop", 0, "no drop-mode FATE reference added or changed")

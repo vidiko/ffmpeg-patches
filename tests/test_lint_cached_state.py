@@ -142,6 +142,13 @@ class Parser:
                 cache = f"pool = {initial}\ndef get(key):\n    obj = Parser()\n    {body}\n"
                 self._check(COUNTER + cache, (5, "_used"))
 
+    def test_filled_constructor_is_no_container(self) -> None:
+        """Only an empty constructor call names a module container."""
+        for initial in ("dict(seed)", "dict(a=1)", "list(*seed)", "dict(**seed)", "deque()"):
+            with self.subTest(initial=initial):
+                cache = f"pool = {initial}\ndef get(key):\n    pool[key] = Parser()\n"
+                self._check(COUNTER + cache)
+
     def test_direct_mutations(self) -> None:
         """Recognize assignments, deletes and every supported mutating method."""
         methods = (

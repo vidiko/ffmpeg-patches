@@ -314,6 +314,7 @@ class Parser:
             "self._used = 0\n        return",
             "with self.lock:\n            self._used = 0",
             "try:\n            return\n        finally:\n            self._used = 0",
+            "try: x()\n        except* E: x()\n        finally: self._used = 0",
             "def zero(): return 0\n        self._used = zero()",
         ):
             with self.subTest(body=body):

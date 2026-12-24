@@ -269,7 +269,7 @@ def _reached(method: Function) -> Iterator[ast.stmt]:
         match statement:
             case ast.With(body=body) | ast.AsyncWith(body=body):
                 pending.extend(body[::-1])
-            case ast.Try(finalbody=[_, *_]):
+            case ast.Try(finalbody=[_, *_]) | ast.TryStar(finalbody=[_, *_]):
                 # The finally body still runs when the rest of the try leaves.
                 if _leaves(*statement.body, *statement.handlers, *statement.orelse):
                     pending.append(ast.Return())

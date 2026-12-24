@@ -94,11 +94,11 @@ def _assignments(nodes: list[ast.AST]) -> Iterator[tuple[ast.expr, ast.expr]]:
 
 def _container(value: ast.expr) -> bool:
     """Recognize displays and empty calls to built-in container constructors."""
-    match value:
-        case ast.Call(func=ast.Name(id=name), args=[], keywords=[]):
-            return name in {"list", "dict", "set"}
-        case _:
-            return isinstance(value, (ast.List, ast.Dict, ast.Set))
+    if isinstance(value, ast.Call):
+        if value.args or value.keywords or not isinstance(value.func, ast.Name):
+            return False
+        return value.func.id in {"list", "dict", "set"}
+    return isinstance(value, (ast.List, ast.Dict, ast.Set))
 
 
 def _decorators(nodes: list[ast.AST]) -> set[str]:

@@ -103,6 +103,23 @@ class DefineValueTest(NameCase):
         linked = "define FATE_T\n$(LIST)\nendef\nLIST = fate-t\n$(FATE_T): CMD = true\n"
         self.refused({MAK: CMD_RUN + linked}, f"{MAK}:6")
 
+    def test_define_ends_only_where_make_ends_it(self) -> None:
+        """A longer word, an indented endef and a # line belong to the body."""
+        for line in ("endef-x", "endef.x", "\tendef", "endef#x", "# x", "x # y"):
+            with self.subTest(line=line):
+                body = f"define FATE_T\n{line}\nfate-t\nendef\n"
+                self.refused({MAK: f"{CMD_RUN}{body}$(FATE_T): CMD = true\n"}, f"{MAK}:6")
+        body = "define FATE_T\n# fate-t\nendef\n"
+        self.refused({MAK: f"{CMD_RUN}{body}$(FATE_T): CMD = true\n"}, f"{MAK}:5")
+
+    def test_inner_words_that_open_no_define(self) -> None:
+        """An indented, longer or modified inner define needs no endef of its own."""
+        for line in ("\tdefine X", "define-x", "override define X"):
+            with self.subTest(line=line):
+                body = f"define FATE_T\n{line}\nendef # end\n"
+                source = f"{body}FATE_U = fate-t\n$(FATE_T): CMD = true\n"
+                self.assertEqual(check({MAK: CMD_RUN + source}), [])
+
     def test_other_define_bodies_are_accepted(self) -> None:
         """A body of another variable, of other tests or after endef does not concern fate-t."""
         for source in (
@@ -148,6 +165,13 @@ class ProgramPathTest(unittest.TestCase):
             for prefix in ("", "$(TARGET_PATH)/"):
                 with self.subTest(path=prefix + path):
                     self.assertFalse(accepted(f"run {prefix}{path} -i x", FUNCTIONS))
+
+    def test_parent_directory_round_references_is_refused(self) -> None:
+        """A reference that is empty on Linux does not hide the two dots."""
+        for path in ("..$(EXESUF)", ".$(EXESUF).", ".${PROGSSUF}.", "$(EXESUF)..", "x/..${EXESUF}"):
+            with self.subTest(path=path):
+                self.assertFalse(accepted(f"run tests/{path}/ffprobe -i x", FUNCTIONS))
+        self.assertTrue(accepted("run tests/x..$(EXESUF) -i x", FUNCTIONS))
 
     def test_dots_inside_a_name_are_accepted(self) -> None:
         """Two dots inside a longer name and a plain argument with .. stay accepted."""

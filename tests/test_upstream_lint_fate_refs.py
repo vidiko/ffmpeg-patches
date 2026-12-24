@@ -757,14 +757,20 @@ class ComputedNameTest(unittest.TestCase):
 class ReaderTest(unittest.TestCase):
     """Read logical lines and literal commands without expanding anything."""
 
+    @staticmethod
+    def lines(source: str) -> list[tuple[int, str]]:
+        """Return the number and text of each logical line of one makefile."""
+        scanned = upstream_lint_fate_refs._scan({MAK_A: source})
+        return [(line.number, line.text) for line in scanned]
+
     def test_continuation_keeps_the_first_line_number(self) -> None:
         """A joined line carries the number of its first physical line."""
-        lines = upstream_lint_fate_refs._logical_lines("a = 1\nb = 2 \\\n  3 \\\n  4\nc = 5\n")
+        lines = self.lines("a = 1\nb = 2 \\\n  3 \\\n  4\nc = 5\n")
         self.assertEqual(lines[:3], [(1, "a = 1"), (2, "b = 2 3 4"), (5, "c = 5")])
 
     def test_comments_escapes_and_double_backslash(self) -> None:
         """A # cuts the line unless a backslash precedes it; two backslashes do not continue."""
-        lines = upstream_lint_fate_refs._logical_lines("a = 1 # c\nb = 2 \\# d\nc \\\\\nd\r\n")
+        lines = self.lines("a = 1 # c\nb = 2 \\# d\nc \\\\\nd\r\n")
         self.assertEqual(lines[:4], [(1, "a = 1"), (2, "b = 2 \\# d"), (3, "c \\\\"), (4, "d")])
 
     def test_literal_lines_keep_every_literal_target_and_line(self) -> None:

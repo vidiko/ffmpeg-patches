@@ -32,8 +32,11 @@ MAKE_DOLLAR = re.compile(
     r"(?:\(\1\)|\{\1\}|\1)|[({])"
 )
 MAKE_PLACEHOLDER = r"(?:\$\([A-Za-z0-9_]+\)|\$\{[A-Za-z0-9_]+\})"
+# A path segment that is .. once every reference in it is empty.
+PARENT_SEGMENT = r"\.".join([rf"{MAKE_PLACEHOLDER}*"] * 3)
 TEST_PROGRAM = re.compile(
-    r"(?!\S*/\.\.(?:/|$))(?:\$(?:\(TARGET_PATH\)|\{TARGET_PATH\})/)?"
+    rf"(?!\S*/{PARENT_SEGMENT}(?:/|$))"
+    r"(?:\$(?:\(TARGET_PATH\)|\{TARGET_PATH\})/)?"
     rf"(?:lib[a-z0-9_]+|tools|tests)/(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})+"
 )
 PLAIN_ARGUMENT = re.compile(rf"(?:[A-Za-z0-9_./=:+,@%-]|{MAKE_PLACEHOLDER})+")
@@ -81,7 +84,9 @@ NAME_WORD = rf"(?:{NESTING}|[A-Za-z0-9_.-])+"
 ASSIGNED_NAME = re.compile(rf"(?<!\$)({NAME_WORD}){ASSIGN}")  # $$2 is shell text
 DEFINED_NAME = re.compile(rf"{MODIFIERS}define[ \t]+({NAME_WORD})")
 HARNESS_VALUE = re.compile(rf"(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})*")
-ENDEF = re.compile(r"endef\b")
+# Inside a define body make reads only these two words, before a blank or the end of a line.
+BODY_DEFINE = re.compile(r"define(?=[ \t]|$)")
+ENDEF = re.compile(r"endef(?=[ \t]|$)")
 MODIFIER_ONLY = re.compile(MODIFIERS)
 MODIFIER_TAIL = re.compile(r"(?:(?:^|\s)(?:override|export|private|unexport))*\s*$")
 ADVICE = (
@@ -219,22 +224,23 @@ class Reading:
     harness: list[tuple[MakeLine, str]]
 
 
-def _logical_lines(text: str) -> list[tuple[int, str]]:
-    """Join backslash continuations, cut comments, keep each first physical line number."""
-    joined: list[tuple[int, str]] = []
-    start, parts = 0, []
+def _logical_lines(text: str) -> list[tuple[int, str, bool]]:
+    """Join backslash continuations; return each first line number, text and leading-tab state."""
+    joined: list[tuple[int, str, bool]] = []
+    start, tab, parts = 0, False, []
     for number, raw in enumerate(text.split("\n"), 1):
         piece = raw.removesuffix("\r")
-        start = start if parts else number
+        if not parts:
+            start, tab = number, piece.startswith("\t")
         if (len(piece) - len(piece.rstrip("\\"))) % 2:
             parts.append(piece[:-1].strip())
             continue
         parts.append(piece.strip())
-        joined.append((start, " ".join(parts)))
+        joined.append((start, " ".join(parts), tab))
         parts = []
     if parts:
-        joined.append((start, " ".join(parts)))
-    return [(number, COMMENT.split(line, 1)[0].strip()) for number, line in joined]
+        joined.append((start, " ".join(parts), tab))
+    return joined
 
 
 def _scan(files: Mapping[str, str]) -> list[MakeLine]:
@@ -242,11 +248,13 @@ def _scan(files: Mapping[str, str]) -> list[MakeLine]:
     lines = []
     for name in sorted(files):
         headers: tuple[str, ...] = ()
-        for number, text in _logical_lines(files[name]):
+        for number, joined, tab in _logical_lines(files[name]):
             inside = headers
-            if inside and ENDEF.match(text):
+            # A define body keeps its # text, and a line with a leading tab never ends it.
+            text = joined if inside else COMMENT.split(joined, 1)[0].strip()
+            if inside and not tab and ENDEF.match(text):
                 headers = headers[:-1]
-            elif DEFINE.match(text):
+            elif DEFINE.match(text) if not inside else not tab and BODY_DEFINE.match(text):
                 headers = inside = (*headers, text)
             lines.append(MakeLine(name, number, text, inside))
     return lines

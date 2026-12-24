@@ -33,7 +33,7 @@ frame size whose sample buffers exceed the device's
 maxStorageBufferRange. A failed initialization, or a failed
 reallocation after a size change, is final.
 
-This is the content of FFmpeg pull request 25879 at head f49edd92f8,
+This is the content of FFmpeg pull request 25879 at head ef7f006b20,
 adapted to n9.1 with one execution context whose busy state is tracked
 by a timeline semaphore. Every frame records on that context, a buffer memory barrier
 makes the
@@ -67,18 +67,19 @@ Signed-off-by: lusoris <lusoris@proton.me>
  libavfilter/hqdn3d_coefs.c                    |   58 +
  libavfilter/hqdn3d_coefs.h                    |   51 +
  libavfilter/tests/.gitignore                  |    1 +
- libavfilter/tests/hqdn3d_vulkan.c             | 1031 +++++++++++++++
+ libavfilter/tests/hqdn3d_vulkan.c             | 1030 +++++++++++++++
  libavfilter/vf_hqdn3d.c                       |   35 +-
- libavfilter/vf_hqdn3d_vulkan.c                | 1106 +++++++++++++++++
+ libavfilter/vf_hqdn3d_vulkan.c                | 1108 +++++++++++++++++
  libavfilter/vulkan/Makefile                   |    2 +
  .../vulkan/hqdn3d_horizontal.comp.glsl        |  161 +++
  libavfilter/vulkan/hqdn3d_vertical.comp.glsl  |  234 ++++
  libavutil/hwcontext_vulkan.c                  |    8 +
- libavutil/vulkan.c                            |    6 +-
- libavutil/vulkan.h                            |    3 +
+ libavutil/vulkan.c                            |   41 +-
+ libavutil/vulkan.h                            |   12 +
+ tests/fate-run.sh                             |    5 +-
  tests/fate/hw.mak                             |    9 +
  tests/ref/fate/filter-hqdn3d-vulkan           |   22 +
- 19 files changed, 2767 insertions(+), 34 deletions(-)
+ 20 files changed, 2807 insertions(+), 44 deletions(-)
  create mode 100644 libavfilter/hqdn3d_coefs.c
  create mode 100644 libavfilter/hqdn3d_coefs.h
  create mode 100644 libavfilter/tests/hqdn3d_vulkan.c
@@ -363,10 +364,10 @@ index 18018055732ff6ee502bca3137d8a814e1deb988..9899b1bf50c7faf4f4a9353ae0d5ca2b
  /integral
 diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..5316a3906e44bd275b4a136a1da566e6e9be1ed1
+index 0000000000000000000000000000000000000000..adcfdb0d1ee34095deeee977f98442351532ee98
 --- /dev/null
 +++ b/libavfilter/tests/hqdn3d_vulkan.c
-@@ -0,0 +1,1031 @@
+@@ -0,0 +1,1030 @@
 +/*
 + * Copyright (c) 2026 Lusoris
 + *
@@ -1029,9 +1030,9 @@ index 0000000000000000000000000000000000000000..5316a3906e44bd275b4a136a1da566e6
 +    return err;
 +}
 +
-+/* Frame 0 has a black first column. Frames 1 and 2 use the p012 maximum.
-+ * hqdn3d on yuv420p12le gives 4096 in both, beyond the p012 range.
-+ * Print each output frame's min and max samples and the OR of the low 4 bits. */
++/* Frame 0 starts each luma and Cb row at zero. Cr stays at maximum
++ * so the first Cb/Cr pair exposes a channel swap. Frames 1 and 2 use
++ * maximum input throughout and exercise the P012 output clamp. */
 +static int run_f4_step(AVBufferRef *vk_device_ref)
 +{
 +    AVBufferRef *frames_ref = NULL;
@@ -1081,7 +1082,7 @@ index 0000000000000000000000000000000000000000..5316a3906e44bd275b4a136a1da566e6
 +        for (int y = 0; y < 48; y++) {
 +            uint16_t *dst = (uint16_t *)(sw_f->data[1] + y * sw_f->linesize[1]);
 +            for (int x = 0; x < 160; x++)
-+                dst[x] = (n == 0 && x < 2) ? 0 : 0xFFF0;
++                dst[x] = (n == 0 && x == 0) ? 0 : 0xFFF0;
 +        }
 +
 +        sw_f->pts = n;
@@ -1127,7 +1128,9 @@ index 0000000000000000000000000000000000000000..5316a3906e44bd275b4a136a1da566e6
 +            }
 +        }
 +
-+        printf("p012 %d min %u max %u low %u\n", n, min_val, max_val, low_or);
++        const uint16_t *uv = (const uint16_t *)sw_out->data[1];
++        printf("p012 %d min %u max %u low %u uv %u %u\n",
++               n, min_val, max_val, low_or, (unsigned)uv[0], (unsigned)uv[1]);
 +        fflush(stdout);
 +        av_frame_unref(sw_out);
 +    }
@@ -1280,14 +1283,10 @@ index 0000000000000000000000000000000000000000..5316a3906e44bd275b4a136a1da566e6
 +    av_buffer_unref(&t->vk_device_ref);
 +}
 +
-+/* Initialize Vulkan hardware device, upload frames contexts for each test bucket, and graphs. */
-+static int setup_all(const char *dev_idx, ResetTest *t)
++/* Initialize upload frames contexts for each test bucket, and graphs, on the opened device. */
++static int setup_all(ResetTest *t)
 +{
 +    int err;
-+
-+    err = av_hwdevice_ctx_create(&t->vk_device_ref, AV_HWDEVICE_TYPE_VULKAN, dev_idx, NULL, 0);
-+    if (err < 0)
-+        return err;
 +
 +    err = create_vk_frames_ctx(t->vk_device_ref, 128, 72, AV_PIX_FMT_YUV420P, &t->upload_ctxs[0]);
 +    if (err < 0)
@@ -1342,13 +1341,14 @@ index 0000000000000000000000000000000000000000..5316a3906e44bd275b4a136a1da566e6
 +    if (argc > arg)
 +        dev_idx = (strncmp(argv[arg], "vk:", 3) == 0) ? argv[arg] + 3 : argv[arg];
 +    av_log_set_level(AV_LOG_ERROR);
++    err = av_hwdevice_ctx_create(&t.vk_device_ref, AV_HWDEVICE_TYPE_VULKAN, dev_idx, NULL, 0);
++    if (err < 0)
++        goto end;
 +    if (device_only) {
-+        err = av_hwdevice_ctx_create(&t.vk_device_ref, AV_HWDEVICE_TYPE_VULKAN, dev_idx, NULL, 0);
-+        if (err >= 0)
-+            err = run_dev_step(t.vk_device_ref, dev_idx, &t.diffs);
++        err = run_dev_step(t.vk_device_ref, dev_idx, &t.diffs);
 +        goto end;
 +    }
-+    err = setup_all(dev_idx, &t);
++    err = setup_all(&t);
 +    if (err < 0) {
 +        fprintf(stderr, "Setup failed: %s (%d)\n", err_to_name(err), err);
 +        cleanup_all(&t);
@@ -1465,10 +1465,10 @@ index e5c73d350d5b1beae9f1d87cd77bc3ecc807ff6c..328eddf9916de5675cd55cd0bfa8538b
  static int config_input(AVFilterLink *inlink)
 diff --git a/libavfilter/vf_hqdn3d_vulkan.c b/libavfilter/vf_hqdn3d_vulkan.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..5b5af4719c45f8665de8f9dfe288d2cbc0ba9856
+index 0000000000000000000000000000000000000000..8f26f31b211a102538919d6155457b9d17ab5dde
 --- /dev/null
 +++ b/libavfilter/vf_hqdn3d_vulkan.c
-@@ -0,0 +1,1106 @@
+@@ -0,0 +1,1108 @@
 +/*
 + * Copyright (c) 2003 Daniel Moreno <comac AT comac DOT darktech DOT org>
 + * Copyright (c) 2010 Baptiste Coudurier
@@ -2361,10 +2361,12 @@ index 0000000000000000000000000000000000000000..5b5af4719c45f8665de8f9dfe288d2cb
 +    if (err < 0)
 +        return err;
 +
-+    err = ff_vk_create_imageviews(vkctx, exec, in_views, in, FF_VK_REP_UINT);
++    err = ff_vk_create_imageviews_with_usage(vkctx, exec, in_views, in, FF_VK_REP_UINT,
++                                               VK_IMAGE_USAGE_STORAGE_BIT);
 +    if (err < 0)
 +        return err;
-+    err = ff_vk_create_imageviews(vkctx, exec, out_views, out, FF_VK_REP_UINT);
++    err = ff_vk_create_imageviews_with_usage(vkctx, exec, out_views, out, FF_VK_REP_UINT,
++                                               VK_IMAGE_USAGE_STORAGE_BIT);
 +    if (err < 0)
 +        return err;
 +
@@ -3029,7 +3031,7 @@ index eaddf7a28db63cf69eb5fbc3c893d4c75e6336fb..e3023cf2d292c31941c590d056f30a74
  {
      int err;
 diff --git a/libavutil/vulkan.c b/libavutil/vulkan.c
-index 361b17ef65c8eb60df7339b92fce764b6ce419b0..e4b9b7b7e27d34f7bbe57a5732d420b6e118a85e 100644
+index 361b17ef65c8eb60df7339b92fce764b6ce419b0..8f5e1e1633c8ad8d7921654eea5c90fef44bff6d 100644
 --- a/libavutil/vulkan.c
 +++ b/libavutil/vulkan.c
 @@ -2111,7 +2111,8 @@ int ff_vk_create_imageview(FFVulkanContext *s,
@@ -3042,9 +3044,27 @@ index 361b17ef65c8eb60df7339b92fce764b6ce419b0..e4b9b7b7e27d34f7bbe57a5732d420b6
      };
      VkImageViewCreateInfo view_create_info = {
          .sType      = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-@@ -2166,7 +2167,8 @@ int ff_vk_create_imageviews_fmt(FFVulkanContext *s, FFVkExecContext *e,
+@@ -2146,10 +2147,10 @@ int ff_vk_create_imageview(FFVulkanContext *s,
+     return 0;
+ }
+ 
+-int ff_vk_create_imageviews_fmt(FFVulkanContext *s, FFVkExecContext *e,
+-                                VkImageView views[AV_NUM_DATA_POINTERS],
+-                                AVFrame *f,
+-                                const VkFormat fmts[AV_NUM_DATA_POINTERS])
++static int create_imageviews_fmt(FFVulkanContext *s, FFVkExecContext *e,
++                                 VkImageView views[AV_NUM_DATA_POINTERS],
++                                 AVFrame *f, const VkFormat fmts[AV_NUM_DATA_POINTERS],
++                                 VkImageUsageFlags usage_mask)
+ {
+     int err = 0;
+     VkResult ret;
+@@ -2164,9 +2165,10 @@ int ff_vk_create_imageviews_fmt(FFVulkanContext *s, FFVkExecContext *e,
+     for (int i = 0; i < nb_planes; i++) {
+         VkImageViewUsageCreateInfo view_usage_info = {
              .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
-             .usage = vkfc->usage &
+-            .usage = vkfc->usage &
++            .usage = vkfc->usage & usage_mask &
                       (~(VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR |
 -                        VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR)),
 +                        VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR |
@@ -3052,8 +3072,47 @@ index 361b17ef65c8eb60df7339b92fce764b6ce419b0..e4b9b7b7e27d34f7bbe57a5732d420b6
          };
          VkImageViewCreateInfo view_create_info = {
              .sType      = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+@@ -2208,9 +2210,18 @@ fail:
+     return err;
+ }
+ 
+-int ff_vk_create_imageviews(FFVulkanContext *s, FFVkExecContext *e,
+-                            VkImageView views[AV_NUM_DATA_POINTERS],
+-                            AVFrame *f, enum FFVkShaderRepFormat rep_fmt)
++int ff_vk_create_imageviews_fmt(FFVulkanContext *s, FFVkExecContext *e,
++                                VkImageView views[AV_NUM_DATA_POINTERS],
++                                AVFrame *f,
++                                const VkFormat fmts[AV_NUM_DATA_POINTERS])
++{
++    return create_imageviews_fmt(s, e, views, f, fmts, ~(VkImageUsageFlags)0);
++}
++
++int ff_vk_create_imageviews_with_usage(FFVulkanContext *s, FFVkExecContext *e,
++                                       VkImageView views[AV_NUM_DATA_POINTERS],
++                                       AVFrame *f, enum FFVkShaderRepFormat rep_fmt,
++                                       VkImageUsageFlags usage_mask)
+ {
+     AVHWFramesContext *hwfc = (AVHWFramesContext *)f->hw_frames_ctx->data;
+     const VkFormat *rep_fmts = av_vkfmt_from_pixfmt(hwfc->sw_format);
+@@ -2227,7 +2238,15 @@ int ff_vk_create_imageviews(FFVulkanContext *s, FFVkExecContext *e,
+         }
+     }
+ 
+-    return ff_vk_create_imageviews_fmt(s, e, views, f, fmts);
++    return create_imageviews_fmt(s, e, views, f, fmts, usage_mask);
++}
++
++int ff_vk_create_imageviews(FFVulkanContext *s, FFVkExecContext *e,
++                            VkImageView views[AV_NUM_DATA_POINTERS],
++                            AVFrame *f, enum FFVkShaderRepFormat rep_fmt)
++{
++    return ff_vk_create_imageviews_with_usage(s, e, views, f, rep_fmt,
++                                              ~(VkImageUsageFlags)0);
+ }
+ 
+ void ff_vk_frame_barrier(FFVulkanContext *s, FFVkExecContext *e,
 diff --git a/libavutil/vulkan.h b/libavutil/vulkan.h
-index 1b92e6a4b2e0e0e3734b9068213438511b3e1628..304b953d8a71b6c15cf893523f8d47e6fd0d3814 100644
+index 1b92e6a4b2e0e0e3734b9068213438511b3e1628..49e453579a9dd639568579d85b1c2eb2f275236d 100644
 --- a/libavutil/vulkan.h
 +++ b/libavutil/vulkan.h
 @@ -551,6 +551,9 @@ int ff_vk_exec_mirror_sem_value(FFVulkanContext *s, FFVkExecContext *e,
@@ -3066,8 +3125,47 @@ index 1b92e6a4b2e0e0e3734b9068213438511b3e1628..304b953d8a71b6c15cf893523f8d47e6
  /**
   * Create a single imageview for a given plane.
   */
+@@ -582,6 +585,15 @@ int ff_vk_create_imageviews(FFVulkanContext *s, FFVkExecContext *e,
+                             VkImageView views[AV_NUM_DATA_POINTERS],
+                             AVFrame *f, enum FFVkShaderRepFormat rep_fmt);
+ 
++/**
++ * Same as ff_vk_create_imageviews(), with view usage restricted to the given
++ * mask. The mask must retain at least one usable image usage bit.
++ */
++int ff_vk_create_imageviews_with_usage(FFVulkanContext *s, FFVkExecContext *e,
++                                       VkImageView views[AV_NUM_DATA_POINTERS],
++                                       AVFrame *f, enum FFVkShaderRepFormat rep_fmt,
++                                       VkImageUsageFlags usage_mask);
++
+ /**
+  * Same as ff_vk_create_imageviews(), but with an explicit view format for
+  * each plane, which must be compatible with the format of the image.
+diff --git a/tests/fate-run.sh b/tests/fate-run.sh
+index e79b16c7c693216aaed2668bba21a7d16bd1ce78..ea5292b3be3bc72aefd55e700e6a68d3fa76601b 100755
+--- a/tests/fate-run.sh
++++ b/tests/fate-run.sh
+@@ -812,7 +812,7 @@ if [ $err -gt 128 ]; then
+     test "${sig}" = "${sig%[!A-Za-z]*}" || unset sig
+ fi
+ 
+-if test -e "$ref" || test $cmp = "oneline" || test $cmp = "null" || test $cmp = "grep" ; then
++if test -e "$ref" || test $cmp = "oneline" || test $cmp = "null" || test $cmp = "grep" || test $cmp = "grep-extended"; then
+     case $cmp in
+         diff)   diff -u -b "$ref" "$outfile"            >$cmpfile ;;
+         rawdiff)diff -u    "$ref" "$outfile"            >$cmpfile ;;
+@@ -820,6 +820,9 @@ if test -e "$ref" || test $cmp = "oneline" || test $cmp = "null" || test $cmp =
+         stddev) stddev     "$ref" "$outfile"            >$cmpfile ;;
+         oneline)oneline    "$ref" "$outfile"            >$cmpfile ;;
+         grep)   grep       "$ref" "$errfile"            >$cmpfile ;;
++        grep-extended)
++                gen=no
++                grep -E "$ref" "$errfile"            >$cmpfile ;;
+         null)   cat               "$outfile"            >$cmpfile ;;
+     esac
+     cmperr=$?
 diff --git a/tests/fate/hw.mak b/tests/fate/hw.mak
-index 3f50ec73f42e365fa4cd8511dc0efa99247b7428..f49d87c4f352bbccf277a6aaf261f96fc2f41a9a 100644
+index 3f50ec73f42e365fa4cd8511dc0efa99247b7428..7d8a06d9a8d23626394c2439557a8f4447c642cb 100644
 --- a/tests/fate/hw.mak
 +++ b/tests/fate/hw.mak
 @@ -9,4 +9,13 @@ fate-hwcontext-cuda: CMD = run libavutil/tests/hwcontext_cuda$(EXESUF)
@@ -3080,13 +3178,13 @@ index 3f50ec73f42e365fa4cd8511dc0efa99247b7428..f49d87c4f352bbccf277a6aaf261f96f
 +
 +fate-filter-hqdn3d-vulkan-device: libavfilter/tests/hqdn3d_vulkan$(EXESUF)
 +fate-filter-hqdn3d-vulkan-device: CMD = run libavfilter/tests/hqdn3d_vulkan$(EXESUF) --device-only 1>&2
-+fate-filter-hqdn3d-vulkan-device: CMP = grep
-+fate-filter-hqdn3d-vulkan-device: REF = ^dev 160 96 yuv420p \(refused EINVAL\|skipped\)$$
++fate-filter-hqdn3d-vulkan-device: CMP = grep-extended
++fate-filter-hqdn3d-vulkan-device: REF = ^dev 160 96 yuv420p (refused EINVAL|skipped)[[:space:]]*$$
 +
  FATE_HW-$(CONFIG_AVUTIL) += $(FATE_HWCONTEXT)
 diff --git a/tests/ref/fate/filter-hqdn3d-vulkan b/tests/ref/fate/filter-hqdn3d-vulkan
 new file mode 100644
-index 0000000000000000000000000000000000000000..fbd5e71c796b405108931ca2fdaab51b1c68787a
+index 0000000000000000000000000000000000000000..aac23b950669d93fedfb3eb5118389f68131be15
 --- /dev/null
 +++ b/tests/ref/fate/filter-hqdn3d-vulkan
 @@ -0,0 +1,22 @@
@@ -3106,9 +3204,9 @@ index 0000000000000000000000000000000000000000..fbd5e71c796b405108931ca2fdaab51b
 +12 160 96 yuv420p10 refused EINVAL
 +13 160 96 yuv444p refused EINVAL
 +f1 160 96 yuv444p refused EINVAL
-+p012 0 min 0 max 65520 low 0
-+p012 1 min 65520 max 65520 low 0
-+p012 2 min 65520 max 65520 low 0
++p012 0 min 0 max 65520 low 0 uv 0 65520
++p012 1 min 65520 max 65520 low 0 uv 65520 65520
++p012 2 min 65520 max 65520 low 0 uv 65520 65520
 +neg 0 2 2 same luma 0 0 0 0
 +neg 1 2 2 same luma 4095 4095 65535 0
 +upper 0 2 2 same luma 1000 1022 1000 1021

@@ -127,13 +127,12 @@ classDef step fill:#111a35,stroke:#3b82f6,stroke-width:2px,color:#e2e8f0
 | `upstream-contributions.json` | Upstream pull-request records and states; source of the contributions table |
 | `scripts/series.py` | `check`, `apply`, `export`, the `coverage` and `warnings` gates, the `contributions` table and release `notes` |
 | `scripts/upstream_drift.py` | Compares `upstream-contributions.json` with the FFmpeg forge |
-| `scripts/upstream_conflicts.py` | Lists own open forge pulls whose mergeable flag is false |
+| `scripts/upstream_conflicts.py` | Lists your open forge pulls with merge conflicts or no open manifest row |
 | `scripts/upstream_links.py` | Fills linked upstream issues and related pulls, and checks open pulls for overlaps |
 | `scripts/upstream_links_parse.py` | Parses upstream records, issue references and overlap evidence |
 | `scripts/upstream_links_forge.py` | Fetches forge pages within request and scan limits |
 | `scripts/upstream_links_scan.py` | Plans requests and inspects pull overlap candidates |
 | `scripts/upstream_links_manifest.py` | Fills and atomically publishes contribution manifests |
-| `scripts/upstream_refresh.py` | Fills reported overlaps and writes a contribution manifest patch |
 | `scripts/consumer_stacks.py` | Applies each consumer's patch stack on top of the applied series |
 | `scripts/graph_check.py` | Reports conversion filters FFmpeg inserted on its own into a filtergraph |
 | `scripts/vulkan_validate_run.py` | Runs FFmpeg under Vulkan validation with the open-file limit it needs |
@@ -258,7 +257,7 @@ The checks cover:
 - `python3 scripts/lint_mutable_defaults.py` (also `make lint-mutable-defaults`): Pylint checks Python sources for `dangerous-default-value` (W0102), including defaults bound to identifiers that ruff B006 misses. The script's `PYLINT_VERSION` pins Pylint; it uses that exact version on PATH or fetches it with `uvx`.
 - `python3 scripts/lint_cached_state.py` (also `make lint-cached-state`) flags attributes that cached instances change unless a reset method clears them and code outside the class calls that method.
 - `make comment-blocks` (run by `make verify-all`, via `scripts/comment_blocks.py`) and `python3 scripts/comment_blocks.py range --tree <FFmpeg tree> --base <rev>` for an upstream branch: fails added plain comment blocks over 3 lines and doxygen (`/**`) blocks over 6 lines in upstream-bound patches. A block is a maximal run of consecutive added comment-only lines starting with `//` or `/*` or continuing an open `/* ... */` comment from the same run; licence headers (starting at line 1 or containing `This file is part of FFmpeg` or `SPDX-License-Identifier`) are exempt, and unchanged long comments of existing patches pass until edited.
-- `make filter-deps FILTER_DEPS_TREE=<FFmpeg tree>`: scans filter source calls against configure declarations and conditional library link edges.
+- `make filter-deps FILTER_DEPS_TREE=<FFmpeg tree>`: scans filter source calls against configure declarations and conditional library link edges. The nightly [FFmpeg master workflow](.github/workflows/master.yml) runs the same check with `--warn-file`: a gap, an expired exception or a stale one is a warning there, and only a failure of the check itself is red.
 - inside the series check: every patch with an upstream link has a record
   in `upstream-contributions.json` with a matching state, and the table in
   this file equals the one generated from the records. The check does not
@@ -416,7 +415,7 @@ a device case is skipped, or when a GPU filter leaves the CPU filter's output:
 | Tests | Filters | Bound |
 | --- | --- | --- |
 | `tests/test_hqdn3d_vulkan.py`, `tests/test_hqdn3d_opencl.py` | `hqdn3d_vulkan`, `hqdn3d_opencl` | the samples of `hqdn3d` ([ADR-0004](docs/adr/0004-hqdn3d-on-the-gpu.md)) |
-| `tests/test_tonemap_vulkan.py`, `tests/test_tonemap_opencl.py` | `tonemap_vulkan`, `tonemap_opencl` (0014, 0015, 0017, 0019, 0032) | one 8-bit code value of `tonemap=bt2408_hable`, with and without peak detection; a software conversion after `tonemap_opencl` keeps its output matrix (0014) |
+| `tests/test_tonemap_vulkan.py`, `tests/test_tonemap_opencl.py` | `tonemap_vulkan`, `tonemap_opencl` (0014, 0017, 0019, 0021, 0034) | one 8-bit code value of `tonemap=bt2408_hable`, with and without peak detection; a software conversion after `tonemap_opencl` keeps its output matrix (0014) |
 
 Each test file also holds a planted wrong case that the comparison must refuse.
 
@@ -498,7 +497,7 @@ without a series patch is a change the series does not carry.
 | [24045](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24045) | `master` | merged 2026-08-07 (`63d0237033cc`), in n9.1 | avutil/hwcontext_vulkan: Query export support with the real image flags | none |
 | [24835](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24835) | `master` | merged 2026-10-19 (`fd9a8f25a07b`), in n9.1 | avfilter/vf_tonemap_opencl: zero the peak detection buffer | none |
 | [24970](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24970) | `master` | merged 2026-12-05 (`b4379bc26349`), in no release yet | avutil/vulkan: don't release frames to VK_QUEUE_FAMILY_IGNORED | 0001 |
-| [24973](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24973) | `master` | open | avfilter/vf_libvmaf: fix error paths (frame leak, frame count, uninitialized score, CUDA context) | 0039 |
+| [24973](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24973) | `master` | open | avfilter/vf_libvmaf: fix error paths (frame leak, frame count, uninitialized score, CUDA context) | 0041 |
 | [24974](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24974) | `master` | merged 2026-10-20 (`2a8c6d30b934`), in n9.1 | avcodec/av1dec: remove the coding bias from exported chroma grain params | none |
 | [24975](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24975) | `release/9.0` | merged 2026-10-12 (`7e93014c5bbb`), in n9.0.3 | [release/9.0] hwcontext_vulkan: only originate host image layout transitions from copyable layouts | none |
 | [24977](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24977) | `master` | open | avcodec/vaapi_encode_h265: enable cu_qp_delta for ROI in CQP mode | none |
@@ -526,17 +525,43 @@ without a series patch is a change the series does not carry.
 | [25480](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25480) | `master` | open | tests/checkasm/vvc: fix GCC 14 and 16 -Wstack-usage warnings | none |
 | [25481](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25481) | `master` | open | tests/checkasm: move large scratch buffers to the heap | none |
 | [25483](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25483) | `master` | merged 2026-11-02 (`f675c507e20a`), in no release yet | avcodec/adpcm: fix GCC 14 and 16 unused warnings in single-decoder builds | none |
-| [25533](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25533) | `master` | open | checkasm/snowdsp: Include intmath before public headers | 0033 |
-| [25534](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25534) | `master` | open | avcodec/aom_film_grain: Assume the predicted luma point bound | 0034 |
-| [25535](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25535) | `master` | merged 2026-11-07 (`0706d0ab1fad`), in no release yet | avcodec/vvc/intra_template: bound reference corner extension | 0035 |
-| [25536](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25536) | `master` | open | avcodec/wmalosslessdec: Clear subframe flags as an array | 0036 |
-| [25708](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25708) | `master` | open | avfilter/vf_libvmaf: accept more planar CUDA formats and copy all planes | 0037, 0038 |
+| [25533](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25533) | `master` | open | checkasm/snowdsp: Include intmath before public headers | 0035 |
+| [25534](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25534) | `master` | open | avcodec/aom_film_grain: Assume the predicted luma point bound | 0036 |
+| [25535](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25535) | `master` | merged 2026-11-07 (`0706d0ab1fad`), in no release yet | avcodec/vvc/intra_template: bound reference corner extension | 0037 |
+| [25536](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25536) | `master` | open | avcodec/wmalosslessdec: Clear subframe flags as an array | 0038 |
+| [25611](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25611) | `master` | open | tools/ismindex: check option values and report index write errors | none |
+| [25612](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25612) | `master` | open | avfilter/vf_find_rect: fix allocation and coarse search error paths | none |
+| [25613](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25613) | `master` | open | avfilter/vf_libvmaf: reject unknown log formats | none |
+| [25614](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25614) | `master` | open | avcodec/qsvdec: remove the bias from exported AV1 film grain chroma params | none |
+| [25618](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25618) | `master` | open | avformat/rtsp: check command errors and reject truncated requests | none |
+| [25619](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25619) | `master` | open | avformat/dashenc: propagate playlist and close errors | none |
+| [25620](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25620) | `master` | open | avformat/smoothstreamingenc: propagate fragment header errors | none |
+| [25631](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25631) | `master` | open | avfilter/vf_normalize: fix white and black point scaling | none |
+| [25664](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25664) | `master` | open | avcodec/aom_film_grain: Derive predicted points without residual | none |
+| [25707](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25707) | `master` | merged 2026-12-18 (`0626785fdd1a`), in no release yet | avcodec/vulkan: keep the queue family owner in video barriers | none |
+| [25708](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25708) | `master` | open | avfilter/vf_libvmaf: accept more planar CUDA formats and copy all planes | 0039, 0040 |
+| [25710](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25710) | `master` | open | avcodec/qsvdec: export the film grain chroma subsampling | none |
+| [25712](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25712) | `master` | open | avfilter/vf_libvmaf: report a failed log write | none |
+| [25713](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25713) | `master` | open | avformat/tests: add an RTSP command serialization test | none |
+| [25714](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25714) | `master` | open | avformat/rtsp: invalidate the control connection after a failed write | none |
+| [25719](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25719) | `master` | open | avcodec/aom_film_grain: Fix two AFGS1 field misalignments | none |
+| [25724](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25724) | `master` | open | fate/filter-video: add find_rect tests | none |
+| [25725](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25725) | `master` | open | avfilter/vf_find_rect: replicate the right edge when downscaling | none |
+| [25726](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25726) | `master` | open | avformat/rtsp: check three unchecked control-connection writes | none |
+| [25735](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25735) | `master` | open | avformat/dashenc: do not evict old segments after a failed segment | none |
+| [25736](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25736) | `master` | open | avfilter/vf_normalize: refresh points after runtime commands | none |
+| [25749](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25749) | `master` | open | avformat/dashenc: do not delete output dir in single-file trimming | none |
+| [25760](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25760) | `master` | open | avformat/rtspdec: use invalid data for unmapped PLAY and PAUSE replies | none |
+| [25761](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25761) | `master` | open | avformat/rtsp: keep the original error in three error paths | none |
+| [25765](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25765) | `master` | open | avformat/dashenc: evict segments only after the manifest is written | none |
+| [25802](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25802) | `master` | open | avformat/rtspenc: return EPIPE instead of EOF when the TCP connection breaks | none |
 | [25867](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25867) | `master` | open | avfilter/vf_zscale: keep the light levels when linearising | 0013 |
-| [25875](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25875) | `master` | merged 2026-11-24 (`e5b51e8b609e`), in no release yet | avcodec: add a qpfile option to libaom-av1, libsvtav1 and libx264 | 0040 |
-| [25879](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25879) | `master` | open | avfilter/vf_hqdn3d_vulkan: add a Vulkan hqdn3d filter | 0021 |
+| [25875](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25875) | `master` | merged 2026-11-24 (`e5b51e8b609e`), in no release yet | avcodec: add a qpfile option to libaom-av1, libsvtav1 and libx264 | 0042 |
+| [25879](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25879) | `master` | open | avfilter/vf_hqdn3d_vulkan: add a Vulkan hqdn3d filter | 0023 |
 | [25885](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25885) | `master` | open | avfilter/vf_tonemap: add the bt2408_hable tone map | 0011, 0012 |
+| [25893](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25893) | `master` | open | avfilter/vf_hqdn3d: clamp the lowpass result to 16 bits | none |
 
-State read from the FFmpeg forge on 2026-12-16.
+State read from the FFmpeg forge on 2026-12-23.
 <!-- upstream-contributions:end -->
 
 A pull request against a release branch is a backport. It reaches a pinned
@@ -578,19 +603,28 @@ Changes appear in its job summary and the `upstream-drift` artifact as
 remains. Apply the downloaded patch with `git apply upstream-drift.patch`,
 review it and submit the update through the usual pull request process.
 
-Run `python3 scripts/upstream_conflicts.py` to list the own open pull requests
-(filtered by poster for the configured login) that the FFmpeg forge marks as
-not mergeable. It prints one line per pull and exits 1 when any is found. The
-live scan reads at most 5 pages; a listing longer than one page is read twice,
-and the two reads are compared on pull number, `mergeable`, `head.ref`, URL and
-poster; any difference or a repeated pull exits 2, as do settings, network and
-incomplete-listing errors. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN`,
-reads one regular file of at most 16 MiB and makes no network or keyring
+Run `python3 scripts/upstream_conflicts.py` to list your open pull requests
+that the FFmpeg forge marks as unmergeable. It prints one line per pull and
+exits 1 when it finds any. The live scan filters by the configured login and
+reads until an empty page. If no empty page appears within 5 pages, it exits 2.
+A full first page or multiple nonempty pages trigger a second read. The scan
+exits 2 if the reads differ in pull number, `mergeable`, `head.ref`, URL or
+poster, if a pull appears twice in one read, or if a settings or network
+error occurs. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN` and reads the
+saved listing from a regular file of at most 16 MiB without network or keyring
 access. A pull read right after a push can transiently report `mergeable` as
 false while the forge still checks it, so rerun before rebasing. The upstream
 conflicts workflow (`upstream-conflicts.yml`) runs this check every six hours
-and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable, and a
-red run names the pulls to rebase.
+and on demand with `FFMPEG_FORGEJO_LOGIN` from the repository variable.
+The check names the pulls to rebase on exit 1 and prints an error on exit 2.
+
+Run `python3 scripts/upstream_conflicts.py --unrecorded` to list your open
+pull requests without a matching row in state `open` in
+`upstream-contributions.json`. Use `--manifest FILE` to check a different
+manifest. The command exits 0 if every pull has an open row and 1 if any
+pull lacks one. It exits 2 if the manifest is unreadable, exceeds 16 MiB,
+is not valid JSON, lacks a `contributions` list or contains a row without
+an integer `number` or a string `state`.
 
 Each contribution record in `upstream-contributions.json` may also carry two
 optional lists that do not change the README table:
@@ -627,19 +661,27 @@ empty page, no `Link` header with relations but no `next`, no reached
 `scripts/upstream_links_parse.py`); shorten the window to retry. Run
 `python3 scripts/upstream_links.py check` (each `check --pull N` adds targets via
 `_check_targets` in `scripts/upstream_links.py` for any open pull not yet in
-the manifest) to list newly discovered potential overlaps;
-it exits 1 when at least one unrecorded related pull by another author is open
-or merged after the own pull was opened, and the daily `upstream.yml` job runs
-this check alongside `upstream_drift.py`.
+the manifest) to list newly discovered potential overlaps.
+It exits 1 when at least one unrecorded related pull by another author is open
+or merged after the own pull was opened. With `--warn-file PATH` it writes the
+findings to the new file `PATH` and exits 0 instead; an existing `PATH` is an
+error (exit 2).
 
-When the scan finds unrecorded overlaps, the job fills rows for the own pulls
-it reported. The refresh (`scripts/upstream_refresh.py`) reads the same window
-as the scan (the manifest `checked` date minus 7 days), and exit 3 means fill
-published the manifest and the patch was written, but fill left its lock cleanup
-incomplete. That run stays red and uploads an `upstream-overlaps` patch artifact
-only when the fill changes the contribution manifest.
-The job summary also shows the diff. A maintainer applies the patch with
-`git apply` on a branch and opens a pull request.
+The daily `upstream.yml` workflow runs this check alongside `upstream_drift.py`,
+with a window of the last 7 days. New overlaps and undecided comparisons leave
+the job green: a warning annotation counts the report lines, and the job summary and
+the `upstream-overlaps` artifact list them. No patch needs to be applied; record
+your own pull `N` with `fill --pull N` to keep its relations. A read error or a
+crash of the scan turns the job red.
+
+The daily scan never looks back further than those 7 days. If the job was red for
+more than 7 days, or your own pull request now touches other files, run `check`
+by hand with an earlier `--since` date.
+
+The overlap job first checks that each of your open pull requests has a manifest
+row in state `open`. This step sets only `FFMPEG_FORGEJO_LOGIN` and uses the same
+default host and repository as the scan. If it fails or exceeds five minutes, the
+overlap scan still runs and the job is red.
 
 By default, `check` scans updates since the manifest's `checked` date minus
 7 days. Use `check --since YYYY-MM-DD` to override that window for a catch-up
@@ -655,7 +697,8 @@ records are retained; skipped candidates produce no new records.
 When a candidate's file listing is incomplete at the 1500-name or 30-page
 limit without a proven shared file, `fill --dry-run`, `fill` and `check` print
 its pull number, the number of files read and `same-files undecided`; it is
-not recorded as a relation, and `check` exits 1 for the undecided comparison.
+not recorded as a relation, and `check` exits 1 for the undecided comparison
+(0 with `--warn-file`).
 A proven shared file in a partial prefix remains a relation, with an explicit
 incomplete-files diagnostic. Same-files matching remains a broad signal.
 File and candidate pagination stops on an empty page, a server `Link` header
@@ -721,9 +764,8 @@ described below.
 Local CPU work and local file operations are not interrupted, so the budget is
 not a hard whole-run time limit. On detected expiry no further fetch is
 admitted; the process can exit while the outstanding read finishes. Overlaps run
-in a separate workflow job, independent of drift, with a timeout of twice that
-budget plus 10 minutes (70 minutes), because fill runs with a second budget
-after a scan that reports overlaps; a workflow test pins this relationship.
+in a separate workflow job, independent of drift, with a timeout of that
+budget plus 10 minutes (40 minutes); a workflow test pins this relationship.
 The maximum 4096 own pulls admit 106036 requests:
 53018 seconds of pacing, or 3234098 seconds including one 30-second blocking
 operation per request, so the request cap alone cannot bound job time.
@@ -737,9 +779,10 @@ cleanup path; the published manifest stays in place.
 Status 3 is reserved for completed manifest or `--fix` writes with leftover
 cleanup files; clean fills and repairs
 exit 0.
-Check exits 0 without overlaps, 1 for overlaps or undecided file comparisons,
-and both commands exit 2 for read, input or incomplete-scan errors. Check writes
-nothing and cannot reach status 3. Treat status 3 as a visible failure requiring
+Check exits 0 without overlaps, 1 for overlaps or undecided file comparisons
+(0 with `--warn-file`),
+and both commands exit 2 for read, input or incomplete-scan errors. Check never
+writes the manifest, only the `--warn-file` path, and cannot reach status 3. Treat status 3 as a visible failure requiring
 cleanup review before another writing fill or `--fix` repair; do not roll back
 the published bytes.
 Fill keeps its sibling temporary file private until content is written and
@@ -759,13 +802,15 @@ remove the lock before retrying. No automatic lock
 removal occurs. Other writers must coordinate
 with that lock to exclude edits during the final compare-and-replace step.
 Missing or malformed decision fields, responses over 16 MiB, titles or paths
-over 4096 characters, names over 256 characters, bodies over 256 Ki characters,
+over 4096 characters, names over 256 characters, own pull bodies over 256 Ki characters,
 inline file lists over 3000 names, duplicate JSON keys, and JSON objects over
 1024 keys fail with exit 2. Related authors use the shared
 `MAX_RELATED_AUTHOR_CHARS` limit of 256; only nonblank printable text is
 accepted, excluding every control character and line separator before
 diagnostics. Issue parsing permits
 at most 64 clauses and 1024 references, including repeats; excess is an error.
+The body limits apply to own pulls only: the body of a listed pull is never
+parsed, and only its type is checked.
 Each closing clause starts a comma-, `and`- or `or`-separated item list.
 Only whole `#N` items and exact configured repository issue URLs are local.
 Repository-prefixed hashes (including the configured repository) and foreign

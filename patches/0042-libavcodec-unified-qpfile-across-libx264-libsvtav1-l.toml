@@ -15,7 +15,7 @@ shared parser directly. All three adapters pass the offsets unchanged: x264 \
 reads them as QP deltas; SVT-AV1 seg_qp reads them as qindex deltas (0..255), \
 so the same value is weaker for SVT-AV1. libaom delta_q reads them on its \
 0..63 quantizer scale and converts them to qindex (12 becomes 48), so the \
-adjustment is not weaker by that factor for libaom. Patch 0040's commit \
+adjustment is not weaker by that factor for libaom. Patch 0042's commit \
 message and qpfile_parser.h comment say the same value is weaker on both \
 AV1 encoders; that statement holds for SVT-AV1 only and is wrong for libaom.
 

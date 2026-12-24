@@ -3,7 +3,7 @@ upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25111"
 consumers = ["vmafx"]
 origin = "vidiko/vmafx c61115a0723e ffmpeg-patches/0019-ffmpeg-eliminate-gcc-14-build-diagnostics.patch"
 notes = """
-Touches 42 files in libavcodec, libavfilter, libavformat, libswresample, \
+Touches 43 files in libavcodec, libavfilter, libavformat, libswresample, \
 tests and tools; an upstream submission needs one patch per area. \
 FFmpeg PR 25111 was closed on 2026-10-26 and split into one pull \
 request per code-owner area: 25468 to 25481 and 25483 (adpcm, \
@@ -20,7 +20,10 @@ libavcodec/ffv1enc.c. Commits 884c0560 (libavcodec/lcevc_parser.c), \
 7b451cdb (libavformat/nuv.c) annotate fall-throughs. Commit c80e1645 \
 shrinks the PAT and PMT callback stack buffers in libavformat/mpegts.c. \
 Commit cd073ba9 marks usage() as av_noreturn in tools/seek_print.c. \
-Patch 0002 therefore leaves out these eight files."""
+Patch 0002 therefore leaves out these eight files. The \
+libavcodec/h264dec.c hunk clears -Wint-in-bool-context, which GCC 15.2 \
+reports for the FF_PTR_ADD() calls of n9.1; it is the same change as in \
+FFmpeg PR 25479."""
 release_only = "split into 15 upstream pull requests (25468 to 25481, 25483), each tested on master by its own CI; the release form conflicts with master in libswresample/tests/swresample.c"
 
 [[exceptions]]

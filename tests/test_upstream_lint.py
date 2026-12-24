@@ -7050,6 +7050,7 @@ class CRulesTreeTest(_CRulesBlankingMixin, _CRulesFixtureMixin, FixtureTest):
         cases = (
             ("other_call", "av_malloc", name, 1),
             ("av_malloc", "av_mallocz", name, 0),
+            ("av_malloc(1);\nint c;\nint d", "av_malloc", name, 0),
             ("av_malloc", "int c;\nav_malloc", moved, 0),
             ("other_call", "int c;\nav_malloc", moved, 1),
         )
@@ -8146,6 +8147,10 @@ class CRulesBlankingTest(_CRulesBlankingMixin, unittest.TestCase):
             b"#define OPEN(x) struct x { int y; }\n",
             b"#define OPEN(x) int y; /* a\n b */ typedef x\n",
             b"#define OPEN(x) OTHER(x)\n",
+            b"#define OPEN(x) static void f(void) { int x;\n",
+            b"#define OPEN(x) static void f(void) { if (x) {}\n",
+            b"#define OPEN(x) return x; }\n",
+            b"#define OPEN(x) int f(int x};\n",
             b"#define INNER(x) typedef x\n#define OPEN(x) INNER(x)\n",
             b"#if A\n#define OPEN(x) int x;\n#else\n#define OPEN(x) typedef x\n#endif\n",
         ):

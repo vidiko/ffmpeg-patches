@@ -4395,20 +4395,21 @@ def _c_rules_blank_call(
 def _c_rules_body_ends(body: str, complete: set[str]) -> bool:
     """Return whether a macro body leaves no declaration open for the next line."""
     text = body.rstrip()
-    if not text or text[-1] == ";":
-        return True
-    if text[-1] not in ")}":
-        return False
-    level = 0
-    for index in range(len(text) - 1, -1, -1):
-        level += (text[index] in ")}") - (text[index] in "({")
-        if level == 0:
-            break
-    opener = text[:index].rstrip()
+    opens: list[int] = []
+    start = 0
+    for index, char in enumerate(text):
+        if char in "({":
+            opens.append(index)
+        elif char in ")}":
+            if not opens or text[opens[-1]] + char not in ("()", "{}"):
+                return False
+            start = opens.pop()
+    if opens or not text or text[-1] not in ")}":
+        return not opens and text[-1:] in ("", ";")
+    opener = text[:start].rstrip()
     if text[-1] == "}":
         return opener.endswith(")")
-    name = re.search(r"(?a)[A-Za-z_]\w*$", opener)
-    return not opener or (name is not None and name[0] in complete)
+    return not opener or re.split(r"\W", opener, flags=re.ASCII)[-1] in complete
 
 
 def _c_rules_complete_macros(directives: list[str]) -> set[str]:

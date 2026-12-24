@@ -218,6 +218,145 @@ class Parser(Base):
         expected = _message(other) + _message(self.path, 6, "a") + _message(self.path, 6, "z")
         self.assertEqual(_run(self.path, other, other), (1, expected, ""))
 
+    def test_zero_size_cache(self) -> None:
+        """A zero-size lru_cache keeps nothing, so its return value is not cached."""
+        for call in ("lru_cache(maxsize=0)", "lru_cache(0)"):
+            with self.subTest(call=call):
+                factory = f"import functools\n@functools.{call}\ndef parser():\n"
+                self._check(COUNTER + factory + "    return Parser()\n")
+
+    def test_other_cache_sizes(self) -> None:
+        """Every other lru_cache argument still caches."""
+        for call in ("lru_cache(maxsize=1)", "lru_cache(1)", "lru_cache(maxsize=None)"):
+            with self.subTest(call=call):
+                factory = f"import functools\n@functools.{call}\ndef parser():\n"
+                self._check(COUNTER + factory + "    return Parser()\n", (5, "_used"))
+
+    def test_comprehension_target_is_not_a_function_local(self) -> None:
+        """A comprehension variable does not hide the module cache from the function."""
+        for comprehension in (
+            "[pool for pool in range(1)]",
+            "{pool for pool in range(1)}",
+            "{pool: 1 for pool in range(1)}",
+            "list(pool for pool in range(1))",
+        ):
+            with self.subTest(comprehension=comprehension):
+                body = f"def get():\n    x = {comprehension}\n    pool.append(Parser())\n"
+                self._check(COUNTER + "pool = []\n" + body, (5, "_used"))
+
+    def test_comprehension_bindings_that_shadow(self) -> None:
+        """A walrus binds in the function, and a comprehension variable hides its own uses."""
+        for body in (
+            "[(pool := []) for _ in range(1)]\n    pool.append(Parser())",
+            "[pool.append(Parser()) for pool in ([],)]",
+        ):
+            with self.subTest(body=body):
+                self._check(COUNTER + f"pool = []\ndef get():\n    {body}\n")
+
+    def test_reset_changes_are_mutations(self) -> None:
+        """A called reset that changes state without clearing it retains that state."""
+        for statement, attr in (
+            ("self._used += 1", "_used"),
+            ("self.items.append(1)", "items"),
+            ("self.items[0] = 1", "items"),
+            ("del self.items[0]", "items"),
+            ("del self._used", "_used"),
+        ):
+            with self.subTest(statement=statement):
+                source = f"class Parser:\n    def reset(self):\n        {statement}\n"
+                self._check(source + CACHE + "parser().reset()\n", (3, attr))
+
+    def test_internal_reset_is_an_ordinary_method(self) -> None:
+        """A reset called only inside the class can itself accumulate state."""
+        source = """\
+class Parser:
+    def use(self):
+        self.reset()
+    def reset(self):
+        self._used += 1
+"""
+        self._check(source + CACHE, (5, "_used"))
+
+    def test_ineffective_clears(self) -> None:
+        """Guarded, looped, self-reading and unreachable statements do not clear."""
+        for body in (
+            "if x:\n            self._used = 0",
+            "for _ in x:\n            self._used = 0",
+            "while x:\n            self._used = 0",
+            "self._used = self._used",
+            "self._used: int = max(self._used, 0)",
+            "return\n        self._used = 0",
+            "if x:\n            return\n        self._used = 0",
+            "raise ValueError\n        self._used = 0",
+        ):
+            with self.subTest(body=body):
+                reset = f"    def reset(self, x=()):\n        {body}\n"
+                self._check(COUNTER + reset + CACHE + "parser().reset()\n", (5, "_used"))
+        source = "        self.q.append(n)\n    def reset(self, x):\n        self._used = 0\n"
+        guarded = "        if x:\n            self.q.clear()\n"
+        self._check(COUNTER + source + guarded + CACHE + "parser().reset(1)\n", (6, "q"))
+
+    def test_effective_clears(self) -> None:
+        """Unconditional replacements and clear calls cover the state."""
+        for body in (
+            "self._used = 0",
+            "self._used: int = 0",
+            "self._used = self._zero()",
+            "self._used.clear()",
+            "self._used = 0\n        return",
+        ):
+            with self.subTest(body=body):
+                reset = f"    def reset(self):\n        {body}\n"
+                self._check(COUNTER + reset + CACHE + "parser().reset()\n")
+
+    def test_reset_on_another_receiver(self) -> None:
+        """A reset counts only when its receiver is shown to be the cached instance."""
+        other = "class Other:\n    def reset_budget(self): pass\n"
+        for use in (
+            "Other().reset_budget()",
+            "item = Other()\nitem.reset_budget()",
+            "Parser().reset_budget()",
+            "def use(item):\n    item.reset_budget()",
+            "item = parser()\ndef use(item):\n    item.reset_budget()",
+            "def use():\n    item = parser()\ndef other(item):\n    item.reset_budget()",
+            "def use(parser):\n    parser().reset_budget()",
+        ):
+            with self.subTest(use=use):
+                self._check(COUNTER + RESET + other + CACHE + use + "\n", (5, "_used"))
+
+    def test_reset_on_the_cached_instance(self) -> None:
+        """Factory results count directly or through a name bound to them."""
+        for use in (
+            "item = parser()\nitem.reset_budget()",
+            "item: Parser = parser()\ndef use():\n    item.reset_budget()",
+            "def use():\n    item = parser()\n    item.reset_budget()",
+            "def use():\n    if (item := parser()):\n        item.reset_budget()",
+            "def use(x):\n    item = None\n    item = parser()\n    item.reset_budget()",
+        ):
+            with self.subTest(use=use):
+                self._check(COUNTER + RESET + CACHE + use + "\n")
+
+    def test_reset_receiver_scopes(self) -> None:
+        """Methods and closures see an instance name; a class body name stays in the class."""
+        for use in (
+            "class User:\n    def run(self):\n        parser().reset_budget()",
+            "def use():\n    item = parser()\n    def inner():\n        item.reset_budget()",
+        ):
+            with self.subTest(use=use):
+                self._check(COUNTER + RESET + CACHE + use + "\n")
+        use = "class User:\n    item = parser()\n    def run(self):\n        item.reset_budget()\n"
+        self._check(COUNTER + RESET + CACHE + use, (5, "_used"))
+
+    def test_constructor_reset_is_not_a_change(self) -> None:
+        """A reset that only the constructor calls runs once per instance."""
+        source = "class Parser:\n    def __init__(self):\n        self.reset()\n"
+        self._check(source + "    def reset(self):\n        self._used = 0\n" + CACHE)
+
+    def test_first_iterable_reads_the_enclosing_scope(self) -> None:
+        """The first iterable of a comprehension still names the module cache."""
+        body = "def get():\n    return [pool for pool in (pool.append(Parser()),)]\n"
+        self._check(COUNTER + "pool = []\n" + body, (5, "_used"))
+
     def test_empty_file(self) -> None:
         """An empty module has no findings."""
         self._check("")

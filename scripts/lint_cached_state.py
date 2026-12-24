@@ -4,6 +4,9 @@
 """Flag state retained by cached instances without an externally called reset.
 Only direct, same-module uses are checked. Imported classes, base-class
 attributes and nested containers are outside this check.
+A reset counts when its receiver is a call to a module-level function that caches the
+class, or a name assigned from such a call. It clears an attribute with a top-level
+clear() or an assignment that does not read the attribute, before any return or raise.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ else:
     from lint_mutable_defaults import python_paths
 
 Function = ast.FunctionDef | ast.AsyncFunctionDef
+Cached = dict[str, set[str]]
 MUTATORS = {
     "add",
     "append",
@@ -39,6 +43,7 @@ MUTATORS = {
     "update",
 }
 CACHE_DECORATORS = {"cache", "lru_cache"}
+COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 def _scope(root: ast.Module | Function | ast.ClassDef) -> Iterator[ast.AST]:
@@ -59,7 +64,7 @@ def _assignments(nodes: list[ast.AST]) -> Iterator[tuple[ast.expr, ast.expr]]:
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 yield target, node.value
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
             yield node.target, node.value
 
 
@@ -84,9 +89,19 @@ def _decorators(nodes: list[ast.AST]) -> set[str]:
     return names | {f"{module}.{name}" for module in modules for name in CACHE_DECORATORS}
 
 
+def _disabled(decorator: ast.expr) -> bool:
+    """Recognize lru_cache(0) and lru_cache(maxsize=0), which keep nothing."""
+    if not isinstance(decorator, ast.Call):
+        return False
+    sizes = decorator.args[:1] + [k.value for k in decorator.keywords if k.arg == "maxsize"]
+    return any(isinstance(size, ast.Constant) and size.value == 0 for size in sizes)
+
+
 def _decorated(function: Function, names: set[str]) -> bool:
-    """Recognize a bare decorator or a call to a decorator factory."""
+    """Recognize a bare decorator or a call to a decorator factory that keeps results."""
     for decorator in function.decorator_list:
+        if _disabled(decorator):
+            continue
         target = decorator.func if isinstance(decorator, ast.Call) else decorator
         match target:
             case ast.Name(id=name):
@@ -98,10 +113,27 @@ def _decorated(function: Function, names: set[str]) -> bool:
     return False
 
 
-def _bindings(function: Function, nodes: list[ast.AST]) -> set[str]:
-    """Collect names that can shadow a module cache inside this function."""
-    names = {arg.arg for arg in ast.iter_child_nodes(function.args) if isinstance(arg, ast.arg)}
+def _comprehension_names(nodes: list[ast.AST]) -> set[ast.AST]:
+    """Collect the name nodes that refer to a comprehension's own variables."""
+    own: set[ast.AST] = set()
     for node in nodes:
+        if not isinstance(node, COMPREHENSIONS):
+            continue
+        targets = [n for part in node.generators for n in ast.walk(part.target)]
+        names = {n.id for n in targets if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        # The first iterable is evaluated in the enclosing scope.
+        inner = set(ast.walk(node)).difference(ast.walk(node.generators[0].iter))
+        own.update(n for n in inner if isinstance(n, ast.Name) and n.id in names)
+    return own
+
+
+def _bindings(function: Function, nodes: list[ast.AST]) -> set[str]:
+    """Collect names that can shadow a module name inside this function."""
+    names = {arg.arg for arg in ast.iter_child_nodes(function.args) if isinstance(arg, ast.arg)}
+    own = _comprehension_names(nodes)
+    for node in nodes:
+        if node in own:
+            continue
         match node:
             case ast.Name(ctx=ast.Store() | ast.Del(), id=name):
                 names.add(name)
@@ -124,10 +156,13 @@ def _stored_values(
                 yield value
             case ast.Subscript(value=ast.Name(id=name)) if name in containers:
                 yield value
+    own = _comprehension_names(nodes)
     for node in nodes:
         match node:
-            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr=method), args=args):
-                if name not in containers:
+            case ast.Call(
+                func=ast.Attribute(value=ast.Name(id=name) as used, attr=method), args=args
+            ):
+                if name not in containers or used in own:
                     continue
                 if method in {"append", "add"} and len(args) == 1:
                     yield args[0]
@@ -169,26 +204,38 @@ def _attribute(target: ast.expr) -> str | None:
     return None
 
 
-def _changes(nodes: list[ast.AST], *, reset: bool) -> Iterator[tuple[str, int]]:
-    """Yield changes, counting only whole replacements and clear calls in resets."""
+def _changes(nodes: list[ast.AST]) -> Iterator[tuple[str, int]]:
+    """Yield every direct change to a self attribute with its line."""
     bare = {n.target for n in nodes if isinstance(n, ast.AnnAssign) and n.value is None}
-    methods = {"clear"} if reset else MUTATORS
     for node in nodes:
         match node:
-            case ast.Call(func=ast.Attribute(value=receiver, attr=method)) if method in methods:
+            case ast.Call(func=ast.Attribute(value=receiver, attr=method)) if method in MUTATORS:
                 target = receiver
-            case ast.Subscript(ctx=ast.Store() | ast.Del()) if not reset:
+            case ast.Subscript(ctx=ast.Store() | ast.Del()):
                 target = node.value
-            case ast.Attribute(ctx=ast.Store() | ast.Del()) if not reset:
+            case ast.Attribute(ctx=ast.Store() | ast.Del()):
                 target = node
             case _:
                 continue
         if node not in bare and (name := _attribute(target)):
             yield name, node.lineno
-    if reset:
-        for target, _ in _assignments(nodes):
-            if name := _attribute(target):
-                yield name, target.lineno
+
+
+def _clears(method: Function) -> set[str]:
+    """Collect attributes every call of this method replaces or clears."""
+    cleared = set()
+    for statement in method.body:
+        if any(isinstance(node, (ast.Return, ast.Raise)) for node in ast.walk(statement)):
+            break
+        for target, value in _assignments([statement]):
+            name = _attribute(target)
+            if name and all(_attribute(node) != name for node in ast.walk(value)):
+                cleared.add(name)
+        match statement:
+            case ast.Expr(value=ast.Call(func=ast.Attribute(value=receiver, attr="clear"))):
+                if name := _attribute(receiver):
+                    cleared.add(name)
+    return cleared
 
 
 def _own_attributes(cls: ast.ClassDef) -> set[str]:
@@ -204,22 +251,67 @@ def _own_attributes(cls: ast.ClassDef) -> set[str]:
     return names
 
 
+def _held(value: ast.expr, factories: Cached, names: Cached) -> set[str]:
+    """Return the cached classes a factory call or a name assigned from one can hold."""
+    match value:
+        case ast.Call(func=ast.Name(id=name)):
+            return factories.get(name, set())
+        case ast.Name(id=name):
+            return names.get(name, set())
+    return set()
+
+
+def _instance_calls(tree: ast.Module, factories: Cached) -> Iterator[tuple[ast.Call, set[str]]]:
+    """Pair method calls with the cached classes their receiver is shown to hold."""
+    pending: list[tuple[ast.Module | Function | ast.ClassDef, Cached, Cached]]
+    pending = [(tree, factories, {})]
+    for _ in range(sum(1 for _ in ast.walk(tree))):
+        if not pending:
+            break
+        scope, known, outer = pending.pop()
+        nodes = list(_scope(scope))
+        if isinstance(scope, Function):
+            shared = (n.names for n in nodes if isinstance(n, (ast.Global, ast.Nonlocal)))
+            local = _bindings(scope, nodes).difference(*shared)
+            known = {name: held for name, held in known.items() if name not in local}
+            outer = {name: held for name, held in outer.items() if name not in local}
+        names = dict(outer)
+        for target, value in _assignments(nodes):
+            if isinstance(target, ast.Name) and (held := _held(value, known, {})):
+                names[target.id] = names.get(target.id, set()) | held
+        # Names bound in a class body are not visible in its methods.
+        visible = outer if isinstance(scope, ast.ClassDef) else names
+        for node in nodes:
+            if isinstance(node, (Function, ast.ClassDef)):
+                pending.append((node, known, visible))
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                yield node, _held(node.func.value, known, names)
+
+
 def _retained(cls: ast.ClassDef, calls: set[ast.Call]) -> Iterator[tuple[int, str, str]]:
     """Match the first mutation of each attribute to externally invoked resets."""
     external = {call.func.attr for call in calls.difference(ast.walk(cls))}
+    methods = [
+        (method, list(_scope(method)))
+        for method in _scope(cls)
+        if isinstance(method, Function) and method.name not in {"__init__", "__post_init__"}
+    ]
+    internal = {
+        name
+        for _, nodes in methods
+        for node in nodes
+        if isinstance(node, ast.Call) and (name := _attribute(node.func))
+    }
     first: dict[str, int] = {}
     cleared = set()
-    for method in _scope(cls):
-        if not isinstance(method, Function) or method.name in {"__init__", "__post_init__"}:
-            continue
-        reset = method.name == "reset" or method.name.startswith("reset_")
-        if reset and method.name not in external:
-            continue
-        for name, line in _changes(list(_scope(method)), reset=reset):
-            if reset:
-                cleared.add(name)
-            else:
-                first[name] = min(line, first.get(name, line))
+    for method, nodes in methods:
+        if method.name == "reset" or method.name.startswith("reset_"):
+            if method.name in external:
+                cleared |= _clears(method)
+            elif method.name not in internal:
+                continue
+        for name, line in _changes(nodes):
+            first[name] = min(line, first.get(name, line))
     retained = first.keys() - cleared
     if cls.bases:
         retained &= _own_attributes(cls)
@@ -243,15 +335,13 @@ def _findings(path: str) -> Iterator[tuple[int, str, str]]:
         if isinstance(target, ast.Name) and _container(value)
     }
     decorators = _decorators(module)
-    cached = set()
-    calls = set()
-    for node in ast.walk(tree):
-        if isinstance(node, Function):
-            cached.update(_cached(node, containers, decorators))
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            calls.add(node)
-    for name in cached & classes.keys():
-        yield from _retained(classes[name], calls)
+    cached = {
+        n: _cached(n, containers, decorators) for n in ast.walk(tree) if isinstance(n, Function)
+    }
+    factories = {n.name: cached[n] for n in module if isinstance(n, Function) and cached[n]}
+    calls = list(_instance_calls(tree, factories))
+    for name in set().union(*cached.values()) & classes.keys():
+        yield from _retained(classes[name], {call for call, held in calls if name in held})
 
 
 def main(argv: list[str] | None = None) -> int:

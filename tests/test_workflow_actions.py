@@ -203,6 +203,8 @@ class WorkflowActionsTest(unittest.TestCase):
         for item in (workflow["jobs"]["master"], *steps):
             self.assertNotIn("continue-on-error", item)
         self.assertNotIn("if", steps[-2])
+        job_minutes = workflow["jobs"]["master"]["timeout-minutes"]
+        self.assertLessEqual(steps[-2].get("timeout-minutes", job_minutes), job_minutes // 2)
         python3, summary = root / "python3", root / "summary"
         wanted = "scripts/filter_lib_deps.py --warn-file filter-deps.txt ffmpeg"
         guard = f'[ "$*" = "{wanted}" ] || exit 99'

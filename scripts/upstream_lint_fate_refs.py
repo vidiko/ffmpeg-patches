@@ -84,6 +84,8 @@ NAME_WORD = rf"(?:{NESTING}|[A-Za-z0-9_.-])+"
 ASSIGNED_NAME = re.compile(rf"(?<!\$)({NAME_WORD}){ASSIGN}")  # $$2 is shell text
 DEFINED_NAME = re.compile(rf"{MODIFIERS}define[ \t]+({NAME_WORD})")
 HARNESS_VALUE = re.compile(rf"(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})*")
+# define opens a block only before a blank or the end of a line, and not as a variable name.
+OPENS_DEFINE = re.compile(rf"{MODIFIERS}define(?=[ \t]|$)(?!{ASSIGN})")
 # Inside a define body make reads only these two words, before a blank or the end of a line.
 BODY_DEFINE = re.compile(r"define(?=[ \t]|$)")
 ENDEF = re.compile(r"endef(?=[ \t]|$)")
@@ -243,19 +245,43 @@ def _logical_lines(text: str) -> list[tuple[int, str, bool]]:
     return joined
 
 
+def _as_make(headers: tuple[str, ...], text: str, tab: bool, tab_opens: bool) -> tuple[str, ...]:
+    """Return the open headers after a line; in a body only an unindented bare word counts."""
+    if tab and (headers or not tab_opens):
+        return headers
+    if not headers:
+        return (text,) if OPENS_DEFINE.match(text) else ()
+    if ENDEF.match(text):
+        return headers[:-1]
+    return (*headers, text) if BODY_DEFINE.match(text) else headers
+
+
+def _by_word(headers: tuple[str, ...], text: str) -> tuple[str, ...]:
+    """Return the open headers after a line when every define and endef word counts."""
+    if headers and re.match(r"endef\b", text):
+        return headers[:-1]
+    return (*headers, text) if DEFINE.match(text) else headers
+
+
 def _scan(files: Mapping[str, str]) -> list[MakeLine]:
-    """Return every logical line of every file with the headers of the define blocks round it."""
+    """Return every logical line of every file with the headers of the define blocks round it.
+
+    Whether a line with a leading tab opens a block depends on the rule before it, so the
+    blocks are read with such openings, without them and by word, and every header is kept.
+    """
     lines = []
     for name in sorted(files):
-        headers: tuple[str, ...] = ()
+        tabs: tuple[str, ...] = ()
+        plain: tuple[str, ...] = ()
+        loose: tuple[str, ...] = ()
         for number, joined, tab in _logical_lines(files[name]):
-            inside = headers
-            # A define body keeps its # text, and a line with a leading tab never ends it.
-            text = joined if inside else COMMENT.split(joined, 1)[0].strip()
-            if inside and not tab and ENDEF.match(text):
-                headers = headers[:-1]
-            elif DEFINE.match(text) if not inside else not tab and BODY_DEFINE.match(text):
-                headers = inside = (*headers, text)
+            before = (*tabs, *plain, *loose)
+            cut = COMMENT.split(joined, 1)[0].strip()
+            text = joined.strip() if before else cut  # a define body keeps its # text
+            tabs = _as_make(tabs, text if tabs else cut, tab, tab_opens=True)
+            plain = _as_make(plain, text if plain else cut, tab, tab_opens=False)
+            loose = _by_word(loose, cut)
+            inside = tuple(dict.fromkeys((*before, *tabs, *plain, *loose)))
             lines.append(MakeLine(name, number, text, inside))
     return lines
 

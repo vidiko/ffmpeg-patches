@@ -112,13 +112,48 @@ class DefineValueTest(NameCase):
         body = "define FATE_T\n# fate-t\nendef\n"
         self.refused({MAK: f"{CMD_RUN}{body}$(FATE_T): CMD = true\n"}, f"{MAK}:5")
 
-    def test_inner_words_that_open_no_define(self) -> None:
-        """An indented, longer or modified inner define needs no endef of its own."""
+    def test_lone_backslash_before_a_body_word(self) -> None:
+        """A line that holds only a backslash does not hide the define or endef after it."""
+        for word in ("endef", "\tendef"):
+            with self.subTest(word=word):
+                body = f"define FATE_U\nx\n\\\n{word}\noverride define FATE_T\nfate-t\nendef\n"
+                self.refused({MAK: f"{CMD_RUN}{body}$(FATE_T): CMD = true\n"}, f"{MAK}:9")
+        body = "define FATE_T\n\\\ndefine X\nendef\nfate-t\nendef\nLIST = $(strip $(FATE_T))\n"
+        self.refused({MAK: f"{CMD_RUN}{body}$(LIST): CMD = true\n"}, f"{MAK}:9")
+
+    def test_line_that_opens_no_block_hides_no_later_define(self) -> None:
+        """An assignment or a recipe line that starts with define leaves the next block known."""
+        for line in ("define-x = 1", "define = 1", "y:\n\tdefine-h x", "y:\n\tdefine x"):
+            with self.subTest(line=line):
+                body = f"{line}\noverride define FATE_T\nfate-t\nendef\n"
+                self.refused(
+                    {MAK: f"{CMD_RUN}{body}$(FATE_T): CMD = true\n"},
+                    f"{MAK}:{6 + line.count(chr(10))}",
+                )
+
+    def test_inner_word_that_opens_no_block_hides_no_later_define(self) -> None:
+        """An indented, longer or modified define in a body needs no endef of its own."""
         for line in ("\tdefine X", "define-x", "override define X"):
             with self.subTest(line=line):
-                body = f"define FATE_T\n{line}\nendef # end\n"
-                source = f"{body}FATE_U = fate-t\n$(FATE_T): CMD = true\n"
-                self.assertEqual(check({MAK: CMD_RUN + source}), [])
+                later = "override define FATE_T\nendef-x\nfate-t\nendef\n"
+                body = f"define FATE_U\n{line}\nendef # end\n{later}"
+                self.refused({MAK: f"{CMD_RUN}{body}$(FATE_T): CMD = true\n"}, f"{MAK}:9")
+
+    def test_blocks_are_read_as_make_reads_them(self) -> None:
+        """A longer endef word in the body keeps the block open whatever came before it."""
+        tail = "endef-x\nfate-t\nendef\n"
+        for source in (
+            f"define = 1\noverride define FATE_T\n{tail}",
+            f"define-x = 1\noverride define FATE_T\n{tail}",
+            f"y:\n\tdefine x\noverride define FATE_T\n{tail}",
+            f"define FATE_U\n\\\nendef\noverride define FATE_T\n{tail}",
+            f"define FATE_U\noverride define X\nendef\n\tdefine FATE_T\n{tail}",
+            f"define FATE_T\ndefine X\nendef\n{tail}",
+            "\tdefine FATE_T\nendef#c\nfate-t\nendef\n",
+            "y:\n\tdefine x\nz = 1\n\tdefine FATE_T\ndefine X\nendef\nfate-t\nendef\n",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(check({MAK: f"{CMD_RUN}{source}$(FATE_T): CMD = true\n"}))
 
     def test_other_define_bodies_are_accepted(self) -> None:
         """A body of another variable, of other tests or after endef does not concern fate-t."""

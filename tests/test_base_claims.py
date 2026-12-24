@@ -137,6 +137,28 @@ DEPENDENCY_ALLOWLIST_CASES: tuple[tuple[str, list[tuple[int, str]] | None, str],
     ),
     ("r3-sibling-square-period", None, "Depends on #12 [old head aaaaaaa. New head bbbbbbb]."),
     ("r3-sibling-nested-brackets", None, "Depends on #12 (head aaaaaaa [e.g. rebased])."),
+    ("r4-word-ends-in-pr", [(12, "aaaaaaa")], "Depends on #12 (head aaaaaaa, Apr 13 build)."),
+    ("r4-word-pr", None, "Depends on #12 (head aaaaaaa, PR 13 build)."),
+    ("r4-word-pull-request", None, "Depends on #12 (head aaaaaaa, pull request 13 build)."),
+    (
+        "r4-see-with-bracketed-break",
+        [(12, "aaaaaaa")],
+        "Depends on #12 (head aaaaaaa), see #14 (e.g. benchmarks).",
+    ),
+    (
+        "r4-prose-with-bracketed-break",
+        [(12, "aaaaaaa")],
+        "Depends on #12 (head aaaaaaa), tested on two cards (Arc; Radeon).",
+    ),
+    (
+        "r4-later-bracket-with-head",
+        None,
+        "Depends on #12, rebased (old head aaaaaaa; now bbbbbbb).",
+    ),
+    ("r4-break-before-later-head", None, "Depends on #12, rebased (old; new) head bbbbbbb."),
+    ("r4-break-before-lead", None, "Rebased (old base; new one) depends on #12 (head aaaaaaa)."),
+    ("r4-break-in-second-list", None, "Based on #11, now depends on #12 (head aaaaaaa; rebased)."),
+    ("r4-unclosed-annotation", None, "Depends on #12 (head aaaaaaa, e.g. rebased."),
 )
 
 DEPENDENCY_ATTRIBUTION_CASES: tuple[tuple[str, list[tuple[int, str]] | None, str], ...] = (
@@ -1354,6 +1376,17 @@ class BaseClaimsTest(unittest.TestCase):
         """Bracket history stops at an inner comma and the later head stays current."""
         text = "Depends on #12 [previous head aaaaaaa, now head bbbbbbb]."
         self.assertEqual(base_claims.find_dependency_claims(text), [(12, "bbbbbbb")])
+
+    def test_dependency_history_uses_the_depth_of_the_head_marker(self) -> None:
+        """A bracketed hex stays in the clause of its marker."""
+        for text, expected in (
+            ("Depends on #12 (previous head aaaaaaa, now head (bbbbbbb))", [(12, "bbbbbbb")]),
+            ("Depends on #12 (previous head (aaaaaaa), now head (bbbbbbb))", [(12, "bbbbbbb")]),
+            ("Depends on #12 (previous head (aaaaaaa), now head bbbbbbb)", [(12, "bbbbbbb")]),
+            ("Depends on #12 (previous head (aaaaaaa))", []),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(base_claims.find_dependency_claims(text), expected)
 
     def test_dependency_bracketed_historical_lead_yields_no_claims(self) -> None:
         """A bracketed historical lead still yields no dependency claims."""

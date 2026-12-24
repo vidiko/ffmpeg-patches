@@ -26,7 +26,9 @@ BASE_CLAIM = re.compile(
     r"\bbase\b[:\s]+(?:(?:ffmpeg|master|is|commit)\s+){0,3}([0-9a-f]{7,40})\b",
     re.IGNORECASE,
 )
-DEPENDENCY_MEMBER = re.compile(r"(?:#|PR\s+#?|pull\s+request\s+#?)([0-9]{1,7})\b", re.IGNORECASE)
+DEPENDENCY_MEMBER = re.compile(
+    r"(?:#|\bPR\s+#?|\bpull\s+request\s+#?)([0-9]{1,7})\b", re.IGNORECASE
+)
 DEPENDENCY_REFERENCE = re.compile(
     r"\b(?:depends\s+on|stacked\s+on|on\s+top\s+of|builds\s+on|based\s+on)"
     r"\s+" + DEPENDENCY_MEMBER.pattern,
@@ -191,8 +193,8 @@ def _dependency_head_is_historical(
     head: re.Match[str],
     reference_clause_start: int,
 ) -> bool:
-    """Check history in the reference lead and the head's depth-local clause before its hex."""
-    head_index = head.start(1)
+    """Check history in the reference lead and the clause at the head marker's depth."""
+    head_index = head.start()
     reference_lead = sentence[reference_clause_start : reference.start()]
     if HISTORY_WORDS.search(reference_lead) or re.search(
         r"\bpreviously\b", reference_lead, re.IGNORECASE
@@ -433,10 +435,18 @@ def _split_claim_sentences(line: str) -> list[str]:
     return sentences
 
 
-def _reject_bracketed_sentence_break(sentence: str, depths: list[int]) -> None:
-    """Reject a sentence with a dependency lead and a bracketed sentence break."""
-    for match in SENTENCE_BREAK.finditer(sentence):
-        if depths[match.start()] > 0:
+def _reject_bracketed_sentence_break(
+    sentence: str, depths: list[int], floor: int, list_end: int, lead_start: int
+) -> None:
+    """Reject a sentence break in a bracket opened before the list's last annotation or head."""
+    heads = DEPENDENCY_HEAD.finditer(sentence, floor, list_end)
+    owned_end = max([floor, *(head.end() for head in heads)])
+    opened = lead_start
+    breaks = {match.start() for match in SENTENCE_BREAK.finditer(sentence)}
+    for index in range(lead_start, list_end):
+        if depths[index] == 0:
+            opened = index
+        elif index in breaks and opened < owned_end:
             raise _dependency_sentence_error(
                 sentence, "annotation", "write no sentence break inside the annotation"
             )
@@ -502,8 +512,6 @@ def _dependency_lists(
     if depths is None:
         depths = _dependency_bracket_depths(sentence)
     references = list(DEPENDENCY_REFERENCE.finditer(sentence))
-    if references:
-        _reject_bracketed_sentence_break(sentence, depths)
     prev_floor = 0
     for index, first in enumerate(references):
         list_end = references[index + 1].start() if index + 1 < len(references) else len(sentence)
@@ -514,6 +522,7 @@ def _dependency_lists(
         )
         members = _parse_dependency_members(sentence, depths, first, list_end)
         floor = _dependency_list_floor(sentence, depths, members, list_end)
+        _reject_bracketed_sentence_break(sentence, depths, floor, list_end, lead_start)
         _validate_dependency_list(sentence, depths, members, (floor, list_end, lead_start))
         if len(members) == 1:
             members[0] = (members[0][0], list_end)

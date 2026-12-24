@@ -684,6 +684,60 @@ def case_flagged_subtest_loop(self):
             self.assertEqual(actual, int(text))
 
 
+def case_flagged_read_in_fstring(self):
+    \"\"\"Flagged: the name is read inside an f-string.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.log(f\"{value}\")
+
+
+def case_flagged_read_in_own_update(self):
+    \"\"\"Flagged: the name is read while it is assigned again.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = value + 1
+
+
+def case_flagged_annotated_name(self):
+    \"\"\"Flagged: the try body binds the name with an annotation.\"\"\"
+    try:
+        value: int = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)
+
+
+def case_flagged_exception_tuple(self):
+    \"\"\"Flagged: the handler names several exceptions.\"\"\"
+    try:
+        value = parse(\"1\")
+    except (KeyError, ValueError):
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)
+
+
+def case_flagged_exception_tuple_with_name(self):
+    \"\"\"Flagged: the handler binds one of several exceptions.\"\"\"
+    try:
+        value = parse(\"1\")
+    except (KeyError, ValueError) as error:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)
+
+
+def case_flagged_bare_except(self):
+    \"\"\"Flagged: the handler names no exception.\"\"\"
+    try:
+        value = parse(\"1\")
+    except:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)
+
+
 def case_clean_reads_in_else(self):
     \"\"\"Clean: the reads sit in an else clause of the try.\"\"\"
     try:
@@ -720,6 +774,62 @@ def case_clean_name_not_read_after(self):
     except ValueError as error:
         self.fail(f\"unexpected ValueError: {error}\")
     self.assertTrue(True)
+
+
+def case_clean_name_in_comment(self):
+    \"\"\"Clean: only a comment names the bound name.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.assertTrue(True)  # value intentionally unused
+
+
+def case_clean_name_in_string(self):
+    \"\"\"Clean: only a string names the bound name.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.log(\"value\")
+
+
+def case_clean_name_assigned_again(self):
+    \"\"\"Clean: the bound name is written, never read.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = None
+
+
+def case_clean_read_after_new_value(self):
+    \"\"\"Clean: the read sees the value assigned after the try.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = None
+    self.assertIsNone(value)
+
+
+def case_clean_name_read_in_handler(self):
+    \"\"\"Clean: only the handler reads the bound name.\"\"\"
+    try:
+        value = parse(\"1\")
+        self.check(value)
+    except ValueError:
+        self.fail(f\"unexpected value: {value}\")
+    self.assertTrue(True)
+
+
+def case_clean_name_as_keyword_and_attribute(self):
+    \"\"\"Clean: the name is a keyword argument and an attribute.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.log(value=1, other=self.value)
 
 
 def case_clean_other_call(self):

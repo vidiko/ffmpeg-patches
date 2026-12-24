@@ -6,7 +6,8 @@ An empty reference compares no output, so only the exit status decides the test.
 read literally from one top-level `fate-x: CMD = text` line; no make variable is ever expanded.
 Any other line that can set CMD or a harness variable for the test, in any form, is a finding.
 A variable target also concerns the test when an assignment holds a literal `fate-` name piece
-that the test name starts with.
+that the test name starts with. A name built from references, as in FATE_X-$(CONFIG_Y) or
+C$(E)MD, is read with a wildcard per reference; a target that nests references always concerns.
 The text is an allow-list: a test program run by path with plain arguments, or one command
 followed by a last top-level `; test $$? -eq N` (N not 0) or `; test $$? -ne 0`, which expects a
 failure; that command starts with a function tests/fate-run.sh defines or a program path, so no
@@ -21,6 +22,7 @@ import re
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from functools import lru_cache
 
 # FATE harness paths and suffixes; tests/Makefile sets FFMPEG.
 HARNESS_VARIABLES = frozenset({"TARGET_PATH", "TARGET_SAMPLES", "EXESUF", "PROGSSUF", "FFMPEG"})
@@ -50,6 +52,12 @@ LITERAL_NAME = r"[A-Za-z0-9_.+-]+"
 REFERENCE = r"\$(?:\([^()]*\)|\{[^{}]*\}|[^\s$(){}])"
 REFERENCE_RE = re.compile(REFERENCE)
 HOLE = re.compile(f"{REFERENCE}|%")
+# A reference may nest others: one alternative per bracket form, five levels deep.
+_ROUND, _CURLY = r"[^()]*", r"[^{}]*"
+for _ in range(5):
+    _ROUND, _CURLY = rf"(?:[^()]|\({_ROUND}\))*", rf"(?:[^{{}}]|\{{{_CURLY}\}})*"
+NESTING = rf"\$(?:\({_ROUND}\)|\{{{_CURLY}\}}|[^\s$(){{}}])"
+NESTING_RE = re.compile(NESTING)
 # A literal name piece starts with fate- and ends before % , ) } $, or at a - or _ before a blank.
 # Known limit: a name split inside a word, as in $(addprefix fate,-t), is no piece.
 NAME_PIECE = re.compile(
@@ -68,6 +76,11 @@ _HARNESS_NAMES = "|".join(sorted(HARNESS_VARIABLES))
 HARNESS_ASSIGN = re.compile(rf"(?<![A-Za-z0-9_])({_HARNESS_NAMES}){ASSIGN}")
 HARNESS_WORD = re.compile(rf"(?<![A-Za-z0-9_])({_HARNESS_NAMES})(?![A-Za-z0-9_])")
 DEFINE = re.compile(rf"{MODIFIERS}define\b")
+# The variable name before an assignment operator or after define, references included.
+NAME_WORD = rf"(?:{NESTING}|[A-Za-z0-9_.-])+"
+ASSIGNED_NAME = re.compile(rf"(?<!\$)({NAME_WORD}){ASSIGN}")  # $$2 is shell text
+DEFINED_NAME = re.compile(rf"{MODIFIERS}define[ \t]+({NAME_WORD})")
+HARNESS_VALUE = re.compile(rf"(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})*")
 ENDEF = re.compile(r"endef\b")
 MODIFIER_ONLY = re.compile(MODIFIERS)
 MODIFIER_TAIL = re.compile(r"(?:(?:^|\s)(?:override|export|private|unexport))*\s*$")
@@ -268,6 +281,24 @@ def _reference_name(reference: str) -> str | None:
     return inner if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", inner) else None
 
 
+@lru_cache(maxsize=1 << 16)
+def _computed_names(text: str) -> tuple[tuple[int, re.Pattern[str]], ...]:
+    """Return the start and wildcard pattern of each assigned name that holds a reference."""
+    matches = [*ASSIGNED_NAME.finditer(text), *DEFINED_NAME.finditer(text)]
+    return tuple(
+        (match.start(1), re.compile(".*".join(map(re.escape, NESTING_RE.split(match[1])))))
+        for match in matches
+        if "$" in match[1]
+    )
+
+
+def _computed_starts(text: str, name: str) -> list[int]:
+    """Return where the text assigns a computed name that can be the given name."""
+    if "$" not in text:
+        return []
+    return [start for start, pattern in _computed_names(text) if pattern.fullmatch(name)]
+
+
 def _variable_names(lines: Sequence[MakeLine], reference: str, target: str) -> bool:
     """Return True when an assignment of the variable, or of one it reads, names the target."""
     name = _reference_name(reference)
@@ -276,7 +307,9 @@ def _variable_names(lines: Sequence[MakeLine], reference: str, target: str) -> b
     queue = [name]
     for current in queue:
         assign = re.compile(rf"(?<![A-Za-z0-9_.-]){re.escape(current)}{ASSIGN}")
-        for line in filter(lambda item: assign.search(item.text), lines):
+        for line in lines:
+            if not assign.search(line.text) and not _computed_starts(line.text, current):
+                continue
             if _names(line.text, target) or _piece_names(line.text, target):
                 return True
             reads = map(_reference_name, REFERENCE_RE.findall(line.text))
@@ -301,12 +334,15 @@ def _prefix_concerns(prefix: str, target: str, lines: Sequence[MakeLine]) -> boo
     head = prefix[: tail.start()] if tail else prefix
     if ":" not in head:
         return "override" in prefix.split()
+    if any("$" in reference[1:] for reference in NESTING_RE.findall(head)):
+        return True
     return any(_word_concerns(word, target, lines) for word in TARGET_WORD.findall(head))
 
 
 def _cmd_prefixes(text: str) -> list[str]:
     """Return the text before each CMD assignment, or before CMD on a define line."""
     prefixes = [text[: match.start()] for match in CMD_ASSIGN.finditer(text)]
+    prefixes.extend(text[:start] for start in _computed_starts(text, "CMD"))
     word = CMD_WORD.search(text)
     if not prefixes and word and DEFINE.match(text):
         prefixes.append(text[: word.start()])
@@ -320,6 +356,19 @@ def _concerns(setter: CmdLine, target: str, lines: Sequence[MakeLine]) -> bool:
     )
 
 
+def _file_level_harness(line: MakeLine, match: re.Match[str]) -> bool:
+    """Return True for a plain file-level harness assignment that tests/Makefile may hold."""
+    value = line.text[match.end() :].strip()
+    return (
+        line.file == MAKEFILE
+        and not line.in_define
+        and MODIFIER_ONLY.fullmatch(line.text[: match.start()]) is not None
+        and not match[0].endswith("!=")
+        and HARNESS_VALUE.fullmatch(value) is not None
+        and _foreign(value) is None
+    )
+
+
 def _harness_refusals(
     lines: Sequence[MakeLine], literal_lines: AbstractSet[MakeLine]
 ) -> list[tuple[MakeLine, str]]:
@@ -327,9 +376,11 @@ def _harness_refusals(
     refused = []
     for line in filter(lambda item: item not in literal_lines, lines):
         for match in HARNESS_ASSIGN.finditer(line.text):
-            file_level = line.file == MAKEFILE and not line.in_define
-            if not (file_level and MODIFIER_ONLY.fullmatch(line.text[: match.start()])):
+            if not _file_level_harness(line, match):
                 refused.append((line, match[1]))
+        refused.extend(
+            (line, name) for name in sorted(HARNESS_VARIABLES) if _computed_starts(line.text, name)
+        )
         word = HARNESS_WORD.search(line.text)
         if word and DEFINE.match(line.text):
             refused.append((line, word[1]))
@@ -382,7 +433,7 @@ def _harness_reason(refused: Sequence[tuple[MakeLine, str]]) -> str | None:
     if not refused:
         return None
     line, name = refused[0]
-    return f"{line.where} assigns harness variable {name}; remove it, tests/fate sets none"
+    return f"{line.where} assigns harness variable {name}; only tests/Makefile may, with plain text"
 
 
 def _command_reason(literal: LiteralCmd, functions: AbstractSet[str]) -> str | None:

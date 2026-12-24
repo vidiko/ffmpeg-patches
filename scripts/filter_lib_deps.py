@@ -449,6 +449,33 @@ def _report(
     return int(excepted != len(gaps) or bool(expired) or bool(stale))
 
 
+def _findings(gaps: list[Gap], exceptions: list[ExceptionEntry], today: date) -> list[str]:
+    """Return one line per gap without a live exception and per stale exception."""
+    entries = {(entry.filter_name, entry.library): entry for entry in exceptions}
+    lines = []
+    for gap in gaps:
+        entry = entries.pop((gap.filter_name, gap.library), None)
+        if entry is not None and entry.expires >= today:
+            continue
+        kind = f"exception expired {entry.expires.isoformat()}" if entry else "new gap"
+        site = f"{gap.site.path}:{gap.site.line} ({gap.site.symbol})"
+        lines.append(f"{gap.filter_name} lib{gap.library}: {kind}, {site}")
+    lines.extend(
+        f"{entry.filter_name} lib{entry.library}: stale exception, no such gap"
+        for entry in entries.values()
+    )
+    return lines
+
+
+def _write_warn_file(path: Path, lines: list[str]) -> None:
+    """Write the findings to a new file; an existing path is an input error."""
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            handle.writelines(f"{line}\n" for line in lines)
+    except OSError as error:
+        raise InputError(f"cannot write --warn-file {path}: {error}") from error
+
+
 def _report_exception_errors(expired: list[ExceptionEntry], stale: list[ExceptionEntry]) -> None:
     for entry in expired:
         print(
@@ -460,7 +487,9 @@ def _report_exception_errors(expired: list[ExceptionEntry], stale: list[Exceptio
         print(f"stale exception: {entry.filter_name} lib{entry.library}", file=sys.stderr)
 
 
-def _scan(root: Path, exceptions: list[ExceptionEntry], today: date) -> int:
+def _scan(root: Path, exceptions: list[ExceptionEntry], today: date, warn_file: Path | None) -> int:
+    if warn_file is not None and os.path.lexists(warn_file):
+        raise InputError(f"--warn-file {warn_file} already exists")
     budget = ReadBudget()
     configure = budget.text(root / "configure")
     registry = budget.text(root / "libavfilter" / "allfilters.c")
@@ -469,9 +498,15 @@ def _scan(root: Path, exceptions: list[ExceptionEntry], today: date) -> int:
     object_map = _read_object_map(root, budget)
     sources = _read_sources(root, budget)
     ownership = _filter_sources(registry, declarations, object_map, sources)
+    if not ownership:
+        raise InputError(f"no filters found in {root}")
     avformat_names = set(re.findall(r"\b(av\w+)\s*\(", _clean(avformat_header)))
     gaps, calls = _find_gaps(ownership, sources, declarations, conditionals, avformat_names)
-    return _report(gaps, exceptions, today, len(ownership), calls)
+    status = _report(gaps, exceptions, today, len(ownership), calls)
+    if warn_file is None or not status:
+        return status
+    _write_warn_file(warn_file, _findings(gaps, exceptions, today))
+    return 0
 
 
 def _date_argument(value: str) -> date:
@@ -489,19 +524,25 @@ def _parser() -> argparse.ArgumentParser:
         default=Path(__file__).with_name("filter_lib_deps_exceptions.toml"),
     )
     parser.add_argument("--today", type=_date_argument, default=date.today())
+    parser.add_argument(
+        "--warn-file",
+        type=Path,
+        metavar="PATH",
+        help="write findings to new file PATH and exit 0; without findings PATH is not created",
+    )
     parser.add_argument("tree", type=Path)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Scan one FFmpeg tree and return 0, 1 for gaps, or 2 for input errors."""
+    """Scan one tree; return 0, 1 for findings without --warn-file, or 2 for input errors."""
     try:
         arguments = _parser().parse_args(argv)
     except SystemExit as error:
         return int(error.code)
     try:
         exceptions = _read_exceptions(arguments.exceptions)
-        return _scan(arguments.tree, exceptions, arguments.today)
+        return _scan(arguments.tree, exceptions, arguments.today, arguments.warn_file)
     except InputError as error:
         print(f"filter-lib-deps: {error}", file=sys.stderr)
         return 2

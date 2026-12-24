@@ -81,7 +81,7 @@ jobs:
     container:
       # semgrep/semgrep:1.178.0, by digest. mirror.gcr.io serves the same
       # digest as Docker Hub without its anonymous pull limit.
-      image: mirror.gcr.io/semgrep/semgrep:1.178.0@sha256:32e459968daabe7ab86968184a29109b9564aa00392401156f9788452b42786b
+      image: mirror.gcr.io/semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
     steps:
       - *stop-on-draft
       - &checkout

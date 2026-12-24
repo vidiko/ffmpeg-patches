@@ -2,13 +2,16 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Flag empty FATE references whose test command can exit 0 after an error.
 
-An empty reference compares no output, so only the exit status decides the test. This is an
-allow-list: a test program run by path with plain arguments, or one command followed by a last
-top-level `; test $$? -eq N` (N not 0) or `; test $$? -ne 0`, which expects a failure; that
-command starts with a function tests/fate-run.sh defines or a program path, so no `!`,
-grouping or shell builtin such as exec or exit.
-Make references other than harness placeholders must be expanded; any left over, or any whose
-variable is assigned in a form the parser does not read, are findings.
+An empty reference compares no output, so only the exit status decides the test. The command is
+read literally from one top-level `fate-x: CMD = text` line; no make variable is ever expanded.
+Any other line that can set CMD or a harness variable for the test, in any form, is a finding.
+A variable target also concerns the test when an assignment holds a literal `fate-` name piece
+that the test name starts with.
+The text is an allow-list: a test program run by path with plain arguments, or one command
+followed by a last top-level `; test $$? -eq N` (N not 0) or `; test $$? -ne 0`, which expects a
+failure; that command starts with a function tests/fate-run.sh defines or a program path, so no
+`!`, grouping or shell builtin such as exec or exit.
+Its `$` references are harness placeholders only.
 Every other form is a finding, ffprobe and bare ffmpeg to the null muxer included.
 """
 
@@ -17,6 +20,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
 
 # FATE harness paths and suffixes; tests/Makefile sets FFMPEG.
 HARNESS_VARIABLES = frozenset({"TARGET_PATH", "TARGET_SAMPLES", "EXESUF", "PROGSSUF", "FFMPEG"})
@@ -35,6 +39,38 @@ COMMAND_WORD = re.compile(rf"(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})+")
 FUNCTION_DEFINITION = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)", re.MULTILINE)
 EXIT_STATUS_TEST = re.compile(r"\s*test \$\$\? -(?P<op>eq|ne) (?P<code>\d+)\s*")
 SCAN_START = ("", False)
+MAKEFILE = "tests/Makefile"
+MODIFIER_WORDS = frozenset({"override", "export", "private", "unexport"})
+RESERVED_WORDS = MODIFIER_WORDS | {"define", "undefine"}
+# Any make assignment operator: =, :=, ::=, :::=, +=, ?=, !=.
+ASSIGN = r"[ \t]*(?::{0,3}|[+?!])="
+MODIFIERS = r"(?:(?:override|export|private|unexport)[ \t]+)*"
+LITERAL_NAME = r"[A-Za-z0-9_.+-]+"
+# A reference is $(...), ${...} or $x; a target word is literal text and references.
+REFERENCE = r"\$(?:\([^()]*\)|\{[^{}]*\}|[^\s$(){}])"
+REFERENCE_RE = re.compile(REFERENCE)
+HOLE = re.compile(f"{REFERENCE}|%")
+# A literal name piece starts with fate- and ends before % , ) } $, or at a - or _ before a blank.
+# Known limit: a name split inside a word, as in $(addprefix fate,-t), is no piece.
+NAME_PIECE = re.compile(
+    r"(?<![A-Za-z0-9_.+%-])(fate-[A-Za-z0-9_.+-]*)(?:(?=[%,)}$])|(?<=[-_])(?=\s|$))"
+)
+# Text right after `$(subst ` is the text subst removes; it never builds a name.
+SUBST_REMOVED = re.compile(r"\$[({]subst[ \t]+\Z")
+TARGET_WORD = re.compile(rf"(?:{REFERENCE}|[^\s$(){{}},:;=])+")
+COMMENT = re.compile(r"(?<!\\)#")
+LITERAL_CMD = re.compile(
+    rf"({LITERAL_NAME}(?:[ \t]+{LITERAL_NAME})*)[ \t]*:[ \t]*CMD[ \t]*=[ \t]*(.*)"
+)
+CMD_ASSIGN = re.compile(rf"(?<![A-Za-z0-9_])CMD{ASSIGN}")
+CMD_WORD = re.compile(r"(?<![A-Za-z0-9_])CMD(?![A-Za-z0-9_])")
+_HARNESS_NAMES = "|".join(sorted(HARNESS_VARIABLES))
+HARNESS_ASSIGN = re.compile(rf"(?<![A-Za-z0-9_])({_HARNESS_NAMES}){ASSIGN}")
+HARNESS_WORD = re.compile(rf"(?<![A-Za-z0-9_])({_HARNESS_NAMES})(?![A-Za-z0-9_])")
+DEFINE = re.compile(rf"{MODIFIERS}define\b")
+ENDEF = re.compile(r"endef\b")
+MODIFIER_ONLY = re.compile(MODIFIERS)
+MODIFIER_TAIL = re.compile(r"(?:(?:^|\s)(?:override|export|private|unexport))*\s*$")
 ADVICE = (
     "compare output the success path must produce, such as framecrc with -xerror, "
     "or test the exit status"
@@ -100,12 +136,17 @@ def _expects_failure(command: str, functions: AbstractSet[str]) -> bool:
     return code != 0 if match["op"] == "eq" else code == 0
 
 
+def _foreign(command: str) -> str | None:
+    """Return the first make reference that is no harness placeholder, or None."""
+    for match in MAKE_DOLLAR.finditer(command):
+        if match[0] != "$$" and match[1] not in HARNESS_VARIABLES:
+            return match[0]
+    return None
+
+
 def accepted(command: str, functions: AbstractSet[str]) -> bool:
     """Return True when an empty reference cannot hide an error of this command."""
-    if any(
-        match[0] != "$$" and match[1] not in HARNESS_VARIABLES
-        for match in MAKE_DOLLAR.finditer(command)
-    ):
+    if _foreign(command) is not None:
         return False
     return _test_program_run(command.split()) or _expects_failure(command, functions)
 
@@ -118,23 +159,262 @@ def _label(command: str) -> str:
     return " ".join(tokens[:2]) if tokens[0] == "run" else tokens[0]
 
 
-def findings(
-    empty_refs: Sequence[str],
-    commands: Mapping[str, Sequence[str]],
-    functions: AbstractSet[str],
-) -> list[str]:
-    """Return one finding per empty reference whose test command is not on the allow-list."""
-    found = []
-    for name in sorted(set(empty_refs)):
-        target = f"fate-{name}"
-        variants = commands.get(target, ())
-        if not variants:
-            found.append(f"{target}: empty reference and no CMD in tests/fate")
+@dataclass(frozen=True)
+class MakeLine:
+    """One logical makefile line, its file, first physical line number and define state."""
+
+    file: str
+    number: int
+    text: str
+    in_define: bool
+
+    @property
+    def where(self) -> str:
+        """Return the file:line label that messages use."""
+        return f"{self.file}:{self.number}"
+
+
+@dataclass(frozen=True)
+class LiteralCmd:
+    """A line `fate-x: CMD = text` with literal targets, outside define."""
+
+    line: MakeLine
+    targets: tuple[str, ...]
+    text: str
+
+
+@dataclass(frozen=True)
+class CmdLine:
+    """A non-literal line that can set CMD, with the text before each CMD assignment."""
+
+    line: MakeLine
+    prefixes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Reading:
+    """Every logical line, the literal CMD lines, the other CMD lines and the harness refusals."""
+
+    lines: list[MakeLine]
+    literals: list[LiteralCmd]
+    setters: list[CmdLine]
+    harness: list[tuple[MakeLine, str]]
+
+
+def _logical_lines(text: str) -> list[tuple[int, str]]:
+    """Join backslash continuations, cut comments, keep each first physical line number."""
+    joined: list[tuple[int, str]] = []
+    start, parts = 0, []
+    for number, raw in enumerate(text.split("\n"), 1):
+        piece = raw.removesuffix("\r")
+        start = start if parts else number
+        if (len(piece) - len(piece.rstrip("\\"))) % 2:
+            parts.append(piece[:-1].strip())
             continue
-        rejected = [command for command in variants if not accepted(command, functions)]
-        if rejected:
-            found.append(
-                f"{target}: empty reference, but `{_label(rejected[0])}` can exit 0 after "
-                f"an error; {ADVICE}"
-            )
+        parts.append(piece.strip())
+        joined.append((start, " ".join(parts)))
+        parts = []
+    if parts:
+        joined.append((start, " ".join(parts)))
+    return [(number, COMMENT.split(line, 1)[0].strip()) for number, line in joined]
+
+
+def _scan(files: Mapping[str, str]) -> list[MakeLine]:
+    """Return every logical line of every file, marking those inside define blocks."""
+    lines = []
+    for name in sorted(files):
+        depth = 0
+        for number, text in _logical_lines(files[name]):
+            inside = depth > 0
+            if inside and ENDEF.match(text):
+                depth -= 1
+            elif DEFINE.match(text):
+                depth += 1
+                inside = True
+            lines.append(MakeLine(name, number, text, inside))
+    return lines
+
+
+def _literal(line: MakeLine) -> LiteralCmd | None:
+    """Read `target... : CMD = text` with literal targets and no modifier, else None."""
+    match = None if line.in_define else LITERAL_CMD.fullmatch(line.text)
+    if match is None:
+        return None
+    targets = tuple(match[1].split())
+    if RESERVED_WORDS.intersection(targets):
+        return None
+    return LiteralCmd(line, targets, match[2])
+
+
+def _names(text: str, target: str) -> bool:
+    """Return True when the text holds the target as a whole word."""
+    return (
+        re.search(rf"(?<![A-Za-z0-9_.+%-]){re.escape(target)}(?![A-Za-z0-9_.+%-])", text)
+        is not None
+    )
+
+
+def _piece_names(text: str, target: str) -> bool:
+    """Return True when the text holds a literal name piece that the target starts with."""
+    pieces = (
+        m[1] for m in NAME_PIECE.finditer(text) if not SUBST_REMOVED.search(text[: m.start()])
+    )
+    return any(target.startswith(piece) for piece in pieces)
+
+
+def _reference_name(reference: str) -> str | None:
+    """Return the variable a plain reference reads, None for a function call or other form."""
+    inner = reference[2:-1] if reference[1] in "({" else reference[1:]
+    return inner if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", inner) else None
+
+
+def _variable_names(lines: Sequence[MakeLine], reference: str, target: str) -> bool:
+    """Return True when an assignment of the variable, or of one it reads, names the target."""
+    name = _reference_name(reference)
+    if name is None:
+        return True
+    queue = [name]
+    for current in queue:
+        assign = re.compile(rf"(?<![A-Za-z0-9_.-]){re.escape(current)}{ASSIGN}")
+        for line in filter(lambda item: assign.search(item.text), lines):
+            if _names(line.text, target) or _piece_names(line.text, target):
+                return True
+            reads = map(_reference_name, REFERENCE_RE.findall(line.text))
+            queue.extend(dict.fromkeys(item for item in reads if item and item not in queue))
+    return False
+
+
+def _word_concerns(word: str, target: str, lines: Sequence[MakeLine]) -> bool:
+    """Return True when a make target word, read with wildcards, can be the target."""
+    holes = HOLE.findall(word)
+    if not holes:
+        return word == target
+    literals = HOLE.split(word)
+    if any(literals):
+        return re.fullmatch(".*".join(map(re.escape, literals)), target) is not None
+    return "%" in holes or any(_variable_names(lines, hole, target) for hole in holes)
+
+
+def _prefix_concerns(prefix: str, target: str, lines: Sequence[MakeLine]) -> bool:
+    """Return True when the text before a CMD assignment can scope it to the target."""
+    tail = MODIFIER_TAIL.search(prefix)
+    head = prefix[: tail.start()] if tail else prefix
+    if ":" not in head:
+        return "override" in prefix.split()
+    return any(_word_concerns(word, target, lines) for word in TARGET_WORD.findall(head))
+
+
+def _cmd_prefixes(text: str) -> list[str]:
+    """Return the text before each CMD assignment, or before CMD on a define line."""
+    prefixes = [text[: match.start()] for match in CMD_ASSIGN.finditer(text)]
+    word = CMD_WORD.search(text)
+    if not prefixes and word and DEFINE.match(text):
+        prefixes.append(text[: word.start()])
+    return prefixes
+
+
+def _concerns(setter: CmdLine, target: str, lines: Sequence[MakeLine]) -> bool:
+    """Return True when a line that can set CMD may do so for the target."""
+    return _names(setter.line.text, target) or any(
+        _prefix_concerns(prefix, target, lines) for prefix in setter.prefixes
+    )
+
+
+def _harness_refusals(
+    lines: Sequence[MakeLine], literal_lines: AbstractSet[MakeLine]
+) -> list[tuple[MakeLine, str]]:
+    """List each harness assignment the reader refuses; tests/Makefile may set them file-level."""
+    refused = []
+    for line in filter(lambda item: item not in literal_lines, lines):
+        for match in HARNESS_ASSIGN.finditer(line.text):
+            file_level = line.file == MAKEFILE and not line.in_define
+            if not (file_level and MODIFIER_ONLY.fullmatch(line.text[: match.start()])):
+                refused.append((line, match[1]))
+        word = HARNESS_WORD.search(line.text)
+        if word and DEFINE.match(line.text):
+            refused.append((line, word[1]))
+    return refused
+
+
+def _setters(lines: Sequence[MakeLine], literal_lines: AbstractSet[MakeLine]) -> list[CmdLine]:
+    """Keep each non-literal line that can set CMD, with its prefixes computed once."""
+    found = []
+    for line in filter(lambda item: item not in literal_lines, lines):
+        prefixes = _cmd_prefixes(line.text)
+        if prefixes:
+            found.append(CmdLine(line, tuple(prefixes)))
     return found
+
+
+def read_files(files: Mapping[str, str]) -> Reading:
+    """Read the makefile texts once into lines, CMD lines and refused harness lines."""
+    lines = _scan(files)
+    literals = [literal for literal in map(_literal, lines) if literal is not None]
+    literal_lines = {item.line for item in literals}
+    harness = _harness_refusals(lines, literal_lines)
+    return Reading(lines, literals, _setters(lines, literal_lines), harness)
+
+
+def _wanted(target: str) -> str:
+    """Name the one form this check reads."""
+    return f'write one literal line "{target}: CMD = run tests/..."'
+
+
+def _other_reason(target: str, others: Sequence[MakeLine]) -> str | None:
+    """Explain the first other line that can set CMD for the target."""
+    if not others:
+        return None
+    return f"{others[0].where} sets CMD in a form this check does not read; {_wanted(target)}"
+
+
+def _literal_reason(target: str, own: Sequence[LiteralCmd]) -> str | None:
+    """Explain a target with several literal CMD lines or a line with several targets."""
+    if len(own) > 1:
+        sites = ", ".join(item.line.where for item in own)
+        return f"CMD is set on {len(own)} literal lines ({sites}); {_wanted(target)}"
+    if len(own[0].targets) > 1:
+        return f"{own[0].line.where} sets CMD for several targets at once; {_wanted(target)}"
+    return None
+
+
+def _harness_reason(refused: Sequence[tuple[MakeLine, str]]) -> str | None:
+    """Explain the first refused harness assignment."""
+    if not refused:
+        return None
+    line, name = refused[0]
+    return f"{line.where} assigns harness variable {name}; remove it, tests/fate sets none"
+
+
+def _command_reason(literal: LiteralCmd, functions: AbstractSet[str]) -> str | None:
+    """Explain a literal command that the allow-list does not accept."""
+    if accepted(literal.text, functions):
+        return None
+    where, foreign = literal.line.where, _foreign(literal.text)
+    if foreign:
+        return f"{where} reads {foreign}, which this check never expands; write the literal text"
+    return f"`{_label(literal.text)}` ({where}) can exit 0 after an error; {ADVICE}"
+
+
+def _finding(target: str, reading: Reading, functions: AbstractSet[str]) -> str | None:
+    """Return the finding for one empty reference, or None when its command is accepted."""
+    own = [item for item in reading.literals if target in item.targets]
+    others = [item.line for item in reading.setters if _concerns(item, target, reading.lines)]
+    if not own and not others:
+        return f"{target}: empty reference and no CMD in tests/fate"
+    reason = _other_reason(target, others)
+    if reason is None and own:
+        reason = _literal_reason(target, own)
+    if reason is None:
+        reason = _harness_reason(reading.harness)
+    if reason is None and own:
+        reason = _command_reason(own[0], functions)
+    return f"{target}: empty reference, but {reason}" if reason else None
+
+
+def findings(
+    empty_refs: Sequence[str], files: Mapping[str, str], functions: AbstractSet[str]
+) -> list[str]:
+    """Return one finding per empty reference whose CMD is not one accepted literal line."""
+    reading = read_files(files)
+    found = [_finding(f"fate-{name}", reading, functions) for name in sorted(set(empty_refs))]
+    return [item for item in found if item]

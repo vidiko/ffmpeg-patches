@@ -1392,11 +1392,54 @@ class MessagePathStdinTest(GitFixture):
         result = self._run_signoff_stdin(named + "\n", cwd=linked)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def _reinit_git_dir(self, name: str) -> Path:
+        """Move the fixture's Git directory to a new parent under the given name."""
+        parent = self.root / "git-dirs" / str(len(list(self.root.glob("git-dirs/*"))))
+        parent.mkdir(parents=True)
+        self.git("init", "-q", "--separate-git-dir", str(parent / name))
+        return parent / name
+
+    def test_message_path_stdin_accepts_raw_and_shell_quoted_path(self) -> None:
+        """Judge the same file for the path as it is and for its shell-quoted form."""
+        self._check_raw_and_quoted("a b", "a$HOME b", "$(id)", "a'b", "a' b", "'q'", "a`id`")
+
+    @unittest.skipUnless(os.name == "posix", "fixture path is not a valid Windows name")
+    def test_message_path_stdin_accepts_posix_only_names(self) -> None:
+        """Judge both forms for a double quote, a backslash and a trailing space."""
+        self._check_raw_and_quoted('a"b', "a\\b", "end ")
+
+    def _check_raw_and_quoted(self, *names: str) -> None:
+        """Pass a signed and refuse an unsigned message in either form of each path."""
+        for name in names:
+            message = self._reinit_git_dir(name) / "MERGE_MSG"
+            quoted = shlex.quote(str(message))
+            self.assertNotEqual(quoted, str(message))
+            for form in (str(message), quoted):
+                with self.subTest(form=form):
+                    message.write_text(f"Subject\n\n{TRAILER}\n", encoding="utf-8")
+                    signed = self._run_signoff_stdin(form + "\n")
+                    self.assertEqual(signed.returncode, 0, signed.stderr)
+                    message.write_text("Subject without trailer\n", encoding="utf-8")
+                    refused = self._run_signoff_stdin(form + "\n")
+                    self.assertEqual(refused.returncode, 1, refused.stderr)
+
+    def test_message_path_stdin_refuses_other_quoting(self) -> None:
+        """Refuse quoting that no Lefthook version writes, even around the right file."""
+        message = self._reinit_git_dir("a b") / "MERGE_MSG"
+        message.write_text(f"Subject\n\n{TRAILER}\n", encoding="utf-8")
+        plain = str(message)
+        split = "'" + plain.replace("a b", "a''\\ ''b") + "'"
+        for form in (f'"{plain}"', f"''{plain}''", split, f"'{plain}", f"{plain}'", "'", "''"):
+            with self.subTest(form=form):
+                result = self._run_signoff_stdin(form + "\n")
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("allow-list", result.stderr)
+
     def test_message_path_stdin_allow_list_refuses_other_signed_file(self) -> None:
         """Refuse a signed file elsewhere in the work tree as cannot decide."""
         elsewhere = self.root / "elsewhere.txt"
         elsewhere.write_text(f"Subject\n\n{TRAILER}\n", encoding="utf-8")
-        for form in ("elsewhere.txt", str(elsewhere)):
+        for form in ("elsewhere.txt", str(elsewhere), f"'{elsewhere}'"):
             with self.subTest(form=form):
                 result = self._run_signoff_stdin(form + "\n")
                 self.assertEqual(result.returncode, 2, result.stderr)

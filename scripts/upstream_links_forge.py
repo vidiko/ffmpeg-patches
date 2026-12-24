@@ -63,7 +63,7 @@ REQUEST_TIMEOUT = upstream_drift.REQUEST_TIMEOUT
 REQUEST_PAUSE_SECONDS = 0.5
 # The budget lets a complete scan at MAX_CANDIDATES finish at the measured CI pace with headroom.
 # test_scan_budget_covers_candidate_cap_at_measured_ci_pace pins it.
-# upstream.yml gives the links job two budgets (check, then fill) plus 10 minutes.
+# upstream.yml gives the links job this budget plus 10 minutes.
 SCAN_BUDGET_SECONDS = 1800
 PAGE_SIZE = 50
 MAX_PULL_PAGES = 20
@@ -498,7 +498,8 @@ def _parse_forge_pull(raw: object, partial_files: bool) -> dict[str, object]:
     body = checked["body"]
     if body is not None and not isinstance(body, str):
         raise DriftError(f"pull {item['number']}: invalid body")
-    if body is not None:
+    # Only an own pull's body is read later; a listed pull (partial_files) may exceed the limits.
+    if body is not None and not partial_files:
         _bounded_text(body, "body", MAX_BODY_CHARS)
         _issue_matches(body, int(item["number"]))
     item["updated_at"] = checked["updated_at"]

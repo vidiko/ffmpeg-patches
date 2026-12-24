@@ -297,6 +297,101 @@ class PlantedSceneSadOverlapTest(unittest.TestCase):
                 self.assertEqual((rc, err), (1, ""))
                 self.assertEqual(out.strip(), "25805 25950 bcoudurier same-files merged")
 
+    def test_planted_overlap_with_warn_file_exits_zero_with_one_entry(self) -> None:
+        """A new overlap alone writes one warning entry, exits 0 and leaves the manifest."""
+        warn, manifest = self.root / "warn.txt", self.root / "upstream-contributions.json"
+        before = manifest.read_bytes()
+        rc, out, err = run_cli(
+            self.root, self.planted_forge(), "check", "--pull", "25805", "--warn-file", str(warn)
+        )
+        entry = "25805 25950 bcoudurier same-files merged\n"
+        self.assertEqual((rc, out, err), (0, entry, ""))
+        self.assertEqual(warn.read_text(encoding="utf-8"), entry)
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_planted_warn_file_is_absent_without_findings_or_on_error(self) -> None:
+        """No finding exits 0, a read error exits 2, and neither creates a warning file."""
+        warn = self.root / "warn.txt"
+        clean = self.planted_forge(other_files_json='[{"filename": "tests/checkasm/other.c"}]')
+        for forge, status in ((clean, 0), (FakeForge({}), 2)):
+            with self.subTest(status=status):
+                rc, _, err = run_cli(
+                    self.root, forge, "check", "--pull", "25805", "--warn-file", str(warn)
+                )
+                self.assertEqual((rc, "error:" in err), (status, status == 2))
+                self.assertFalse(warn.exists())
+
+    def test_diagnostic_without_finding_creates_no_warn_file(self) -> None:
+        """A report line that is no finding is printed, but warns nobody."""
+        warn = self.root / "warn.txt"
+        with unittest.mock.patch.object(upstream_links, "check_overlaps", return_value=(["n"], [])):
+            rc, out, err = run_cli(self.root, FakeForge({}), "check", "--warn-file", str(warn))
+        self.assertEqual((rc, out, err), (0, "n\n", ""))
+        self.assertFalse(warn.exists())
+
+    def test_planted_existing_warn_file_is_refused_and_kept(self) -> None:
+        """An existing path, such as the manifest itself, exits 2 with its bytes unchanged."""
+        manifest = self.root / "upstream-contributions.json"
+        before = manifest.read_bytes()
+        rc, out, err = run_cli(
+            self.root,
+            self.planted_forge(),
+            "check",
+            "--pull",
+            "25805",
+            "--warn-file",
+            str(manifest),
+        )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("already exists", err)
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_planted_unwritable_warn_file_exits_two(self) -> None:
+        """An overlap that cannot be written is an error, not a silent pass."""
+        warn = self.root / "missing" / "warn.txt"
+        rc, out, err = run_cli(
+            self.root, self.planted_forge(), "check", "--pull", "25805", "--warn-file", str(warn)
+        )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("error:", err)
+
+    def test_planted_warn_file_created_during_the_scan_is_kept(self) -> None:
+        """A report another run writes during the scan is refused with exit 2, not replaced."""
+        warn, forge = self.root / "warn.txt", self.planted_forge()
+
+        def racing_forge(url: str) -> dict | list:
+            warn.write_text("other run\n", encoding="utf-8")
+            return forge(url)
+
+        rc, out, err = run_cli(
+            self.root, racing_forge, "check", "--pull", "25805", "--warn-file", str(warn)
+        )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("error:", err)
+        self.assertEqual(warn.read_text(encoding="utf-8"), "other run\n")
+
+    def test_planted_failed_warn_file_write_leaves_nothing(self) -> None:
+        """A write that stops halfway exits 2 and leaves neither a report nor a staging path."""
+        warn, before = self.root / "warn.txt", sorted(self.root.iterdir())
+
+        def short_write(path: Path, text: str, **_: object) -> int:
+            path.write_bytes(text[:8].encode())
+            raise OSError("no space left")
+
+        with unittest.mock.patch.object(Path, "write_text", short_write):
+            rc, out, err = run_cli(
+                self.root,
+                self.planted_forge(),
+                "check",
+                "--pull",
+                "25805",
+                "--warn-file",
+                str(warn),
+            )
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("no space left", err)
+        self.assertEqual(sorted(self.root.iterdir()), before)
+
     def test_planted_control_same_author_exits_zero(self) -> None:
         """A same-author candidate needs no file request or new relation."""
         same_author_json = PLANTED_OTHER_25950_JSON.replace('"bcoudurier"', '"lusoris"')
@@ -858,13 +953,14 @@ class FillAndCheckCommandTest(unittest.TestCase):
         self.assertIn("exceeds 1 pages", err)
 
     def test_scheduled_workflow_runs_upstream_links_check_read_only(self) -> None:
-        """Verify upstream.yml runs upstream_links.py check and fails the job on overlap."""
+        """Verify upstream.yml runs the check with a warning file and no masked exit status."""
         path = Path(__file__).resolve().parent.parent / ".github/workflows/upstream.yml"
         workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
         steps = workflow["jobs"]["links"]["steps"]
         links = next(step for step in steps if step.get("id") == "links")
-        self.assertEqual(links["run"], "python3 scripts/upstream_links.py check")
-        self.assertFalse(links.get("continue-on-error", False))
+        self.assertTrue(links["run"].startswith("python3 scripts/upstream_links.py check "))
+        self.assertIn(" --warn-file upstream-overlaps.txt", links["run"])
+        self.assertNotIn("continue-on-error", links)
         self.assertEqual(workflow["permissions"], {"contents": "read"})
 
 
@@ -2324,6 +2420,17 @@ class OversizedCandidateTest(unittest.TestCase):
             self.assertIn("undecided", out)
             self.assertEqual(self.path.read_bytes(), before)
 
+    def test_planted_undecided_alone_with_warn_file_exits_zero(self) -> None:
+        """An undecided comparison alone is one warning entry, not a failure."""
+        warn = self.root / "warn.txt"
+        forge = self.forge_with_files(upstream_forge.MAX_FILE_ROWS + 1)
+        forge.answers[f"{API}/pulls/102/files?limit=50&page=1"] = []
+        rc, out, err = run_cli(self.root, forge, "check", "--warn-file", str(warn))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertIn("undecided", out)
+        self.assertEqual(warn.read_text(encoding="utf-8"), out)
+
     def test_fill_and_dry_run_report_undecided_without_recording_false_relation(self) -> None:
         """Both fill modes expose partial nonmatches and store only proven relations."""
         before = self.path.read_bytes()
@@ -2591,6 +2698,28 @@ class FailClosedForgeTest(unittest.TestCase):
         """Clause 65 aborts without recording a partial issue list."""
         self.own["body"] = "\n".join(f"Fixes #{n}" for n in range(1, 66))
         self.assert_rejected("65", 10)
+
+    def test_planted_own_body_over_length_limit_is_error(self) -> None:
+        """An own pull body one character over the ceiling aborts both commands."""
+        self.own["body"] = "x" * 262145
+        self.assert_rejected("body", 10)
+
+    def test_planted_listed_pull_body_over_limits_is_accepted(self) -> None:
+        """Another author's long body or 65 issue clauses stop neither command."""
+        self.answers[f"{API}/pulls/101/files?limit=50&page=1"] = [{"filename": "other.c"}]
+        clauses = "\n".join(f"Fixes #{n}" for n in range(1, 66))
+        for name, body in (("clauses", clauses), ("length", "x" * 262145)):
+            for command in ("fill", "check"):
+                with self.subTest(body=name, command=command):
+                    self.path.write_bytes(self.before)
+                    self.candidate["body"] = body
+                    rc, _, err = run_cli(self.root, FakeForge(self.answers), command)
+                    self.assertEqual((rc, err), (0, ""))
+
+    def test_listed_pull_body_type_is_still_checked(self) -> None:
+        """A listed pull whose body is no string remains an error."""
+        self.candidate["body"] = 123
+        self.assert_rejected("body")
 
     def assert_issue_items(self, body: str, expected: list[int], ignored: int = 0) -> None:
         """Fill a real fixture manifest and verify complete local items and one count line."""
@@ -3009,8 +3138,8 @@ class FailClosedForgeTest(unittest.TestCase):
         self.assertEqual(out.count("foreign issue addresses"), 1)
 
     def test_text_field_limits_reject_overflow(self) -> None:
-        """Titles, account names, branch names, bodies and inline paths have hard ceilings."""
-        for field, limit in (("title", 4096), ("body", 262144), ("files", 4096)):
+        """Titles, account names, branch names and inline paths of listed pulls have ceilings."""
+        for field, limit in (("title", 4096), ("files", 4096)):
             original = self.candidate.get(field)
             value = "x" * (limit + 1)
             self.candidate[field] = [value] if field == "files" else value
@@ -3418,6 +3547,25 @@ class BoundedResponseTest(unittest.TestCase):
 
 class BoundedMatcherInputTest(unittest.TestCase):
     """Protect matcher entry points from silently truncating caller collections."""
+
+    def test_merge_related_keeps_history_across_scans(self) -> None:
+        """Two new matches must extend 255 stored rows without changing discovery dates."""
+        fields = {"kind": "pull", "author": "bob", "reason": "same-files", "state": "open"}
+        existing = [dict(fields, number=n, seen="2026-11-11") for n in range(1, 256)]
+        fresh = [
+            upstream_parse.RelatedRow(fields, number=n, seen=TODAY.isoformat()) for n in (256, 257)
+        ]
+
+        merged = upstream_fills.merge_related(existing, fresh)
+
+        self.assertEqual(len(merged), 257)
+        self.assertEqual([row["number"] for row in merged], list(range(1, 258)))
+        self.assertEqual([row["seen"] for row in merged[:255]], ["2026-11-11"] * 255)
+        self.assertEqual(merged[255:], fresh)
+
+    def test_related_cap_exceeds_candidate_limit(self) -> None:
+        """Stored history must have room for more than one scan's candidate limit."""
+        self.assertGreater(upstream_links.series.MAX_RELATED, upstream_forge.MAX_CANDIDATES)
 
     def test_merge_related_rejects_oversized_inputs(self) -> None:
         """Existing and fresh relation lists must fail before the first slice."""

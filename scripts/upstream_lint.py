@@ -1677,12 +1677,12 @@ def _fate_deps(tree: Path, base: str, head: str) -> Step:
 
 
 def _fate_makefiles(tree: Path, head: str) -> dict[str, str]:
-    """Map tests/Makefile and every tests/fate makefile at head to its text."""
-    listing = _git(
-        tree, "ls-tree", "-r", "--name-only", "-z", head, "--", "tests/fate", "tests/Makefile"
-    )
+    """Map every makefile below tests at head to its text; tests/Makefile includes them all."""
+    listing = _git(tree, "ls-tree", "-r", "--name-only", "-z", head, "--", "tests")
     names = [
-        path for path in listing.split("\0") if path.endswith(".mak") or path == "tests/Makefile"
+        path
+        for path in listing.split("\0")
+        if path.endswith(".mak") or PurePosixPath(path).name == "Makefile"
     ]
     return {name: _git(tree, "show", f"{head}:{name}") for name in names}
 

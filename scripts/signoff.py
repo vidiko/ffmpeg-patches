@@ -488,6 +488,14 @@ def destination_tips(url: str, cwd: str | None = None) -> tuple[str, ...]:
     return tuple(tips)
 
 
+def _without_shell_quotes(line: str) -> str:
+    """Undo the shell quoting that newer Lefthook versions add to a path."""
+    # A path from Git ends in the message file name, so a final quote is never its own.
+    if line.startswith("'") and line.endswith("'"):
+        return line[1:-1].replace("'\"'\"'", "'")
+    return line
+
+
 def read_message_path_stdin() -> str:
     """Read exactly one message-file path line from standard input with a byte cap."""
     data = sys.stdin.read(MAX_STDIN_PATH_BYTES + 1)
@@ -500,7 +508,7 @@ def read_message_path_stdin() -> str:
         raise ValueError("message path stdin must be exactly one line")
     if not body:
         raise ValueError("empty message path stdin")
-    return body
+    return _without_shell_quotes(body)
 
 
 def is_git_message_file(path: str) -> bool:

@@ -252,20 +252,20 @@ index 8f600cbf035e333a3dc5ae2338ab2f9c07501bda..e81f691b9f2db429a99f6b603722bc85
          td.in = in;
          td.out = out;
 diff --git a/tests/fate/filter-video.mak b/tests/fate/filter-video.mak
-index 66238f0eaf8b80d70ef1e5ae4a2106259c1bc32b..056c489c6ba74b4dbe4b3806b93c6cfc6d17aee5 100644
+index 1dacb4833cbbd76563f926375c3a79400f71df38..117b4e82f98c433f381f47f3e8e030c893f8d716 100644
 --- a/tests/fate/filter-video.mak
 +++ b/tests/fate/filter-video.mak
-@@ -544,6 +544,10 @@ FATE_FILTER-yes += fate-filter-bt2408-hable
- fate-filter-bt2408-hable: libavfilter/tests/bt2408_hable$(EXESUF)
- fate-filter-bt2408-hable: CMD = run libavfilter/tests/bt2408_hable$(EXESUF)
+@@ -550,6 +550,10 @@ fate-filter-nlmeans-integral: libavfilter/tests/integral$(EXESUF)
+ fate-filter-nlmeans-integral: CMD = run libavfilter/tests/integral$(EXESUF)
+ fate-filter-nlmeans-integral: CMP = null
  
 +FATE_FILTER-$(CONFIG_ZSCALE_FILTER) += fate-filter-zscale-light-levels
 +fate-filter-zscale-light-levels: libavfilter/tests/zscale_light_levels$(EXESUF)
 +fate-filter-zscale-light-levels: CMD = run libavfilter/tests/zscale_light_levels$(EXESUF)
 +
- FATE_FILTER-$(CONFIG_TONEMAP_FILTER) += fate-filter-tonemap-bt2408-hable
- fate-filter-tonemap-bt2408-hable: libavfilter/tests/bt2408_hable$(EXESUF)
- fate-filter-tonemap-bt2408-hable: CMD = run libavfilter/tests/bt2408_hable$(EXESUF) filter
+ DRAWVG_SCRIPT_ALL = $(SRC_PATH)/tests/ref/lavf/drawvg.all
+ 
+ FATE_FILTER-$(CONFIG_DRAWVG_FILTER) += fate-filter-drawvg-interpreter
 diff --git a/tests/ref/fate/filter-zscale-light-levels b/tests/ref/fate/filter-zscale-light-levels
 new file mode 100644
 index 0000000000000000000000000000000000000000..a58aa5c7961d825cdf748b7485ea50db4317befa

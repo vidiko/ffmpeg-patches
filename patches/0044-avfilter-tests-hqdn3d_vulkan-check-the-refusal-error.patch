@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lusoris <lusoris@proton.me>
+Date: Mon, 14 Dec 2026 17:05:16 +0100
+Subject: [PATCH] avfilter/tests/hqdn3d_vulkan: check the refusal error and
+ p012 range
+
+Return a refusal code other than AVERROR(EINVAL) as an error from
+test_refusal. In run_f4_step, return AVERROR_BUG unless frame 0 spans
+0 to 0xFFF0, frames 1 and 2 are 0xFFF0 throughout, and no low 4-bit
+sample bit is set.
+
+Signed-off-by: lusoris <lusoris@proton.me>
+---
+ libavfilter/tests/hqdn3d_vulkan.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/libavfilter/tests/hqdn3d_vulkan.c b/libavfilter/tests/hqdn3d_vulkan.c
+index 66bc733401fd5b37cd3b86c443ca06ec46bcc468..7069eeca094c6d34fefcec88523f693e4eb5ba6b 100644
+--- a/libavfilter/tests/hqdn3d_vulkan.c
++++ b/libavfilter/tests/hqdn3d_vulkan.c
+@@ -581,7 +581,8 @@ static const char *err_to_name(int err)
+     return "other";
+ }
+ 
+-/* Submit a frame from the given pool and report the graph's actual response. */
++/* Submit a frame from the given pool and report the graph's actual response.
++ * A refusal with an error other than AVERROR(EINVAL) is returned. */
+ static int test_refusal(AVFilterContext *src, AVFilterContext *sink,
+                         AVBufferRef *frames_ref, const char *label, int pts,
+                         int *refused_out)
+@@ -626,7 +627,8 @@ static int test_refusal(AVFilterContext *src, AVFilterContext *sink,
+     else
+         printf("accepted\n");
+     fflush(stdout);
+-    err = 0;
++    if (!*refused_out || err == AVERROR(EINVAL))
++        err = 0;
+ 
+ end:
+     av_frame_free(&sw);
+@@ -808,7 +810,7 @@ static int run_f4_step(AVBufferRef *vk_device_ref)
+     AVFilterGraph *graph = NULL;
+     AVFilterContext *gpu_src = NULL, *gpu_sink = NULL;
+     AVFrame *sw_f = NULL, *gpu_in_vk = NULL, *gpu_out_vk = NULL, *sw_out = NULL;
+-    int err;
++    int err, bad = 0;
+ 
+     err = create_gpu_frames_ctx(vk_device_ref, 160, 96, AV_PIX_FMT_P012,
+                                 AV_HWDEVICE_TYPE_VULKAN, &frames_ref);
+@@ -903,10 +905,11 @@ static int run_f4_step(AVBufferRef *vk_device_ref)
+         printf("p012 %d min %u max %u low %u uv %u %u\n",
+                n, min_val, max_val, low_or, (unsigned)uv[0], (unsigned)uv[1]);
+         fflush(stdout);
++        bad |= min_val != (n ? 0xFFF0u : 0) || max_val != 0xFFF0u || low_or;
+         av_frame_unref(sw_out);
+     }
+ 
+-    err = 0;
++    err = bad ? AVERROR_BUG : 0;
+ 
+ end:
+     av_frame_free(&sw_f);

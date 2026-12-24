@@ -95,33 +95,150 @@ rules:
           - pattern-inside: |
               $DST_TYPE *$DST = $TERNARY;
               ...
-              if ($CHECK) {
+              if (!$BUF) {
                 ...
               }
           - pattern-inside: |
               $DST = $TERNARY;
               ...
-              if ($CHECK) {
+              if (!$BUF) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if (... || !$BUF || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if (... || !$BUF || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if ($BUF == NULL) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if ($BUF == NULL) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if (... || $BUF == NULL || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if (... || $BUF == NULL || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if (NULL == $BUF) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if (NULL == $BUF) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if (... || NULL == $BUF || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if (... || NULL == $BUF || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if (!$DST) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if (!$DST) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if (... || !$DST || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if (... || !$DST || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if ($DST == NULL) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if ($DST == NULL) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if (... || $DST == NULL || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if (... || $DST == NULL || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if (NULL == $DST) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if (NULL == $DST) {
+                ...
+              }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $TERNARY;
+              ...
+              if (... || NULL == $DST || ...) {
+                ...
+              }
+          - pattern-inside: |
+              $DST = $TERNARY;
+              ...
+              if (... || NULL == $DST || ...) {
                 ...
               }
       - metavariable-regex:
           metavariable: $ALLOC
           regex: ^(av_malloc|av_mallocz|av_malloc_array|av_calloc|av_realloc|av_realloc_array|av_memdup|malloc|calloc|realloc)$
-      - metavariable-pattern:
-          metavariable: $CHECK
-          pattern-either:
-            - pattern: '!$BUF'
-            - pattern: '$BUF == NULL'
-            - pattern: 'NULL == $BUF'
-            - pattern: '... || !$BUF || ...'
-            - pattern: '... || $BUF == NULL || ...'
-            - pattern: '... || NULL == $BUF || ...'
-            - pattern: '!$DST'
-            - pattern: '$DST == NULL'
-            - pattern: 'NULL == $DST'
-            - pattern: '... || !$DST || ...'
-            - pattern: '... || $DST == NULL || ...'
-            - pattern: '... || NULL == $DST || ...'
       - pattern-either:
           - pattern: '$DST_TYPE *$DST = $BUF ? $VALUE : NULL;'
           - pattern: '$DST = $BUF ? $VALUE : NULL;'

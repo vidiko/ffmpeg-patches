@@ -11,6 +11,7 @@ explicitly if unavailable.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -7020,6 +7021,70 @@ class CRulesTreeTest(_CRulesBlankingMixin, _CRulesFixtureMixin, FixtureTest):
         self.assertIn(f"unread: {name}:", step.output)
         self.assertIn(f"no waiver: {name}:", step.output)
 
+    def scan_stub(self, argv: list[str], cwd: Path, *args: object, **kwargs: object) -> object:
+        """Report each ternary line of a scanned file that also holds an allocation."""
+        target = next((item for item in argv if item.startswith("--json-output=")), None)
+        if target is None:
+            return self.command(argv, cwd, *args, **kwargs)
+        names = [item for item in argv if item.endswith(".c")]
+        results = [
+            {
+                "check_id": "fixture-ternary",
+                "path": name,
+                "start": {"line": number},
+                "end": {"line": number},
+                "extra": {"message": "fixture"},
+            }
+            for name in names
+            for number, line in enumerate((cwd / name).read_text().split("\n"), 1)
+            if " ? " in line and "av_malloc" in (cwd / name).read_text()
+        ]
+        payload = {"paths": {"scanned": names}, "results": results, "errors": []}
+        Path(target.partition("=")[2]).write_text(json.dumps(payload), encoding="utf-8")
+        return upstream_lint.RunResult(tuple(argv), int(bool(results)), "")
+
+    def test_finding_completed_on_another_line(self) -> None:
+        """A finding that another changed line creates fails; one the base has does not."""
+        name, moved = "libavfilter/vf_x.c", "libavfilter/vf_moved.c"
+        body = "int a;\n" * 9 + "p = {}(1);\n" + "int b;\n" * 9 + "q = p ? p : NULL;\n"
+        cases = (
+            ("other_call", "av_malloc", name, 1),
+            ("av_malloc", "av_mallocz", name, 0),
+            ("av_malloc", "int c;\nav_malloc", moved, 0),
+            ("other_call", "int c;\nav_malloc", moved, 1),
+        )
+        for case, (old, new, target, rc) in enumerate(cases):
+            with self.subTest(old=old, new=new, target=target):
+                (self.root / moved).unlink(missing_ok=True)
+                self.write(name, f"{body.format(old)}/* case {case} */\n")
+                self.commit()
+                base = self.git("rev-parse", "HEAD").strip()
+                (self.root / name).unlink()
+                self.write(target, f"{body.format(new)}/* case {case} */\n")
+                self.commit()
+                with unittest.mock.patch.object(upstream_lint, "_run", side_effect=self.scan_stub):
+                    step = upstream_lint._c_rules(self.root, base, "HEAD", "")
+                self.assertEqual(step.rc, rc, step.output)
+                kind = "finding (new through another changed line)" if rc else "pre-existing"
+                self.assertIn(kind, step.output)
+
+    def test_named_pipe_is_unread(self) -> None:
+        """A requested named pipe is reported as unread instead of blocking the read."""
+        name = "libavfilter/vf_pipe.c"
+        os.mkfifo(self.root / name)
+        script = "import sys; from pathlib import Path; from scripts import upstream_lint\n"
+        script += "try: upstream_lint._c_rules_read_source(Path(sys.argv[1]))\n"
+        script += "except OSError as error: print(error)\n"
+        result = subprocess.run(  # nosec B603 - fixed interpreter and code.  # noqa: S603
+            [sys.executable, "-B", "-c", script, str(self.root / name)],
+            cwd=upstream_lint.REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        self.assertIn("not a regular file", result.stdout)
+
     def test_scanner_failure_reports_preparation_unread(self) -> None:
         """Rejected scanner output keeps preparation unread paths and drops payload paths."""
         directory, source = "libavfilter", "libavfilter/vf_x.c"
@@ -7681,9 +7746,9 @@ class CRulesBlankingTest(_CRulesBlankingMixin, unittest.TestCase):
         """Comment closers before known macro calls keep the line unblanked."""
         kept = b"#define BUILD(x) x\n/* open\nnote(*/ BUILD(x)\nint after;\n"
         self.assert_blanked(kept, kept)
-        blanked = b"#define BUILD(x) x\nint before;\nBUILD(x)\nint after;\n"
+        blanked = b"#define BUILD(x) x;\nint before;\nBUILD(x)\nint after;\n"
         expected = (
-            b"#define BUILD(x) x\nint before;\n" + b" " * len(b"BUILD(x)") + b"\nint after;\n"
+            b"#define BUILD(x) x;\nint before;\n" + b" " * len(b"BUILD(x)") + b"\nint after;\n"
         )
         self.assert_blanked(blanked, expected)
 
@@ -8039,7 +8104,7 @@ class CRulesBlankingTest(_CRulesBlankingMixin, unittest.TestCase):
         self.assert_blanked(inline_attr, expected_inline)
 
     def test_call_tail_attribute_projection_controls(self) -> None:
-        """Declaration macros and unconfigured-attribute calls blank across arms."""
+        """Complete declaration macros blank across arms; an open one stays."""
         tag = b"av_fixture_tag"
         sp = b" " * len(tag)
         reviewer = (
@@ -8070,17 +8135,56 @@ class CRulesBlankingTest(_CRulesBlankingMixin, unittest.TestCase):
         )
         self.assert_blanked(declare_control, expected_declare)
         no_attr = upstream_lint._c_rules_blank(reviewer, set())
-        na_blank_f = b" " * len(b"DECL(f)")
-        na_blank_g = b" " * len(b"DECL(g)")
-        expected_no_attr = (
-            b"#define DECL(x) static int x\n"
-            b"#if A\n" + na_blank_f + b"\n"
-            b"#else\n" + na_blank_g + b"\n"
-            b"#endif\n" + tag + b"\n"
-            b"(void)\n"
-            b"{ return 0; }\n"
+        self.assertEqual(no_attr, reviewer)
+
+    def test_open_macro_body_is_kept(self) -> None:
+        """A call is blanked only when every definition of the macro is a whole declaration."""
+        use = b"int a;\nOPEN(unsigned)\nWord;\n"
+        for define in (
+            b"#define OPEN(x) typedef x\n",
+            b"#define OPEN(x) static int x = \\\n    3\n",
+            b"#define OPEN(x) struct x { int y; }\n",
+            b"#define OPEN(x) int y; /* a\n b */ typedef x\n",
+            b"#define OPEN(x) OTHER(x)\n",
+            b"#define INNER(x) typedef x\n#define OPEN(x) INNER(x)\n",
+            b"#if A\n#define OPEN(x) int x;\n#else\n#define OPEN(x) typedef x\n#endif\n",
+        ):
+            with self.subTest(define=define):
+                self.assert_blanked(define + use, define + use)
+        for define in (
+            b"#define OPEN(x)\n",
+            b"#define OPEN(x) typedef x other; /* tail */\n",
+            b"#define OPEN(x) int f(void) \\\n{ return 0; }\n",
+            b"#define INNER(x) int x;\n#define OPEN(x) INNER(x)\n",
+        ):
+            with self.subTest(define=define):
+                expected = define + b"int a;\n" + b" " * len(b"OPEN(unsigned)") + b"\nWord;\n"
+                self.assert_blanked(define + use, expected)
+
+    def test_macro_argument_braces_disable_blanking(self) -> None:
+        """A parenthesis that closes at another brace depth stops blanking from there on."""
+        define = b"#define CALL(x) x;\n"
+        for wrap in (b"WRAP({)\n", b"WRAP(})\n", b"WRAP(a, { b; )\n", b"WRAP(} {)\n", b")\n"):
+            with self.subTest(wrap=wrap):
+                source = define + b"void f(void) {\n" + wrap + b"}\nCALL(1)\nint x;\n"
+                self.assert_blanked(source, source)
+        paired = define + b"void f(void) {\nWRAP({ a; }, (b))\n}\n"
+        self.assert_blanked(
+            paired + b"CALL(1)\nint x;\n", paired + b" " * len(b"CALL(1)") + b"\nint x;\n"
         )
-        self.assertEqual(no_attr, expected_no_attr)
+
+    def test_arms_with_different_parentheses_disable_blanking(self) -> None:
+        """Conditional arms that leave another parenthesis open stop blanking."""
+        define = b"#define CALL(x) x;\n"
+        source = define + b"#if A\nint f(\n#else\nint g;\n#endif\nCALL(1)\nint x;\n"
+        code, directives, directive_lines = upstream_lint._c_lex_lines(
+            source.decode("latin-1"), positions=True
+        )
+        lines = source.split(b"\n")
+        mapped = upstream_lint._c_rules_directive_words(lines, code, directives, directive_lines)
+        depths = upstream_lint._c_rules_depths(lines, code, mapped)
+        self.assertEqual(depths[5:], [-1] * (len(lines) - 5))
+        self.assert_blanked(source, source)
 
 
 class CRulesTest(unittest.TestCase):
@@ -8102,6 +8206,8 @@ class CRulesTest(unittest.TestCase):
         """Return stubbed changed-path or zero-context diff output for _c_rules."""
         if "--name-only" in args:
             return self.diff_names
+        if "--name-status" in args:
+            return "".join(f"M\0{name}\0" for name in self.diff_names.split("\0") if name)
         if args[-1] in self.patches:
             return self.patches[args[-1]]
         names = [name for name in self.diff_names.split("\0") if name]
@@ -8134,6 +8240,11 @@ class CRulesTest(unittest.TestCase):
                 side_effect=lambda tree, paths, directory: (tree, [], [], []),
             ),
             unittest.mock.patch.object(upstream_lint, "_git", side_effect=self.fake_git),
+            unittest.mock.patch.object(
+                upstream_lint,
+                "_git_result",
+                return_value=unittest.mock.Mock(stdout_bytes=b"int base;\n"),
+            ),
             unittest.mock.patch.object(upstream_lint, "_run", side_effect=self.fake_run),
         ):
             return upstream_lint._collect(
@@ -8893,6 +9004,21 @@ class UnreadWaiverTest(unittest.TestCase):
         self.preparation.assert_not_called()
         self.assertEqual(self.fixture.calls, [])
         return message
+
+    def test_timed_out_scan_accepts_no_waiver(self) -> None:
+        """A scan that ran out of time fails even with a complete result file."""
+        self.fixture.stub_rc = 1
+        self.assertEqual(self.run_case().rc, 0)
+        run = self.fixture.fake_run
+        with unittest.mock.patch.object(
+            self.fixture,
+            "fake_run",
+            side_effect=lambda *args, **kwargs: dataclasses.replace(
+                run(*args, **kwargs), timed_out=True
+            ),
+        ):
+            step = self.run_case()
+        self.assertEqual(step.rc, 2, step.output)
 
     def test_date_source_called_once(self) -> None:
         """All waivers use exactly one reading of the injectable date source."""

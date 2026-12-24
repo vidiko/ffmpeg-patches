@@ -367,6 +367,8 @@ C_RULES_DIFF = (
     "--dst-prefix=b/",
 )
 MAX_PATHS = 2000
+# Depth of macros that end in a call of another macro of the same file.
+MAX_MACRO_CHAIN = 8
 # 160 displayed characters keep a bad value readable in a terminal diagnostic.
 MAX_WAIVER_ECHO_CHARS = 160
 # Fits 4096 path + 1024 reason characters even at 12 JSON characters each.
@@ -390,6 +392,7 @@ _TODAY: Callable[[], date] = date.today
 CONFIG = ".forgejo/pre-commit/config.yaml"
 ENGINE_SCRIPT = ".config/lefthook/engine.sh"
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+HUNK_RANGES = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 HUNK_LENGTHS = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 GIT_QUOTED_ESCAPE = re.compile(r'\\([0-3][0-7]{2}|[abtnvfr"\\])')
 GIT_ESCAPE_BYTES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
@@ -1007,6 +1010,8 @@ def _c_lex_lines(
                     line_num += source.count("\n", last_counted, phys)
                     directive_lines.append(line_num)
                     last_counted = phys
+            elif positions:
+                directives[-1] += " " + code[index]
             continued = index in spanning
             code[index] = " " * len(code[index])
         offset = end + 1
@@ -3914,12 +3919,80 @@ def _unread_report(unread_paths: list[str], waivers: tuple[UnreadWaiver, ...]) -
     return Step("c-rules", int(failed), "\n".join(lines))
 
 
-def _c_rules_report(
+def _c_rules_touches(match: SemgrepMatch, touched_by_path: dict[str, set[int]]) -> bool:
+    """Return whether a changed line lies inside the span of the match."""
+    if match.path not in touched_by_path:
+        raise ValueError(f"unscanned result path: {match.path}")
+    span = range(match.start_line, match.end_line + 1)
+    return not touched_by_path[match.path].isdisjoint(span)
+
+
+def _c_rules_origins(tree: Path, base: str, head: str) -> dict[str, tuple[str, str]]:
+    """Map each changed head path to its base path and its zero-context diff section."""
+    fields = _git(tree, *C_RULES_DIFF, "--name-status", "-z", base, head, "--", "*.c", "*.h")
+    names = iter(fields.split("\0"))
+    pairs: list[tuple[str, str]] = []
+    for status in names:
+        if status:
+            old = next(names)
+            pairs.append((next(names) if status.startswith("R") else old, old))
+    sections = _diff_sections(_git(tree, *C_RULES_DIFF, "-U0", base, head, "--", "*.c", "*.h"))
+    return {new: (old, text) for (new, old), text in zip(pairs, sections, strict=True)}
+
+
+def _c_rules_base_line(section: str, line: int) -> int:
+    """Translate an unchanged head line to its base line through zero-context hunks."""
+    shift = 0
+    for match in filter(None, map(HUNK_RANGES.match, section.splitlines())):
+        removed, start, added = int(match[1] or "1"), int(match[2]), int(match[3] or "1")
+        if line >= start + max(added, 1):
+            shift += removed - added
+    return line + shift
+
+
+def _c_rules_introduced(
+    tree: Path, base: str, head: str, untouched: list[SemgrepMatch]
+) -> set[SemgrepMatch]:
+    """Return matches on unchanged lines that a scan of the base files does not show."""
+    if not untouched:
+        return set()
+    origins = _c_rules_origins(tree, base, head)
+    attributes = _c_rules_attributes(tree)[0]
+    paths: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="ffmpeg-c-rules-base-") as directory:
+        root = Path(directory) / "sources"
+        for name in sorted({match.path for match in untouched}):
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(_git_result(tree, "show", f"{base}:{origins[name][0]}").stdout_bytes)
+            if not _c_rules_copy_source(target, target, attributes):
+                paths.append(name)
+        if not paths:
+            return set(untouched)
+        result, parsed = _c_rules_scan(root, paths, Path(directory) / "semgrep.json", [])
+    if parsed is None:
+        raise RuntimeError(f"base scan failed: {_c_rules_error(result).output}")
+    known = {(match.path, match.check_id, match.start_line) for match in parsed[0]}
+    return {
+        match
+        for match in untouched
+        if (
+            match.path,
+            match.check_id,
+            _c_rules_base_line(origins[match.path][1], match.start_line),
+        )
+        not in known
+    }
+
+
+def _c_rules_report(  # noqa: PLR0913 - one argument per scan result part.
     matches: list[SemgrepMatch],
     partial_paths: list[str],
     touched_by_path: dict[str, set[int]],
     waivers: Waivers,
     unread_paths: list[str],
+    *,
+    introduced: set[SemgrepMatch],
 ) -> Step:
     """Report findings separately from exact-path dated unread-file waivers."""
     unread = _unread_report(unread_paths, waivers.unread)
@@ -3927,16 +4000,11 @@ def _c_rules_report(
     notes: list[str] = []
     for index in range(len(matches)):
         match = matches[index]
-        if match.path not in touched_by_path:
-            raise ValueError(f"unscanned result path: {match.path}")
-        touched_lines = sorted(touched_by_path[match.path])
-        touched = any(
-            match.start_line <= touched_lines[index] <= match.end_line
-            for index in range(len(touched_lines))
-        )
         detail = f"{match.path}:{match.start_line}: {match.check_id}: {match.message_line}"
-        if touched:
+        if _c_rules_touches(match, touched_by_path):
             findings.append(f"finding: {detail}")
+        elif match in introduced:
+            findings.append(f"finding (new through another changed line): {detail}")
         else:
             notes.append(f"pre-existing (untouched): {detail}")
     notes.extend(
@@ -3955,7 +4023,11 @@ def _c_rules_report(
 
 
 def _c_rules_read_source(path: Path) -> bytes:
-    """Read source bytes, rejecting bare CR line endings and unsupported code-token splices."""
+    """Read a regular file, rejecting bare CR line endings and unsupported code-token splices."""
+    # Opening a named pipe without a writer would hang before any timeout applies.
+    mode = path.stat().st_mode
+    if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+        raise OSError(f"{path}: not a regular file")
     source = path.read_bytes()
     if re.search(rb"\r(?!\n)", source):
         raise ValueError("bare CR line endings are not supported")
@@ -4063,15 +4135,31 @@ def _c_rules_arm_joins(directive_words: list[bytes], limit: int) -> list[int]:
     return joins
 
 
+def _c_rules_nest(
+    clean: str, depth: int, opens: tuple[int, ...]
+) -> tuple[int, tuple[int, ...], bool]:
+    """Advance brace depth and open parentheses; False when a parenthesis splits a brace pair."""
+    paired = True
+    for token in re.findall(r"[(){}]", clean):
+        if token == "(":
+            opens += (depth,)
+        elif token == ")":
+            paired = paired and opens[-1:] == (depth,)
+            opens = opens[:-1]
+        else:
+            depth += 1 if token == "{" else -1
+    return depth, opens, paired
+
+
 def _c_rules_depths(
     lines: list[bytes], code: list[str], directive_words: list[bytes] | None
 ) -> list[int]:
-    """Track per-line brace depth across preprocessor conditional arms, or -1 on mismatch."""
+    """Track per-line brace depth, or -1 after conditional arms or macro arguments disagree."""
     if directive_words is None:
         return [-1] * len(lines)
     depths: list[int] = []
-    stack: list[tuple[int, set[int], bool]] = []
-    depth = 0
+    stack: list[tuple[tuple[int, tuple[int, ...]], set[tuple[int, tuple[int, ...]]], bool]] = []
+    depth: tuple[int, tuple[int, ...]] = (0, ())
     valid = True
     for index in range(len(lines)):
         clean = code[index]
@@ -4088,8 +4176,11 @@ def _c_rules_depths(
             valid = valid and ends <= {depth} and (has_else or entry == depth)
         elif word in {b"if", b"ifdef", b"ifndef", b"elif", b"else", b"endif"}:
             return [-1] * len(lines)
-        depths.append(depth if valid else -1)
-        depth += clean.count("{") - clean.count("}")
+        level = depth[0]
+        *nested, paired = _c_rules_nest(clean, *depth)
+        depth = (nested[0], nested[1])
+        valid = valid and paired
+        depths.append(level if valid else -1)
     if stack:
         return [-1] * len(lines)
     return depths
@@ -4301,13 +4392,50 @@ def _c_rules_blank_call(
     return _c_rules_blank_call_tail(code, directive_words, next_line, arm_joins)
 
 
+def _c_rules_body_ends(body: str, complete: set[str]) -> bool:
+    """Return whether a macro body leaves no declaration open for the next line."""
+    text = body.rstrip()
+    if not text or text[-1] == ";":
+        return True
+    if text[-1] not in ")}":
+        return False
+    level = 0
+    for index in range(len(text) - 1, -1, -1):
+        level += (text[index] in ")}") - (text[index] in "({")
+        if level == 0:
+            break
+    opener = text[:index].rstrip()
+    if text[-1] == "}":
+        return opener.endswith(")")
+    name = re.search(r"(?a)[A-Za-z_]\w*$", opener)
+    return not opener or (name is not None and name[0] in complete)
+
+
+def _c_rules_complete_macros(directives: list[str]) -> set[str]:
+    """Name the function-like macros whose every definition is a complete declaration."""
+    bodies: dict[str, list[str]] = {}
+    for directive in directives:
+        match = re.match(r"(?as)[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)\([^()]*\)(.*)", directive)
+        if match is not None:
+            bodies.setdefault(match[1], []).append(match[2])
+    complete: set[str] = set()
+    for _ in range(MAX_MACRO_CHAIN):
+        found = {
+            name
+            for name, texts in bodies.items()
+            if all(_c_rules_body_ends(text, complete) for text in texts)
+        }
+        if found == complete:
+            break
+        complete = found
+    return complete
+
+
 def _c_rules_blank(source: bytes, attributes: set[bytes]) -> bytes:
     """Blank code attributes and file-scope macro calls, preserving all noncode bytes."""
     text = source.decode("latin-1")
     code, directives, directive_lines = _c_lex_lines(text, positions=True)
-    names = set(
-        re.findall(r"(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)\(", "\n".join(directives))
-    )
+    names = _c_rules_complete_macros(directives)
     words = re.compile(rb"\b(?:" + b"|".join(sorted(attributes)) + rb")\b") if attributes else None
     lines = source.split(b"\n")
     mapped = _c_rules_directive_words(lines, code, directives, directive_lines)
@@ -4427,7 +4555,7 @@ def _c_rules_scan(
     has_warning = any(lines[index].startswith("semgrep_scan:") for index in range(len(lines)))
     parsed = (
         _read_semgrep_json(json_path, frozenset(paths), unread_paths=unread_paths)
-        if result.returncode in (0, 1) and not has_warning
+        if result.returncode in (0, 1) and not has_warning and not result.timed_out
         else None
     )
     return result, parsed
@@ -4478,6 +4606,12 @@ def _c_rules(
             touched_by_path,
             Waivers(c_rule=waiver, unread=unread_waivers),
             unread_paths,
+            introduced=_c_rules_introduced(
+                tree,
+                base,
+                head,
+                [match for match in parsed[0] if not _c_rules_touches(match, touched_by_path)],
+            ),
         )
     return Step(step.name, 2 if escaped else step.rc, "\n".join([*notices, step.output]))
 

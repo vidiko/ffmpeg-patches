@@ -18,8 +18,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-import yaml
-
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -59,6 +57,9 @@ def individual_test_suites(tests: unittest.TestSuite) -> unittest.TestSuite:
 
 def job_timeout_seconds(workflow: Path = WORKFLOW) -> int:
     """Read the check job's single authoritative timeout from the workflow."""
+    # The scanners job loads this module through load_tests and has no PyYAML.
+    import yaml  # noqa: PLC0415
+
     key = "jobs.check.timeout-minutes"
     try:
         document = yaml.safe_load(workflow.read_text(encoding="utf-8"))

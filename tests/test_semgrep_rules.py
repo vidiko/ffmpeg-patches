@@ -1982,6 +1982,24 @@ def _ternary_finding_lines(source: str) -> list[int]:
     ]
 
 
+class WithoutYamlTest(unittest.TestCase):
+    """The scanners workflow job loads this module without the development requirements."""
+
+    def test_module_loads_without_yaml(self) -> None:
+        """Importing this module does not need PyYAML."""
+        code = "import sys; sys.modules['yaml'] = None; import tests.test_semgrep_rules"
+        result = subprocess.run(  # nosec B603 - fixed interpreter and code.  # noqa: S603
+            [sys.executable, "-B", "-c", code],
+            cwd=ROOT,
+            env=isolated_git_environment(),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+
 class FfmpegRuleIdTest(unittest.TestCase):
     """upstream_lint keeps the check_id text after its last dot, so rule ids carry no dot."""
 
@@ -2073,7 +2091,7 @@ class FfmpegSemgrepRulesTest(unittest.TestCase):
         )
 
     def test_planted_allocation_ternary_early_check_reported(self) -> None:
-        """Checked earlier: reported as the redundant reading."""
+        """Reported by shape even when an earlier check exists."""
         source = FFMPEG_PLANTED_ALLOCATION_TERNARY_ASSIGNMENT.replace(
             "    dst = buffer ? buffer + DST_RECT_OFFSET : NULL;\n",
             "    if (!buffer) return -1;\n    dst = buffer ? buffer + DST_RECT_OFFSET : NULL;\n",
@@ -2174,7 +2192,7 @@ static int same_buffer_two_ternaries(void)
         self.assertEqual(_ternary_finding_lines(source), _buffer_ternary_lines(source))
 
     def test_ternary_scope_conditional_early_check(self) -> None:
-        """Checked earlier: reported as the redundant reading."""
+        """Reported by shape even when an earlier check exists."""
         source = (
             FFMPEG_ALLOCATION_DECLARATIONS
             + """\
@@ -2319,7 +2337,7 @@ static int unbraced_inner_loop_break(void)
                 self.assertEqual(len(_scan_ffmpeg_c(source)), 1)
 
     def test_fallthrough_buffer_check_before_ternary_reported(self) -> None:
-        """Checked earlier: reported as the redundant reading."""
+        """Reported by shape even when an earlier check exists."""
         bodies = ("log_failure();", "if (DST_RECT_BUF_SIZE == 0) return -1;")
         for body_index in range(len(bodies)):
             body = bodies[body_index]
@@ -2331,7 +2349,7 @@ static int unbraced_inner_loop_break(void)
                 self.assertEqual(_ternary_finding_lines(source), _buffer_ternary_lines(source))
 
     def test_exiting_buffer_checks_before_ternary_reported(self) -> None:
-        """Checked earlier: reported as the redundant reading."""
+        """Reported by shape even when an earlier check exists."""
         exit_kinds = ("return", "goto", "break", "continue")
         for exit_index in range(len(exit_kinds)):
             exit_kind = exit_kinds[exit_index]
@@ -2425,8 +2443,28 @@ static int unbraced_inner_loop_break(void)
         ).replace("    if (buffer == NULL)\n        return -1;", "    av_assert0(buffer);", 1)
         self.assertEqual(_ternary_finding_lines(source), _buffer_ternary_lines(source))
 
+    def test_later_check_must_be_the_condition(self) -> None:
+        """Only a NULL test that is the condition or an || operand counts as the later check."""
+        start = "void {}(void)\n{{\n    uint8_t *buffer = av_malloc(128);\n"
+        start += "    uint8_t *dst = buffer ? buffer + 3 : NULL;\n"
+        start += "    if ({}) {{\n        return;\n    }}\n}}\n"
+        counted = ("!buffer", "(!buffer)", "x < 0 || NULL == buffer || y", "(x || !dst) || y")
+        ignored = (
+            "record_attempt(!buffer)",
+            "x || record_attempt(buffer == NULL)",
+            "x == !buffer",
+            "!(buffer == NULL)",
+            "!buffer && x",
+            "!dst ? x : y",
+        )
+        source = "".join(
+            start.format(f"case_{index}", check) for index, check in enumerate(counted + ignored)
+        )
+        expected = _buffer_ternary_lines(source)[: len(counted)]
+        self.assertEqual(sorted(_ternary_finding_lines(source)), expected)
+
     def test_null_checked_allocation_ternary_reported(self) -> None:
-        """Checked earlier: reported as the redundant reading."""
+        """Reported by shape even when an earlier check exists."""
         source = FFMPEG_NULL_CHECKED_ALLOCATION_TERNARY
         self.assertEqual(_ternary_finding_lines(source), _buffer_ternary_lines(source))
 
@@ -2599,7 +2637,7 @@ static int earlier_derived_check(uint8_t *dst)
         )
 
     def test_earlier_or_buffer_null_equality_reported(self) -> None:
-        """Checked earlier: reported as the redundant reading."""
+        """Reported by shape even when an earlier check exists."""
         source = FFMPEG_NULL_CHECKED_ALLOCATION_TERNARY.replace(
             "if (buffer == NULL)\n        return -1;",
             "if (buffer == NULL || DST_RECT_BUF_SIZE == 0) {\n        return -1;\n    }",
@@ -2612,7 +2650,7 @@ static int earlier_derived_check(uint8_t *dst)
         self.assertEqual(_ternary_finding_lines(source), _buffer_ternary_lines(source))
 
     def test_earlier_check_spellings_reported(self) -> None:
-        """Checked earlier: reported as the redundant reading in every frame and context."""
+        """Reported by shape even when an earlier check exists in every frame and context."""
         checks = (
             "buffer",
             "!buffer",

@@ -3,8 +3,8 @@ upstream = ""
 consumers = ["vmafx", "pelorus"]
 origin = "refusal error and p012 checks for libavfilter/tests/hqdn3d_vulkan.c from the 2026-11-15 review round, kept apart from 0023 so that they follow FFmpeg pull request 25879 upstream after it merges"
 notes = """
-Adds to the test program of FFmpeg pull request 25879 (head ef7f006b20) what that \
-head does not check: test_refusal returns a refusal error other than AVERROR(EINVAL), \
+Adds to the test program of FFmpeg pull request 25879 what its head, recorded with \
+patch 0023, does not check: test_refusal returns a refusal error other than AVERROR(EINVAL), \
 and run_f4_step returns AVERROR_BUG unless frame 0 spans 0 to 0xFFF0, frames 1 and 2 \
 are 0xFFF0 throughout, and no low 4-bit sample bit is set. The 25879 head itself now \
 fails the run when the filter accepts a changed format, so that part of the earlier \

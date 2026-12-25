@@ -123,9 +123,11 @@ DIFF_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 PATCH_NAME = re.compile(r"^(\d{4})-([A-Za-z0-9._-]+)\.patch$")
 FROM_LINE = re.compile(r"^From [0-9a-f]{40} Mon Sep 17 00:00:00 2001$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
-# A head in the present tense: "master_form records its head, <id>" or "(head <id>)", no date.
+# Wordings that name a head: "master_form records its head, <id>", "its head <id>", "(head <id>)".
+# A merged head stays; the lookahead skips a date such as 20261219.
 NOTES_HEAD = re.compile(
-    r"(?:\bmaster_form records (?:[a-z]+ ){0,4}head\b[^.]{0,40}?|\(head:? )"
+    r"(?:\bmaster_form records (?:[a-z]+ ){0,4}head[,:]? "
+    r"|(?<!merged )its head(?: is|[,:])? |\(head:? )"
     r"\b(?!20\d{6}\b)([0-9a-f]{7,40})\b",
     re.IGNORECASE,
 )

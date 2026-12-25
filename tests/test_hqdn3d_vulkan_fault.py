@@ -9,7 +9,8 @@ one of these calls:
 - vkBeginCommandBuffer on a command buffer that has dispatched compute
 - vkQueueSubmit2 or vkQueueSubmit2KHR on a filter submission
 - vkCreateImageView after the first dispatch
-- vkCreateCommandPool, vkAllocateCommandBuffers or vkCreateSemaphore
+- vkCreateCommandPool, vkAllocateCommandBuffers or the vkCreateSemaphore of an
+  execution pool (a frame's semaphore is not counted)
 
 On n9.1 a failed begin returns before claiming the execution context.
 The filter discards an abandoned recording once, and ff_vk_exec_submit
@@ -75,7 +76,7 @@ CLEAN_END = "".join(f"{line}\n" for line in NOTHING_LEFT)
 COUNTED = {
     "alloc": "command buffer allocations",
     "pool": "command pool creations",
-    "sem": "semaphore creations",
+    "sem": "pool semaphore creations",
 }
 
 
@@ -546,6 +547,8 @@ class ExecutionFaultTest(unittest.TestCase):
     def test_failed_pool_init_leaves_nothing_behind(self) -> None:
         """Fail each kind of call that sets up a pool and require a clean end."""
         baseline = run_fault(FFMPEG, DEVICE, self.layer_dir, "").stderr
+        # One buffer and one semaphore per command pool, so every counted semaphore is a pool's.
+        self.assertEqual(len({init_faults(key, baseline)[-1].split("=")[1] for key in COUNTED}), 1)
         for key in COUNTED:
             faults = init_faults(key, baseline)
             self.assertEqual(len(faults), 3, faults)

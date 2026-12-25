@@ -6,7 +6,9 @@
  * VMAFX_VK_FAULT accepts a comma-separated list of at most 8 items (at most
  * 127 characters) from begin=N, submit=N, view=N, alloc=N, pool=N, sem=N
  * (N in 1..1000). A failed pool or semaphore creation leaves a garbage handle,
- * because Vulkan leaves output parameters undefined after an error.
+ * because Vulkan leaves output parameters undefined after an error. sem counts
+ * only the semaphores of execution pools: ff_vk_exec_pool_init creates one for
+ * each command pool, after the last pool. Semaphores of frames pass through.
  * The layer reads VMAFX_VK_FAULT through secure_getenv, as the Vulkan loader
  * reads its own variables, so a setuid or setgid process sees no fault
  * configuration. Build it with -D_GNU_SOURCE, which declares secure_getenv and
@@ -15,7 +17,7 @@
  * injected failure writes "vk_fault: injected <function> failure (call <N>)"
  * to stderr and returns VK_ERROR_OUT_OF_DEVICE_MEMORY. On device destruction it
  * writes "vk_fault: <N> <what>" for the command buffer allocations, the command
- * pool and semaphore creations, and the command pools and semaphores left.
+ * pool and pool semaphore creations, and the command pools and semaphores left.
  * tests/test_hqdn3d_vulkan_fault.py builds and loads this layer. The
  * loader-layer negotiation and link-chain interface follows
  * docs/LoaderLayerInterface.md of KhronosGroup/Vulkan-Loader (Apache-2.0).
@@ -99,6 +101,7 @@ struct fault_state {
     int alloc_calls;
     int pool_calls;
     int sem_calls;
+    int sems_due;
     int live_pools;
     int live_sems;
     int dispatch_seen;
@@ -819,6 +822,22 @@ static int count_call(int *calls, const int *fault)
     return call_num;
 }
 
+/* Count the semaphore creation that follows each created command pool, like count_call. */
+static int count_pool_sem(void)
+{
+    struct fault_state *st = fault_state();
+    int call_num = 0;
+
+    (void)pthread_mutex_lock(&st->mutex);
+    if (st->sems_due > 0) {
+        st->sems_due--;
+        st->sem_calls++;
+        call_num = st->cfg.sem == st->sem_calls ? st->sem_calls : 0;
+    }
+    (void)pthread_mutex_unlock(&st->mutex);
+    return call_num;
+}
+
 /* Count vkCreateCommandPool calls and inject at pool, or count a created pool. */
 static VkResult VKAPI_CALL fault_CreateCommandPool(VkDevice device,
                                                    const VkCommandPoolCreateInfo *pCreateInfo,
@@ -842,6 +861,7 @@ static VkResult VKAPI_CALL fault_CreateCommandPool(VkDevice device,
     res = dev.next_create_pool(device, pCreateInfo, pAllocator, pCommandPool);
     if (res == VK_SUCCESS) {
         add_count(&st->live_pools, 1);
+        add_count(&st->sems_due, 1);
     }
     return res;
 }
@@ -861,7 +881,7 @@ static void VKAPI_CALL fault_DestroyCommandPool(VkDevice device, VkCommandPool c
     dev.next_destroy_pool(device, commandPool, pAllocator);
 }
 
-/* Count vkCreateSemaphore calls and inject at sem, or count a created semaphore. */
+/* Inject at semaphore sem of the execution pools, or count a created semaphore. */
 static VkResult VKAPI_CALL fault_CreateSemaphore(VkDevice device,
                                                  const VkSemaphoreCreateInfo *pCreateInfo,
                                                  const VkAllocationCallbacks *pAllocator,
@@ -875,7 +895,7 @@ static VkResult VKAPI_CALL fault_CreateSemaphore(VkDevice device,
     if (copy_device(device, &dev) == 0) {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
-    call_num = count_call(&st->sem_calls, &st->cfg.sem);
+    call_num = count_pool_sem();
     if (call_num != 0) {
         (void)memset(pSemaphore, POISON_BYTE, sizeof(*pSemaphore));
         log_injected("vkCreateSemaphore", call_num);
@@ -947,7 +967,7 @@ static void VKAPI_CALL fault_DestroyDevice(VkDevice device,
     (void)pthread_mutex_unlock(&st->mutex);
     log_count(seen.alloc_calls, "command buffer allocations");
     log_count(seen.pool_calls, "command pool creations");
-    log_count(seen.sem_calls, "semaphore creations");
+    log_count(seen.sem_calls, "pool semaphore creations");
     log_count(seen.live_pools, "command pools left");
     log_count(seen.live_sems, "semaphores left");
     dev.next_destroy_device(device, pAllocator);

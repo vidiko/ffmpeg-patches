@@ -23,8 +23,10 @@ ranges is bit-identical to before. init and filter_frame are split
 into helpers; neither grows.
 
 Rebuild the program when transfer, primaries, matrix, range, chroma
-location or the Dolby Vision mode change, and release everything when a
-setup fails. An unsupported matrix returns ENOSYS instead of asserting.
+location or the Dolby Vision mode change. When creating the queue or a
+buffer fails, release what was created, so the next frame starts over.
+An unsupported input transfer, matrix or primaries value returns ENOSYS
+in any frame. Before, only the first frame was checked.
 Add a test program that compares each changed frame with a new filter.
 
 Signed-off-by: lusoris <lusoris@proton.me>

@@ -48,6 +48,10 @@ def load_upstream_workflow() -> dict:
     return yaml.safe_load((ROOT / ".github/workflows/upstream.yml").read_text(encoding="utf-8"))
 
 
+# Conditions under which a job runs on every merge group that is not cancelled.
+RUNS_ALWAYS = (True, "${{ !cancelled() }}", "${{ always() }}")
+
+
 def required_contexts() -> set[str]:
     """Read the check names the main ruleset requires."""
     ruleset = json.loads((ROOT / ".github/rulesets/main.json").read_text(encoding="utf-8"))
@@ -60,15 +64,21 @@ def required_contexts() -> set[str]:
 
 
 def merge_group_contexts(texts: list[str]) -> set[str]:
-    """List the job names that report on every merge group, matrix names expanded."""
+    """List the job names that run on every merge group, matrix names expanded."""
     names: set[str] = set()
     for text in texts:
         workflow = yaml.safe_load(text)
         # Unquoted "on" is a YAML 1.1 boolean.
         triggers = workflow.get("on", workflow.get(True))
-        if "merge_group" not in triggers or (triggers["merge_group"] or {}).keys() - {"types"}:
+        if "merge_group" not in triggers:
+            continue
+        settings = triggers["merge_group"] or {}
+        if settings.keys() - {"types"} or settings.get("types") == []:
             continue
         for key, job in workflow["jobs"].items():
+            # A skipped job counts as passed. Without an if, a failed need skips the job.
+            if job.get("if", "needs" not in job) not in RUNS_ALWAYS:
+                continue
             name = job.get("name", key)
             languages = job.get("strategy", {}).get("matrix", {}).get("language", [""])
             names.update(name.replace("${{ matrix.language }}", item) for item in languages)
@@ -328,11 +338,26 @@ class WorkflowActionsTest(unittest.TestCase):
         for trigger, expected in (
             ("'on':\n  merge_group:\n", {"gate"}),
             ("'on':\n  merge_group:\n    types: [checks_requested]\n", {"gate"}),
+            ("'on':\n  merge_group:\n    types: []\n", set()),
             ("'on':\n  push:\n", set()),
             ("'on':\n  merge_group:\n    branches: [other]\n", set()),
         ):
             with self.subTest(trigger=trigger):
                 self.assertEqual(merge_group_contexts([trigger + jobs]), expected)
+
+    def test_planted_job_that_a_merge_group_can_skip_is_found(self) -> None:
+        """A skipped job counts as passed, so its check would let a broken group through."""
+        head = "'on':\n  merge_group:\njobs:\n  one:\n    name: gate\n"
+        for extra, expected in (
+            ("    if: ${{ !cancelled() }}\n", {"gate"}),
+            ("    if: ${{ always() }}\n", {"gate"}),
+            ("    if: github.event_name == 'pull_request'\n", set()),
+            ("    if: false\n", set()),
+            ("    needs: scope\n", set()),
+            ("    needs: scope\n    if: ${{ !cancelled() }}\n", {"gate"}),
+        ):
+            with self.subTest(extra=extra):
+                self.assertEqual(merge_group_contexts([head + extra]), expected)
 
     def test_scope_step_runs_everything_outside_pull_requests(self) -> None:
         """Only a pull request narrows the series gates; a merge group runs all of them."""

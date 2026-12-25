@@ -335,6 +335,19 @@ class AcceptedTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
+    def test_backslash_before_semicolon_or_hash_is_rejected(self) -> None:
+        """Make removes that backslash, so the shell reads a separator or a comment."""
+        for command in (
+            "ffmpeg -metadata title=a\\;b -f null -; test $$? -ne 0",
+            'ffmpeg -metadata "title=a\\;b" -f null -; test $$? -ne 0',
+            "ffmpeg -i in -f null - \\# ; test $$? -ne 0",
+            'ffmpeg -i in -f null - "\\#" \\#; test $$? -ne 0',
+            "ffmpeg x \\\\; test $$? -eq 69",
+            "ffmpeg x \\; tools/fail ; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
     def test_real_exit_status_and_run_shapes_stay_accepted(self) -> None:
         """FFmpeg master shapes, joined continuations and quoted separators stay accepted."""
         for command in (
@@ -348,7 +361,6 @@ class AcceptedTest(unittest.TestCase):
                 'run_with_patched_temp "$(FFMPEG) -y" "ffprobe$(EXESUF) -v error" '
                 'mov 489 "\\0177\\0370\\0000" ; test $$? -ne 0'
             ),
-            "ffmpeg -metadata title=a\\;b -f null -; test $$? -ne 0",
             'ffmpeg -metadata "title=a\\"b;c" -f null -; test $$? -ne 0',
         ):
             with self.subTest(command=command):
@@ -396,6 +408,19 @@ class FindingsTest(unittest.TestCase):
             with self.subTest(command=command):
                 found = check({MAK_A: f"fate-t: CMD = {command}\n"})
                 self.assertEqual(len(found), findings, found)
+
+    def test_tab_line_after_a_rule_is_no_literal_command(self) -> None:
+        """Make reads a line with a leading tab as recipe text, so it sets no CMD."""
+        line = "fate-t: CMD = run tests/x\n"
+        self.assertEqual(len(check({MAK_A: f"a.o: b.c\n\t@true\n\n\t{line}"})), 1)
+        self.assertEqual(check({MAK_A: f"a.o: b.c\n\t@true\n\n  {line}"}), [])
+
+    def test_blank_reference_inside_cmd_is_a_second_setter(self) -> None:
+        """Make reads `$ ` as an empty reference, so `C$ MD` is CMD."""
+        source = "fate-t: CMD = run tests/x\nfate-t: C$ MD = true\n"
+        found = check({MAK_A: source})
+        self.assertEqual(len(found), 1, found)
+        self.assertIn(f"{MAK_A}:2 sets CMD in a form", found[0])
 
     def test_missing_command_is_reported(self) -> None:
         """A reference without any CMD line is reported instead of passed."""
@@ -969,11 +994,9 @@ class FateRefsStepTest(StepCase):
         self.assertIn("fate-templated: empty reference and no CMD in tests/fate", step.output)
 
     def test_exit_status_head_defined_in_fate_run_sh_passes(self) -> None:
-        """An ffmpeg exit-status test passes when fate-run.sh at head defines ffmpeg()."""
-        self.write("tests/fate-run.sh", FATE_RUN)
-        self.write(
-            "tests/fate/exit.mak", "fate-exit: CMD = ffmpeg -i x -f null -; test $$? -eq 69\n"
-        )
+        """An exit-status test passes when fate-run.sh at head defines its first word."""
+        self.write("tests/fate-run.sh", f"{FATE_RUN}only_here(){{\n    run ffmpeg\n}}\n")
+        self.write("tests/fate/exit.mak", "fate-exit: CMD = only_here -i x; test $$? -eq 69\n")
         self.write("tests/ref/fate/exit", "")
         step = self.step(self.base, self.commit("fate: add an exit-status test"))
         self.assertEqual(step.rc, 0, step.output)

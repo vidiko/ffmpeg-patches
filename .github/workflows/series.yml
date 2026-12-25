@@ -320,7 +320,8 @@ jobs:
             echo "::error::libavfilter/tests/tonemap_opencl does not build"
             exit 1
           fi
-          export TONEMAP_OPENCL_TOOL="$PWD/build/libavfilter/tests/tonemap_opencl"
+          # The test finds the program on PATH; last, so it hides no other command.
+          export PATH="$PATH:$PWD/build/libavfilter/tests"
           python3 -m unittest -v -k matches_cpu -k temporal_only -k graph_rebuild \
             -k in_graph_resize -k unsupported_format -k planted -k MismatchRule \
             tests.test_hqdn3d_vulkan tests.test_hqdn3d_opencl 2>&1 | tee parity.log

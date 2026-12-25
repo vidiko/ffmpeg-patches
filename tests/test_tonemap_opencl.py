@@ -33,14 +33,15 @@ an OpenCL device:
         python3 -m unittest tests.test_tonemap_opencl
 
 OCL_DEVICE is the platform.device index of -init_hw_device opencl. Without
-both variables they are skipped. The 0030 case also needs
-TONEMAP_OPENCL_TOOL=/path/to/libavfilter/tests/tonemap_opencl (make
-libavfilter/tests/tonemap_opencl in the build directory) and a C compiler.
+both variables they are skipped. The 0030 case also needs a C compiler and
+the program tonemap_opencl on PATH: make libavfilter/tests/tonemap_opencl in
+the build directory and add its libavfilter/tests to PATH.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess  # nosec B404 - explicit fixture tool paths and values, no shell.
 import tempfile
 import unittest
@@ -58,7 +59,7 @@ from tests.helpers import (
 )
 
 FFMPEG, DEVICE = helpers.device_environment("OCL")
-STATE_TOOL = os.environ.get("TONEMAP_OPENCL_TOOL", "")
+STATE_TOOL = shutil.which("tonemap_opencl") or ""
 GPU = (
     "format=p010,hwupload,tonemap_opencl=tonemap={curve}:m=bt709:r=tv:p=bt709:t=bt709:"
     "peak={peak},hwdownload,format=nv12"
@@ -258,7 +259,7 @@ class StateOutputTest(unittest.TestCase):
                 self.assertTrue(state_problems(code, text))
 
 
-@unittest.skipUnless(DEVICE and STATE_TOOL, "set OCL_DEVICE and TONEMAP_OPENCL_TOOL")
+@unittest.skipUnless(DEVICE and STATE_TOOL, "set OCL_DEVICE and add tonemap_opencl to PATH")
 class FrameStateTest(unittest.TestCase):
     """0030: a change of frame properties must not leave stale state."""
 

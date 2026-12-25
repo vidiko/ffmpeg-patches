@@ -18,8 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 SUBJECT = "libavcodec-unified-qpfile-across-libx264-libsvtav1-l"
 GUARD = "HAVE_STRUCT_AOM_ROI_MAP_REF_FRAME"
 CHECK = 'enabled libaom            && check_struct aom/aomcx.h "struct aom_roi_map" ref_frame'
-# Names that exist, or have the needed members, only in libaom 3.13.0 or newer.
-ROI_USE = re.compile(r"\baom_roi_map_t\b|\bAOME_SET_ROI_MAP,|\broi->|&roi\b")
+# Names that exist, or have the needed members, only in libaom 3.13.0 or newer, and the
+# helpers and the variable that only the guarded code defines and uses.
+ROI_USE = re.compile(
+    r"\baom_roi_map_t\b|\bAOME_SET_ROI_MAP,|\broi->|&roi\b"
+    r"|\bqpfile_aom_\w+\(|\bload_qpfile\(|^    int res;$"
+)
 
 
 def added_lines(patch: str, path: str) -> list[str]:
@@ -54,6 +58,17 @@ def compiled(lines: list[str], *, guard: bool) -> list[str]:
             kept.append(line)
     if keep is not None:
         raise ValueError("#if without #endif")
+    return kept
+
+
+def without_block(lines: list[str], number: int) -> list[str]:
+    """LINES with the conditions of one guarded block, counted from 0, removed."""
+    kept: list[str] = []
+    block = -1
+    for line in lines:
+        block += line.startswith("#if")
+        if block != number or not line.startswith("#"):
+            kept.append(line)
     return kept
 
 
@@ -96,9 +111,13 @@ class QpfileLibaom(unittest.TestCase):
         self.assertNotIn("needs libaom 3.13.0 or newer.\\n", new)
 
     def test_unguarded_use_is_found(self) -> None:
-        """Detect region map code once the guards are removed."""
-        bare = [line for line in self.encoder if not line.startswith("#")]
-        self.assertTrue([line for line in compiled(bare, guard=False) if ROI_USE.search(line)])
+        """Detect the region map code once the guard of any one block is removed."""
+        blocks = self.encoder.count(f"#if {GUARD}")
+        self.assertGreater(blocks, 0)
+        for number in range(blocks):
+            with self.subTest(block=number):
+                bare = compiled(without_block(self.encoder, number), guard=False)
+                self.assertTrue([line for line in bare if ROI_USE.search(line)])
 
     def test_other_conditions_are_refused(self) -> None:
         """Refuse other conditions and a block that never ends."""

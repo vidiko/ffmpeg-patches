@@ -667,7 +667,15 @@ rules:
               - pattern-not-inside: |
                   $N = ...
                   ...
-          - pattern: $N = <... $N ...>
+          - patterns:
+              - pattern: $N = $NEW
+              - metavariable-pattern:
+                  metavariable: $NEW
+                  pattern: <... $N ...>
+              - pattern-not-inside: |
+                  $N = ...
+                  ...
+                  $N = $NEW
 
   # Pull request 408, CodeQL alert 65, 2026-12-03
   # Semgrep sees one file at a time, leaving bases from other modules and grandparents to CodeQL.

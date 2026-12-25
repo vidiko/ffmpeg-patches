@@ -638,7 +638,7 @@ def case_flagged_one_name_read_after(self):
         value = parse(\"1\")
     except ValueError as error:
         self.fail(f\"unexpected ValueError: {error}\")
-    self.assertEqual(value, 1)
+    self.assertEqual(value, 1)  # read
 
 
 def case_flagged_two_names_read_after(self):
@@ -648,8 +648,8 @@ def case_flagged_two_names_read_after(self):
         second = parse(\"2\")
     except ValueError as error:
         self.fail(f\"unexpected ValueError: {error}\")
-    self.assertEqual(first, 1)
-    self.assertEqual(second, 2)
+    self.assertEqual(first, 1)  # read
+    self.assertEqual(second, 2)  # read
 
 
 def case_flagged_handler_without_name(self):
@@ -658,7 +658,7 @@ def case_flagged_handler_without_name(self):
         value = parse(\"1\")
     except ValueError:
         self.fail(\"unexpected ValueError\")
-    self.assertEqual(value, 1)
+    self.assertEqual(value, 1)  # read
 
 
 def case_flagged_multiline_fail(self):
@@ -670,7 +670,7 @@ def case_flagged_multiline_fail(self):
         self.fail(
             f\"unexpected ValueError: {text}\",
         )
-    self.assertEqual(value, 1)
+    self.assertEqual(value, 1)  # read
 
 
 def case_flagged_subtest_loop(self):
@@ -681,7 +681,7 @@ def case_flagged_subtest_loop(self):
                 actual = parse(text)
             except ValueError as error:
                 self.fail(f\"unexpected ValueError: {error}\")
-            self.assertEqual(actual, int(text))
+            self.assertEqual(actual, int(text))  # read
 
 
 def case_flagged_read_in_fstring(self):
@@ -690,7 +690,7 @@ def case_flagged_read_in_fstring(self):
         value = parse(\"1\")
     except ValueError as error:
         self.fail(\"unexpected error\")
-    self.log(f\"{value}\")
+    self.log(f\"{value}\")  # read
 
 
 def case_flagged_read_in_own_update(self):
@@ -699,7 +699,17 @@ def case_flagged_read_in_own_update(self):
         value = parse(\"1\")
     except ValueError as error:
         self.fail(\"unexpected error\")
-    value = value + 1
+    value = value + 1  # read
+
+
+def case_flagged_first_of_two_updates(self):
+    \"\"\"Flagged: the first update reads the name, the second reads the new value.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = value + 1  # read
+    value = value * 2
 
 
 def case_flagged_annotated_name(self):
@@ -708,7 +718,7 @@ def case_flagged_annotated_name(self):
         value: int = parse(\"1\")
     except ValueError as error:
         self.fail(\"unexpected error\")
-    self.assertEqual(value, 1)
+    self.assertEqual(value, 1)  # read
 
 
 def case_flagged_exception_tuple(self):
@@ -717,7 +727,7 @@ def case_flagged_exception_tuple(self):
         value = parse(\"1\")
     except (KeyError, ValueError):
         self.fail(\"unexpected error\")
-    self.assertEqual(value, 1)
+    self.assertEqual(value, 1)  # read
 
 
 def case_flagged_exception_tuple_with_name(self):
@@ -726,7 +736,7 @@ def case_flagged_exception_tuple_with_name(self):
         value = parse(\"1\")
     except (KeyError, ValueError) as error:
         self.fail(\"unexpected error\")
-    self.assertEqual(value, 1)
+    self.assertEqual(value, 1)  # read
 
 
 def case_flagged_bare_except(self):
@@ -735,7 +745,7 @@ def case_flagged_bare_except(self):
         value = parse(\"1\")
     except:
         self.fail(\"unexpected error\")
-    self.assertEqual(value, 1)
+    self.assertEqual(value, 1)  # read
 
 
 def case_clean_reads_in_else(self):
@@ -811,6 +821,17 @@ def case_clean_read_after_new_value(self):
         self.fail(\"unexpected error\")
     value = None
     self.assertIsNone(value)
+
+
+def case_clean_update_after_new_value(self):
+    \"\"\"Clean: the update reads the value assigned after the try.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = 0
+    self.log(\"reset\")
+    value = value + 1
 
 
 def case_clean_name_read_in_handler(self):
@@ -1771,11 +1792,20 @@ class SemgrepRulesTest(unittest.TestCase):
         )
 
     def test_try_fail_handler_then_read_rule(self) -> None:
-        """Rule try-fail-handler-then-read flags reads after a handler ending in self.fail."""
-        self.assertEqual(
-            _flagged_in_fixture(TRY_FAIL_HANDLER_FIXTURE, "try-fail-handler-then-read"),
-            _expected_flagged(TRY_FAIL_HANDLER_FIXTURE),
-        )
+        """Rule try-fail-handler-then-read flags each read after a handler ending in self.fail."""
+        with tempfile.TemporaryDirectory() as scratch_name:
+            fixture_file = Path(scratch_name) / "tests" / "fixture.py"
+            fixture_file.parent.mkdir()
+            fixture_file.write_text(TRY_FAIL_HANDLER_FIXTURE, encoding="utf-8")
+            data = _run_semgrep(fixture_file, Path(scratch_name))
+        flagged = {
+            item["start"]["line"]
+            for item in data.get("results", [])
+            if item.get("check_id", "").endswith("try-fail-handler-then-read")
+        }
+        lines = TRY_FAIL_HANDLER_FIXTURE.splitlines()
+        reads = {number for number, line in enumerate(lines, 1) if line.endswith("  # read")}
+        self.assertEqual(flagged, reads)
 
     def test_subclass_init_overwrites_base_attribute_rule(self) -> None:
         """Flag subclass initializer writes that collide with base initializer writes."""

@@ -7,8 +7,9 @@ With --pull-json, --head HEX requires an exact match between pull head.sha and
 full 40-hex HEX (exiting 3 on mismatch) before checking claims, and --label TEXT
 overrides the display label for FILE arguments in stale-claim diagnostics.
 Repeat --dependency-json N=PATH to supply each dependency PR's live head (no stdin).
-With --list-dependencies, print sorted unique dependency PR numbers instead of
-checking claims, after the same input and optional pull-head validation.
+With --list-dependencies, print the sorted unique numbers of the dependency PRs
+whose head is named instead of checking claims, after the same input and
+optional pull-head validation.
 Dependency lists pair each reference with its own head; an ambiguous lone
 trailing head is rejected. Headless list members still count toward the limit.
 """
@@ -165,6 +166,19 @@ def _dependency_head_clause_start(
     return clause_start
 
 
+def _dependency_open_text(sentence: str, depths: list[int], start: int, head_index: int) -> str:
+    """Return the text that can qualify a head: after an earlier head, without closed brackets."""
+    for earlier in DEPENDENCY_HEAD.finditer(sentence, start, head_index):
+        start = earlier.end()
+    kept = []
+    lowest = depths[head_index]
+    for index in range(head_index - 1, start - 1, -1):
+        lowest = min(lowest, depths[index])
+        if depths[index] == lowest:
+            kept.append(sentence[index])
+    return "".join(reversed(kept))
+
+
 def _dependency_head_scope_start(
     sentence: str, depths: list[int], reference_end: int, head_index: int
 ) -> int:
@@ -205,7 +219,7 @@ def _dependency_head_is_historical(
     clause_start = _dependency_head_clause_start(
         sentence, depths, scope_start, head_index, head_depth
     )
-    clause = sentence[clause_start:head_index]
+    clause = _dependency_open_text(sentence, depths, clause_start, head_index)
     return bool(HISTORY_WORDS.search(clause) or re.search(r"\bpreviously\b", clause, re.IGNORECASE))
 
 
@@ -739,7 +753,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--list-dependencies",
         action="store_true",
-        help="list sorted unique dependency PR numbers without checking claims",
+        help="list the dependency PRs whose head is named without checking claims",
     )
     parser.add_argument("files", nargs="*", metavar="FILE", help="body file to check")
     return parser
@@ -750,6 +764,12 @@ def _dependency_numbers(targets: list[tuple[str, str]]) -> list[int]:
     numbers = {number for _, text in targets for number, _ in _dependency_records(text)}
     _check_dependency_count(numbers)
     return sorted(numbers)
+
+
+def _claimed_numbers(targets: list[tuple[str, str]]) -> list[int]:
+    """List the members that name a current head, after judging every member."""
+    _dependency_numbers(targets)
+    return sorted({number for _, text in targets for number, _ in find_dependency_claims(text)})
 
 
 def _dependency_option(option: str) -> tuple[int, str]:
@@ -812,7 +832,7 @@ def main(argv: list[str] | None = None) -> int:
         if mismatch is not None:
             print(mismatch, file=sys.stderr)
             return 3
-        numbers = _dependency_numbers(targets)
+        numbers = _claimed_numbers(targets)
         heads = _load_dependencies(args.dependency_json)
         if args.list_dependencies:
             for number in numbers:

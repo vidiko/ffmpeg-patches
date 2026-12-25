@@ -462,6 +462,41 @@ DEPENDENCY_SCOPE_CASES: tuple[
         [12],
         "Depends on #12 (previous head aaaaaaa, now head bbbbbbb)",
     ),
+    (
+        "o-sibling-brackets",
+        "ok",
+        [(12, "bbbbbbb")],
+        [12],
+        "Depends on #12 (previous head aaaaaaa) (head bbbbbbb)",
+    ),
+    (
+        "o-sibling-square",
+        "ok",
+        [(12, "bbbbbbb")],
+        [12],
+        "Depends on #12 [previous head aaaaaaa] (head bbbbbbb)",
+    ),
+    (
+        "o-sibling-without-head",
+        "ok",
+        [(12, "bbbbbbb")],
+        [12],
+        "Depends on #12 (replaces the old series) (head bbbbbbb)",
+    ),
+    (
+        "o-unbracketed-then-bracket",
+        "ok",
+        [(12, "bbbbbbb")],
+        [12],
+        "Depends on #12 previous head aaaaaaa (head bbbbbbb)",
+    ),
+    (
+        "o-keep-sibling-old-last",
+        "ok",
+        [(12, "aaaaaaa")],
+        [12],
+        "Depends on #12 (head aaaaaaa) (previous head bbbbbbb)",
+    ),
     ("a-refuse-cr", "refuse", None, None, "Depends on #12 head (aaaaaaa and #13 head bbbbbbb)"),
     ("a-refuse-comma", "refuse", None, None, "Depends on #12 head (aaaaaaa, #13 head bbbbbbb)"),
     ("a-refuse-square", "refuse", None, None, "Depends on #12 head [aaaaaaa and #13 head bbbbbbb]"),
@@ -784,15 +819,15 @@ class BaseClaimsTest(unittest.TestCase):
             [(12, "aaaaaaa"), (13, "bbbbbbb")],
         )
 
-    def test_dependency_list_headless_member_is_listed_without_claim(self) -> None:
-        """A headless final member is listed without borrowing another member's head."""
+    def test_dependency_list_headless_member_needs_no_lookup(self) -> None:
+        """A headless final member borrows no head, so only the claimed member is listed."""
         text = "Depends on #12 (head aaaaaaa) and #13"
         self.assertEqual(base_claims.find_dependency_claims(text), [(12, "aaaaaaa")])
         body = self.write_fixture("body.md", text)
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             rc, err = self.run_cli("--merge-base", MERGE_BASE, "--list-dependencies", str(body))
-        self.assertEqual((rc, err, stdout.getvalue()), (0, "", "12\n13\n"))
+        self.assertEqual((rc, err, stdout.getvalue()), (0, "", "12\n"))
 
     def test_dependency_list_trailing_head_is_ambiguous(self) -> None:
         """A lone trailing list head fails closed with numbers and repair instructions."""
@@ -1562,21 +1597,22 @@ class BaseClaimsTest(unittest.TestCase):
                 rc, err = self.run_cli("--merge-base", MERGE_BASE, str(body))
                 self.assertEqual((rc, err), (0, ""))
 
-    def test_dependency_cli_trailing_historical_head_lists_members(self) -> None:
-        """A trailing historical head still requires dependency JSON and lists both members."""
+    def test_dependency_cli_trailing_historical_head_lists_nothing(self) -> None:
+        """A trailing historical head leaves no claim, so no dependency JSON is needed."""
         body = self.write_fixture("body.md", "Depends on #12 and #13 (previous head bbbbbbb)")
         self.assertEqual(
             self.run_cli("--merge-base", MERGE_BASE, str(body)),
-            (2, "base_claims: missing --dependency-json for #12\n"),
+            (0, ""),
         )
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             rc, err = self.run_cli("--merge-base", MERGE_BASE, "--list-dependencies", str(body))
-        self.assertEqual((rc, err, stdout.getvalue()), (0, "", "12\n13\n"))
+        self.assertEqual((rc, err, stdout.getvalue()), (0, "", ""))
 
     def test_dependency_list_limit_boundary_and_duplicate_members(self) -> None:
         """Exactly the distinct limit and repeated list members remain accepted."""
-        references = [f"#{number}" for number in range(1, base_claims.MAX_DEPENDENCIES + 1)]
+        limit = base_claims.MAX_DEPENDENCIES
+        references = [f"#{number} head aaaaaaa" for number in range(1, limit + 1)]
         text = "Depends on " + ", ".join([*references, "#1"])
         body = self.write_fixture("body.md", text)
         stdout = io.StringIO()

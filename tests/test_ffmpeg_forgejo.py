@@ -1302,6 +1302,33 @@ class EditBodyTest(ForgejoTest):
         self.assertEqual(self.patches(stub), [])
         self.assertFalse(any(method in {"POST", "PATCH"} for method, _, _ in stub.requests))
 
+    def test_edit_body_stale_head_after_old_annotation_exits_80(self) -> None:
+        """An old head in an earlier bracket does not hide the stale head that follows."""
+        body = "Depends on #12 (previous head ccccccc) (head bbbbbbb).\n"
+        (self.tmp / "body.md").write_text(body, encoding="utf-8")
+        stub = Stub([A], {A: [[label("success")]]})
+        stub.dependency_pulls[12] = (200, {"head": {"sha": A}})
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertEqual(proc.returncode, 80, proc.stderr)
+        self.assertIn("names head bbbbbbb of #12", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_edit_body_headless_dependency_is_not_fetched(self) -> None:
+        """An unreadable dependency without a named head does not refuse the write."""
+        body = "Depends on #12 head aaaaaaa and #13.\n"
+        (self.tmp / "body.md").write_text(body, encoding="utf-8")
+        stub = Stub([A], {A: [[label("success")]]})
+        stub.dependency_pulls[12] = (200, {"head": {"sha": A}})
+        stub.dependency_pulls[13] = (404, {"message": "not found"})
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.patches(stub), [body])
+        self.assertNotIn(("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/13", ""), stub.requests)
+
     def test_edit_body_current_dependency_head_is_patched(self) -> None:
         """A matching dependency head is fetched before the body PATCH proceeds."""
         body = "This branch is stacked on pull request 12 (head aaaaaaa).\n"

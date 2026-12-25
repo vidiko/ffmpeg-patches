@@ -78,164 +78,167 @@ rules:
           - pattern-inside: |
               $BUF_TYPE *$BUF = $ALLOC(...);
               ...
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
           - pattern-inside: |
               $BUF_TYPE *$BUF = $ALLOC(...);
               ...
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
           - pattern-inside: |
               $BUF = $ALLOC(...);
               ...
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
           - pattern-inside: |
               $BUF = $ALLOC(...);
               ...
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
       - pattern-either:
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (!$BUF) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (!$BUF) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (... || !$BUF || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (... || !$BUF || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if ($BUF == NULL) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if ($BUF == NULL) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (... || $BUF == NULL || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (... || $BUF == NULL || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (NULL == $BUF) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (NULL == $BUF) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (... || NULL == $BUF || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (... || NULL == $BUF || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (!$DST) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (!$DST) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (... || !$DST || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (... || !$DST || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if ($DST == NULL) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if ($DST == NULL) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (... || $DST == NULL || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (... || $DST == NULL || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (NULL == $DST) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (NULL == $DST) {
                 ...
               }
           - pattern-inside: |
-              $DST_TYPE *$DST = $TERNARY;
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
               ...
               if (... || NULL == $DST || ...) {
                 ...
               }
           - pattern-inside: |
-              $DST = $TERNARY;
+              $DST = $COND ? $YES : $NO;
               ...
               if (... || NULL == $DST || ...) {
                 ...
               }
+      - pattern-either:
+          - pattern-inside: '$DST_TYPE *$DST = $TERNARY;'
+          - pattern-inside: '$DST = $TERNARY;'
       - metavariable-regex:
           metavariable: $ALLOC
           regex: ^(av_malloc|av_mallocz|av_malloc_array|av_calloc|av_realloc|av_realloc_array|av_memdup|malloc|calloc|realloc)$

@@ -247,7 +247,7 @@ through another variable, and a FATE test whose input another custom tool
 builds, are not detected.
 
 The c-rules step runs scripts/semgrep_scan.sh with .semgrep-ffmpeg.yml from
-this repository over added, modified or renamed library and fftools C and
+this repository over added, modified or renamed library, fftools and checkasm C and
 header sources in base..head, reading a blanked scratch copy, and skips the run
 when none changed. Object-like attribute macros discovered in libavutil/attributes.h
 and standalone file-scope invocations of locally defined function-like macros
@@ -259,8 +259,10 @@ output object whose paths.scanned list contains every requested path, whose
 results name requested paths with non-empty rule ids, and whose errors list
 holds only PartialParsing errors or validated Syntax error entries for requested
 files. Matches whose line range
-meets a file's rename-aware added lines or deletion positions fail with rc 1,
-untouched matches and PartialParsing errors are reported without failing,
+meets a file's rename-aware added lines or deletion positions fail with rc 1.
+So do untouched matches that a second scan, of the base version of those files,
+does not show: the range made an old line match. A failed base scan gives rc 2.
+Matches the base already had and PartialParsing errors are reported without failing,
 and any other status, warning, error shape or JSON failure gives rc 2.
 A Syntax error for a requested file means the rules could not read it: rc 1
 names the file and requires a check by hand of its touched lines.
@@ -3614,8 +3616,10 @@ class SemgrepMatch:
 
 
 def is_c_source_path(name: str) -> bool:
-    """Return whether a repository path is a non-test library or fftools C or header source."""
-    return name.endswith((".c", ".h")) and is_source_path(name)
+    """Return whether a path is a library, fftools or checkasm C or header source."""
+    return name.endswith((".c", ".h")) and (
+        is_source_path(name) or name.startswith("tests/checkasm/")
+    )
 
 
 def _semgrep_span(item: dict[str, object]) -> tuple[int, int] | None:

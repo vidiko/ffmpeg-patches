@@ -938,13 +938,15 @@ class RegressionTestPathTest(unittest.TestCase):
                 self.assertFalse(upstream_lint.is_source_path(path))
 
     def test_is_c_source_path(self) -> None:
-        """Library and fftools C and header paths match; assembly, tests and others do not."""
+        """Library, fftools and checkasm C and header paths match; other paths do not."""
         for path in (
             "libavformat/rtsp.c",
             "libavformat/rtsp.h",
             "fftools/ffmpeg.c",
             "fftools/ffmpeg.h",
             "libavcodec/tests.c",
+            "tests/checkasm/vvc_sao.c",
+            "tests/checkasm/checkasm.h",
         ):
             with self.subTest(path=path):
                 self.assertTrue(upstream_lint.is_c_source_path(path))
@@ -957,6 +959,9 @@ class RegressionTestPathTest(unittest.TestCase):
             "libavcodec/arm/x.S",
             "libavcodec/x86/x.asm",
             "rtsp.c",
+            "tests/checkasm/x86/checkasm.asm",
+            "tests/checkasm.c",
+            "tests/audiogen.c",
         ):
             with self.subTest(path=path):
                 self.assertFalse(upstream_lint.is_c_source_path(path))
@@ -4192,6 +4197,21 @@ class PipelineTest(FixtureTest):
             "        /* before match */\n        ff_rtsp_close_connections(s);\n",
         )
         saved_base = self.base
+        command = self.command
+        head_json = json.loads(self.c_rules_json)
+        base_json = json.loads(self.c_rules_json)
+        base_json["results"][0].update(start={"line": 9}, end={"line": 10})
+
+        def scan(
+            argv: list[str], cwd: Path, data: str | None = None, timeout: float = 60
+        ) -> upstream_lint.RunResult:
+            """Report the match one line lower for the base version, which has one more line."""
+            if argv[0] == "bash" and Path(argv[1]) == upstream_lint.SEMGREP_SCAN:
+                text = (Path(cwd) / "libavformat/rtsp.c").read_text(encoding="utf-8")
+                payload = base_json if "/* before match */" in text else head_json
+                self.c_rules_json = json.dumps(payload)
+            return command(argv, cwd, data, timeout)
+
         for label, base_source, expected_rc, marker in (
             ("inside", RTSP_WITH_CLOSE, 1, "finding: libavformat/rtsp.c:8:"),
             ("after-end", after_end, 1, "finding: libavformat/rtsp.c:8:"),
@@ -4204,8 +4224,11 @@ class PipelineTest(FixtureTest):
                 self.base = self.git("rev-parse", "HEAD").strip()
                 self.write("libavformat/rtsp.c", RTSP_WITHOUT_CLOSE)
                 self.commit("avformat/rtsp: trim mux helper")
-                rc, output = self.check()
+                self.c_rules_calls.clear()
+                with unittest.mock.patch.object(self, "command", scan):
+                    rc, output = self.check()
                 self.assertEqual(rc, expected_rc, output)
+                self.assertEqual(len(self.c_rules_calls), 1 if expected_rc else 2)
                 self.assertIn(f"step: c-rules rc: {expected_rc}", output)
                 self.assertIn(marker, output)
 

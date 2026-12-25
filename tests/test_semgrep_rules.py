@@ -2090,6 +2090,31 @@ class FfmpegSemgrepRulesTest(unittest.TestCase):
             results[0]["check_id"].split(".")[-1], "ffmpeg-null-ternary-after-allocation"
         )
 
+    def test_every_named_allocator_flagged_and_others_pass(self) -> None:
+        """Flag one ternary per allocator the rule names, and none after another call."""
+        named = (
+            "av_malloc",
+            "av_mallocz",
+            "av_malloc_array",
+            "av_calloc",
+            "av_realloc",
+            "av_realloc_array",
+            "av_memdup",
+            "malloc",
+            "calloc",
+            "realloc",
+        )
+        others = ("av_strdup", "av_malloc_x", "x_malloc")
+        source = "".join(
+            f"int use_{name}(void)\n{{\n    char *buffer = {name}(128);\n"
+            f"    char *dst = buffer ? buffer + 16 : NULL; /* {name} */\n"
+            "    if (!buffer)\n        return -1;\n    return *dst;\n}\n"
+            for name in named + others
+        )
+        lines = source.splitlines()
+        flagged = [lines[line - 1].split()[-2] for line in _ternary_finding_lines(source)]
+        self.assertEqual(flagged, list(named))
+
     def test_planted_allocation_ternary_early_check_reported(self) -> None:
         """Reported by shape even when an earlier check exists."""
         source = FFMPEG_PLANTED_ALLOCATION_TERNARY_ASSIGNMENT.replace(

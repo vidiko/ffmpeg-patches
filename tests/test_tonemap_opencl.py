@@ -14,6 +14,8 @@ the test allows one code value of difference.
 0030: a frame whose properties differ from the first frame's must come out
 as it does from a fresh filter. libavfilter/tests/tonemap_opencl sends such
 frames to one filter and compares each result with a filter of its own.
+A filter whose first frame fails while it creates its buffers must start
+over on the next frame; tests/fixtures/ocl_fault makes each of them fail.
 
 0034: tonemap_opencl=tonemap=bt2408_hable:peak_detect=1 measures the peak
 on the GPU like tonemap=bt2408_hable:peak_detect=1 does on the CPU. A raw
@@ -33,14 +35,16 @@ an OpenCL device:
 OCL_DEVICE is the platform.device index of -init_hw_device opencl. Without
 both variables they are skipped. The 0030 case also needs
 TONEMAP_OPENCL_TOOL=/path/to/libavfilter/tests/tonemap_opencl (make
-libavfilter/tests/tonemap_opencl in the build directory).
+libavfilter/tests/tonemap_opencl in the build directory) and a C compiler.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess  # nosec B404 - explicit fixture tool paths and values, no shell.
+import tempfile
 import unittest
+from pathlib import Path
 
 from tests import helpers
 from tests.helpers import (
@@ -65,6 +69,12 @@ GPU_DETECT = GPU.replace("peak={peak},", "peak={peak}:peak_detect=1,")
 # Lines the state test program prints.
 STATE_FRAMES = 10
 STATE_REFUSALS = 2
+RETRY_LINE = "retry: first {}, next same"
+
+FAULT_SOURCE = Path(__file__).resolve().parent / "fixtures" / "ocl_fault" / "ocl_fault.c"
+# Without peak detection a filter creates three buffers. The program filters
+# its first frame with a reference filter, so the retried one makes calls 4 to 6.
+FILTER_BUFFERS = 3
 
 
 def run(frame: bytes, chain: str) -> bytes:
@@ -190,8 +200,11 @@ class PeakDetectTest(unittest.TestCase):
         self.assertGreater(self.worst_against_cpu_detection(GPU), 1)
 
 
-def state_problems(returncode: int, stdout: str) -> list[str]:
-    """What is wrong with a run of the state test program."""
+def state_problems(returncode: int, stdout: str, first: str = "ok") -> list[str]:
+    """What is wrong with a run of the state test program.
+
+    first is how the first frame of its retry case must end: ok or failed.
+    """
     lines = stdout.splitlines()
     problems = [f"exit {returncode}"] if returncode else []
     frames = [line for line in lines if line[:1].isdigit()]
@@ -202,19 +215,33 @@ def state_problems(returncode: int, stdout: str) -> list[str]:
     if len(refusals) != STATE_REFUSALS:
         problems.append(f"{len(refusals)} refusal lines instead of {STATE_REFUSALS}")
     problems += [line for line in refusals if not line.endswith(": refused")]
+    retries = [line for line in lines if line.startswith("retry: ")]
+    if retries != [RETRY_LINE.format(first)]:
+        problems.append(f"retry lines {retries}, the first frame should be {first}")
     return problems
+
+
+def run_state_tool(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run the state test program on the device under test."""
+    return subprocess.run(  # nosec B603 - test argv uses explicit fixture tool paths and values.
+        [STATE_TOOL, DEVICE], capture_output=True, text=True, timeout=300, check=False, env=env
+    )
 
 
 class StateOutputTest(unittest.TestCase):
     """The reader of the program's output must not pass a short or bad run."""
 
-    good = "".join(f"{i} hdr10 same\n" for i in range(STATE_FRAMES)) + "".join(
-        f"smpte170m after {i} frames: refused\n" for i in range(STATE_REFUSALS)
+    good = (
+        "retry: first ok, next same\n"
+        + "".join(f"{i} hdr10 same\n" for i in range(STATE_FRAMES))
+        + "".join(f"smpte170m after {i} frames: refused\n" for i in range(STATE_REFUSALS))
     )
 
     def test_good_output_passes(self) -> None:
         """A complete run without a difference has no problems."""
         self.assertEqual(state_problems(0, self.good), [])
+        failed = self.good.replace("first ok", "first failed")
+        self.assertEqual(state_problems(0, failed, "failed"), [])
 
     def test_bad_output_is_refused(self) -> None:
         """Each kind of bad run is reported."""
@@ -223,6 +250,9 @@ class StateOutputTest(unittest.TestCase):
             ("no output", 0, ""),
             ("different frame", 0, self.good.replace("hdr10 same", "hdr10 DIFF", 1)),
             ("accepted matrix", 0, self.good.replace(": refused", ": NOT REFUSED", 1)),
+            ("no retry line", 0, self.good.replace("retry: ", "", 1)),
+            ("different retry", 0, self.good.replace("next same", "next DIFF", 1)),
+            ("unexpected failure", 0, self.good.replace("first ok", "first failed", 1)),
         ):
             with self.subTest(name):
                 self.assertTrue(state_problems(code, text))
@@ -234,10 +264,26 @@ class FrameStateTest(unittest.TestCase):
 
     def test_each_frame_matches_a_fresh_filter(self) -> None:
         """The program reports ten equal frames and two refusals."""
-        done = subprocess.run(  # nosec B603 - test argv uses explicit fixture tool paths and values.
-            [STATE_TOOL, DEVICE], capture_output=True, text=True, timeout=300, check=False
-        )
+        done = run_state_tool(dict(os.environ))
         self.assertEqual(state_problems(done.returncode, done.stdout), [], done.stderr[-2000:])
+
+    def test_a_failed_buffer_does_not_break_the_next_frame(self) -> None:
+        """Whichever buffer fails on the first frame, the next frame is right."""
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp, "ocl_fault.so").resolve()
+            helpers.compile_shared(FAULT_SOURCE, lib)
+            for call in range(FILTER_BUFFERS + 1, 2 * FILTER_BUFFERS + 1):
+                with self.subTest(call=call):
+                    done = run_state_tool(
+                        {**os.environ, "LD_PRELOAD": str(lib), "VMAFX_OCL_FAULT": str(call)}
+                    )
+                    marker = f"ocl_fault: injected clCreateBuffer failure (call {call})"
+                    self.assertIn(marker, done.stderr)
+                    self.assertEqual(
+                        state_problems(done.returncode, done.stdout, "failed"),
+                        [],
+                        done.stderr[-2000:],
+                    )
 
 
 if __name__ == "__main__":

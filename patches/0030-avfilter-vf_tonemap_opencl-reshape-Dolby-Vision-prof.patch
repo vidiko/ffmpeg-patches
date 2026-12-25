@@ -27,12 +27,12 @@ Signed-off-by: lusoris <lusoris@proton.me>
  doc/filters.texi                   |   7 +
  libavfilter/Makefile               |   5 +-
  libavfilter/opencl/bt2408_hable.cl |  58 ++-
- libavfilter/opencl/dovi_reshape.cl | 139 ++++++++
+ libavfilter/opencl/dovi_reshape.cl | 139 +++++++
  libavfilter/opencl_source.h        |   1 +
  libavfilter/tests/.gitignore       |   1 +
- libavfilter/tests/tonemap_opencl.c | 382 ++++++++++++++++++++
- libavfilter/vf_tonemap_opencl.c    | 548 +++++++++++++++++++----------
- 8 files changed, 951 insertions(+), 190 deletions(-)
+ libavfilter/tests/tonemap_opencl.c | 407 ++++++++++++++++++++
+ libavfilter/vf_tonemap_opencl.c    | 575 +++++++++++++++++++----------
+ 8 files changed, 988 insertions(+), 205 deletions(-)
  create mode 100644 libavfilter/opencl/dovi_reshape.cl
  create mode 100644 libavfilter/tests/tonemap_opencl.c
 
@@ -340,10 +340,10 @@ index 9899b1bf50c7faf4f4a9353ae0d5ca2bfa47b88c..d83d388e058b270a6bb3aacacdb7c142
 +/tonemap_opencl
 diff --git a/libavfilter/tests/tonemap_opencl.c b/libavfilter/tests/tonemap_opencl.c
 new file mode 100644
-index 0000000000000000000000000000000000000000..d83941c705a69781b8cddf0cc42b7e5b296b5af2
+index 0000000000000000000000000000000000000000..d331b0d769e11962c023353cae7d1016b0ac8f8e
 --- /dev/null
 +++ b/libavfilter/tests/tonemap_opencl.c
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,407 @@
 +/*
 + * This file is part of FFmpeg.
 + *
@@ -625,6 +625,29 @@ index 0000000000000000000000000000000000000000..d83941c705a69781b8cddf0cc42b7e5b
 +    return 1;
 +}
 +
++/* A graph whose first frame fails must filter the next one like a new graph.
++ * Runs first, so that a fault injected from outside finds the same calls. */
++static int run_retry(AVBufferRef *frames, int *failures)
++{
++    Graph g = { 0 };
++    AVFrame *ref = NULL, *out = NULL;
++    int first, same, err = run_fresh(frames, &kinds[0], &ref);
++
++    if (err >= 0)
++        err = open_graph(&g, frames);
++    if (err >= 0) {
++        first = run_frame(&g, frames, &kinds[0], &out);
++        av_frame_free(&out);
++        same  = run_frame(&g, frames, &kinds[0], &out) >= 0 && same_frame(ref, out);
++        printf("retry: first %s, next %s\n", first < 0 ? "failed" : "ok", same ? "same" : "DIFF");
++        *failures += !same;
++    }
++    av_frame_free(&ref);
++    av_frame_free(&out);
++    avfilter_graph_free(&g.graph);
++    return err;
++}
++
 +/* Compare one graph over the whole sequence with a new graph per frame. The
 + * new graphs must differ from step to step, or the comparison shows nothing. */
 +static int run_sequence(AVBufferRef *frames, int *failures)
@@ -715,6 +738,8 @@ index 0000000000000000000000000000000000000000..d83941c705a69781b8cddf0cc42b7e5b
 +    if (err >= 0)
 +        err = create_frames_context(device, &frames);
 +    if (err >= 0)
++        err = run_retry(frames, &failures);
++    if (err >= 0)
 +        err = run_sequence(frames, &failures);
 +    if (err >= 0)
 +        err = run_refusal(frames, 1, &failures);
@@ -727,7 +752,7 @@ index 0000000000000000000000000000000000000000..d83941c705a69781b8cddf0cc42b7e5b
 +    return err < 0 || failures > 0;
 +}
 diff --git a/libavfilter/vf_tonemap_opencl.c b/libavfilter/vf_tonemap_opencl.c
-index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede68410f3cd 100644
+index dfc86769c520a84bff76e8b97a0ae2f911262873..6b4175ec2b025273d7a5aa423d39fab371ea7487 100644
 --- a/libavfilter/vf_tonemap_opencl.c
 +++ b/libavfilter/vf_tonemap_opencl.c
 @@ -17,7 +17,6 @@
@@ -905,7 +930,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
      ctx->bt2408_mem = clCreateBuffer(ctx->ocf.hwctx->context, CL_MEM_READ_ONLY,
                                       sizeof(ctx->bt2408), NULL, &cle);
      if (!ctx->bt2408_mem || cle != CL_SUCCESS) {
-@@ -162,41 +264,53 @@ static int create_opencl_objects(AVFilterContext *avctx)
+@@ -162,41 +264,64 @@ static int create_opencl_objects(AVFilterContext *avctx)
          return AVERROR(EIO);
      }
  
@@ -920,7 +945,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
  }
  
 -static int tonemap_opencl_init(AVFilterContext *avctx)
-+static void release_program(AVFilterContext *avctx)
++static void release_objects(AVFilterContext *avctx)
  {
      TonemapOpenCLContext *ctx = avctx->priv;
 -    int rgb2rgb_passthrough = 1;
@@ -932,13 +957,10 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
 -    const char *opencl_sources[OPENCL_SOURCE_NB];
  
 -    av_bprint_init(&header, 1024, AV_BPRINT_SIZE_AUTOMATIC);
-+    CL_RELEASE_KERNEL(ctx->kernel);
-+    if (ctx->ocf.program) {
-+        cle = clReleaseProgram(ctx->ocf.program);
-+        if (cle != CL_SUCCESS)
-+            av_log(avctx, AV_LOG_ERROR, "Failed to release program: %d.\n", cle);
-+        ctx->ocf.program = NULL;
-+    }
++    CL_RELEASE_MEMORY(ctx->util_mem);
++    CL_RELEASE_MEMORY(ctx->bt2408_mem);
++    CL_RELEASE_MEMORY(ctx->dovi_mem);
++    CL_RELEASE_QUEUE(ctx->command_queue);
 +}
  
 -    switch(ctx->tonemap) {
@@ -954,6 +976,22 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
 -        if (isnan(ctx->param))
 -            ctx->param = 0.3f;
 -        break;
++static void release_program(AVFilterContext *avctx)
++{
++    TonemapOpenCLContext *ctx = avctx->priv;
++    cl_int cle;
++
++    CL_RELEASE_KERNEL(ctx->kernel);
++    if (ctx->ocf.program) {
++        cle = clReleaseProgram(ctx->ocf.program);
++        if (cle != CL_SUCCESS)
++            av_log(avctx, AV_LOG_ERROR, "Failed to release program: %d.\n", cle);
++        ctx->ocf.program = NULL;
+     }
++}
+ 
+-    if (isnan(ctx->param))
+-        ctx->param = 1.0f;
 +static int create_kernels(AVFilterContext *avctx)
 +{
 +    TonemapOpenCLContext *ctx = avctx->priv;
@@ -965,10 +1003,8 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
 +    if (!ctx->kernel || cle != CL_SUCCESS) {
 +        av_log(avctx, AV_LOG_ERROR, "Failed to create kernel: %d.\n", cle);
 +        return AVERROR(EIO);
-     }
- 
--    if (isnan(ctx->param))
--        ctx->param = 1.0f;
++    }
++
 +    return 0;
 +}
 +
@@ -983,7 +1019,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
      ctx->target_peak = 1.0f;
      av_log(ctx, AV_LOG_DEBUG, "tone mapping transfer from %s to %s\n",
             av_color_transfer_name(ctx->trc_in),
-@@ -210,114 +324,32 @@ static int tonemap_opencl_init(AVFilterContext *avctx)
+@@ -210,114 +335,34 @@ static int tonemap_opencl_init(AVFilterContext *avctx)
      av_log(ctx, AV_LOG_DEBUG, "mapping range from %s to %s\n",
             av_color_range_name(ctx->range_in),
             av_color_range_name(ctx->range_out));
@@ -1009,7 +1045,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
 -               ctx->scene_threshold);
 -    av_bprintf(&header, "#define TONE_FUNC %s\n", tonemap_func[ctx->tonemap]);
 -    av_bprintf(&header, "#define DETECTION_FRAMES %d\n", DETECTION_FRAMES);
- 
+-
 -    if (ctx->primaries_out != ctx->primaries_in) {
 -        if ((err = get_rgb2rgb_matrix(ctx->primaries_in, ctx->primaries_out, rgb2rgb)) < 0)
 -            goto fail;
@@ -1039,7 +1075,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
 -               ctx->colorspace_in, av_color_space_name(ctx->colorspace_in));
 -        goto fail;
 -    }
--
+ 
 -    luma_dst = av_csp_luma_coeffs_from_avcsp(ctx->colorspace_out);
 -    if (!luma_dst) {
 -        err = AVERROR(EINVAL);
@@ -1099,8 +1135,10 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
 -    return 0;
 +    if (!ctx->command_queue) {
 +        err = create_opencl_objects(avctx);
-+        if (err < 0)
++        if (err < 0) {
++            release_objects(avctx);
 +            return err;
++        }
 +    }
  
 -fail:
@@ -1114,7 +1152,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
  }
  
  static int tonemap_opencl_config_output(AVFilterLink *outlink)
-@@ -397,13 +429,37 @@ static int setup_bt2408(AVFilterContext *avctx, const AVFrame *input, double pea
+@@ -397,13 +442,37 @@ static int setup_bt2408(AVFilterContext *avctx, const AVFrame *input, double pea
      return 0;
  }
  
@@ -1154,7 +1192,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
  
      if (ctx->tonemap == TONEMAP_BT2408_HABLE) {
          err = setup_bt2408(avctx, input, peak);
-@@ -411,13 +467,9 @@ static int launch_kernel(AVFilterContext *avctx, cl_kernel kernel,
+@@ -411,13 +480,9 @@ static int launch_kernel(AVFilterContext *avctx, cl_kernel kernel,
              return err;
      }
  
@@ -1171,7 +1209,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
  
      local_work[0]  = 16;
      local_work[1]  = 16;
-@@ -430,10 +482,72 @@ static int launch_kernel(AVFilterContext *avctx, cl_kernel kernel,
+@@ -430,10 +495,72 @@ static int launch_kernel(AVFilterContext *avctx, cl_kernel kernel,
      cle = clEnqueueNDRangeKernel(ctx->command_queue, kernel, 2, NULL,
                                   global_work, local_work,
                                   0, NULL, NULL);
@@ -1247,7 +1285,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
  }
  
  static void cleanup_output_metadata(TonemapOpenCLContext *ctx, AVFrame *output)
-@@ -444,6 +558,10 @@ static void cleanup_output_metadata(TonemapOpenCLContext *ctx, AVFrame *output)
+@@ -444,6 +571,10 @@ static void cleanup_output_metadata(TonemapOpenCLContext *ctx, AVFrame *output)
      } else {
          ff_update_hdr_metadata(output, ctx->target_peak);
      }
@@ -1258,7 +1296,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
  }
  
  #ifndef NDEBUG
-@@ -457,7 +575,6 @@ static void log_detected_peak(TonemapOpenCLContext *ctx)
+@@ -457,7 +588,6 @@ static void log_detected_peak(TonemapOpenCLContext *ctx)
      ptr = (void *)clEnqueueMapBuffer(ctx->command_queue, ctx->util_mem,
                                       CL_TRUE, CL_MAP_READ, 0, map_size,
                                       0, NULL, NULL, &cle);
@@ -1266,7 +1304,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
      if (ptr) {
          max_total_p = ptr + 2 * (DETECTION_FRAMES + 1) + 1;
          avg_total_p = max_total_p + 1;
-@@ -472,12 +589,91 @@ static void log_detected_peak(TonemapOpenCLContext *ctx)
+@@ -472,12 +602,91 @@ static void log_detected_peak(TonemapOpenCLContext *ctx)
  }
  #endif
  
@@ -1358,7 +1396,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
      cl_int cle;
      int err;
      double peak = ctx->peak;
-@@ -492,6 +688,12 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
+@@ -492,6 +701,12 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
          return AVERROR(EINVAL);
      input_frames_ctx = (AVHWFramesContext*)input->hw_frames_ctx->data;
  
@@ -1371,7 +1409,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
      output = ff_get_video_buffer(outlink, outlink->w, outlink->h);
      if (!output) {
          err = AVERROR(ENOMEM);
-@@ -505,45 +707,18 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
+@@ -505,45 +720,18 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
      if (!peak)
          peak = ff_determine_signal_peak(input);
  
@@ -1427,19 +1465,33 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..9bd9c655957080e9942cab265b25ede6
      }
  
      switch(input_frames_ctx->sw_format) {
-@@ -588,12 +763,9 @@ static av_cold void tonemap_opencl_uninit(AVFilterContext *avctx)
-         clReleaseMemObject(ctx->util_mem);
-     if (ctx->bt2408_mem)
-         clReleaseMemObject(ctx->bt2408_mem);
+@@ -581,27 +769,8 @@ fail:
+ 
+ static av_cold void tonemap_opencl_uninit(AVFilterContext *avctx)
+ {
+-    TonemapOpenCLContext *ctx = avctx->priv;
+-    cl_int cle;
+-
+-    if (ctx->util_mem)
+-        clReleaseMemObject(ctx->util_mem);
+-    if (ctx->bt2408_mem)
+-        clReleaseMemObject(ctx->bt2408_mem);
 -    if (ctx->kernel) {
 -        cle = clReleaseKernel(ctx->kernel);
 -        if (cle != CL_SUCCESS)
 -            av_log(avctx, AV_LOG_ERROR, "Failed to release "
 -                   "kernel: %d.\n", cle);
 -    }
-+    if (ctx->dovi_mem)
-+        clReleaseMemObject(ctx->dovi_mem);
+-
+-    if (ctx->command_queue) {
+-        cle = clReleaseCommandQueue(ctx->command_queue);
+-        if (cle != CL_SUCCESS)
+-            av_log(avctx, AV_LOG_ERROR, "Failed to release "
+-                   "command queue: %d.\n", cle);
+-    }
+-
 +    release_program(avctx);
++    release_objects(avctx);
+     ff_opencl_filter_uninit(avctx);
+ }
  
-     if (ctx->command_queue) {
-         cle = clReleaseCommandQueue(ctx->command_queue);

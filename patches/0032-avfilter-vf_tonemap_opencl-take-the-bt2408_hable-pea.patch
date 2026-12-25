@@ -48,7 +48,7 @@ index 3c345a43635dca8478a48b1550fcd09e7cfe02e9..ed863742167f2352a8e1c0974fc9e59b
                                                  opencl/colorspace_common.o \
                                                  opencl/dovi_reshape.o
 diff --git a/libavfilter/vf_tonemap_opencl.c b/libavfilter/vf_tonemap_opencl.c
-index 9bd9c655957080e9942cab265b25ede68410f3cd..df103f2b6fa35bcc28df989fc4a4aa1948242ac8 100644
+index 6b4175ec2b025273d7a5aa423d39fab371ea7487..a0f475533c084ba465dd133d0ce7748e39983547 100644
 --- a/libavfilter/vf_tonemap_opencl.c
 +++ b/libavfilter/vf_tonemap_opencl.c
 @@ -29,6 +29,7 @@
@@ -59,7 +59,7 @@ index 9bd9c655957080e9942cab265b25ede68410f3cd..df103f2b6fa35bcc28df989fc4a4aa19
  #include "video.h"
  #include "colorspace.h"
  
-@@ -667,6 +668,23 @@ static int check_init(AVFilterContext *avctx, enum AVPixelFormat sw_format)
+@@ -680,6 +681,23 @@ static int check_init(AVFilterContext *avctx, enum AVPixelFormat sw_format)
      return 0;
  }
  
@@ -83,7 +83,7 @@ index 9bd9c655957080e9942cab265b25ede68410f3cd..df103f2b6fa35bcc28df989fc4a4aa19
  static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
  {
      AVFilterContext    *avctx = inlink->dst;
-@@ -676,7 +694,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
+@@ -689,7 +707,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
      FFDoviReshape rs;
      cl_int cle;
      int err;
@@ -92,7 +92,7 @@ index 9bd9c655957080e9942cab265b25ede68410f3cd..df103f2b6fa35bcc28df989fc4a4aa19
  
      AVHWFramesContext *input_frames_ctx;
  
-@@ -704,8 +722,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
+@@ -717,8 +735,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
      if (err < 0)
          goto fail;
  

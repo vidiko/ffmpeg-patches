@@ -199,7 +199,8 @@ jobs:
         # as system headers so that only the generator is judged. The Vulkan
         # loader finds the exported entry point of the fault layer with dlsym;
         # .config/cppcheck/vulkan-layer.cfg names it as an entry point, so
-        # cppcheck knows its caller. The fault layer reads secure_getenv and
+        # cppcheck knows its caller; it also names clCreateBuffer, which the
+        # preloaded OpenCL fault library defines. The fault layer reads secure_getenv and
         # strnlen, which glibc declares under _GNU_SOURCE; the flag comes from
         # the command line because clang-tidy rejects a reserved identifier
         # defined in the source.

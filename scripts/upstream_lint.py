@@ -1718,7 +1718,7 @@ def _fate_refs(tree: Path, base: str, head: str) -> Step:
 def _fate_drop(tree: Path, base: str, head: str) -> Step:
     """Flag changed drop-mode FATE references that never keep a frame after a drop."""
     prefix = "tests/ref/fate/"
-    changed = _changed_paths(tree, base, head, f"{prefix}*", added_or_modified=True)
+    changed = _changed_paths(tree, base, head, f"{prefix}*", status="AM")
     names = [path.removeprefix(prefix) for path in changed]
     targets = [f"fate-{name}" for name in names]
     makefiles = _fate_makefiles(tree, head) if names else {}

@@ -1,16 +1,2 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-
-[[exceptions]]
-filter = "qrencode"
-library = "swscale"
-reason = "qrencode_filter_deps is missing the swscale configure edge; fix open as FFmpeg pull 27184"
-category = "C"
-entered = 2026-12-24
-
-[[exceptions]]
-filter = "qrencodesrc"
-library = "swscale"
-reason = "qrencodesrc_filter_deps is missing the swscale configure edge; fix open as FFmpeg pull 27184"
-category = "C"
-entered = 2026-12-24

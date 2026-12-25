@@ -12,6 +12,9 @@ whose head is named instead of checking claims, after the same input and
 optional pull-head validation.
 Dependency lists pair each reference with its own head; an ambiguous lone
 trailing head is rejected. Headless list members still count toward the limit.
+Known limits: a head on another line than its reference, a head after a plain "at",
+a head with other words between marker and hex, and a pull of another repository
+(owner/repo#N) are not read.
 """
 
 from __future__ import annotations
@@ -32,14 +35,16 @@ DEPENDENCY_MEMBER = re.compile(
 )
 DEPENDENCY_REFERENCE = re.compile(
     r"\b(?:depends\s+on|stacked\s+on|on\s+top\s+of|builds\s+on|based\s+on)"
-    r"\s+" + DEPENDENCY_MEMBER.pattern,
+    r"(?:\s*:\s*|\s+)(?:(?:the|upstream|PRs|pull\s+requests)\s+){0,2}" + DEPENDENCY_MEMBER.pattern,
     re.IGNORECASE,
 )
 DEPENDENCY_SEPARATOR = re.compile(r"\s*(?:,\s*(?:and\s+)?|\band\s+|&\s*)", re.IGNORECASE)
 DEPENDENCY_NONMEMBER_PREFIX = re.compile(r"\s*\b(?:and\s+)?(?:see|unrelated)\s+", re.IGNORECASE)
 DEPENDENCY_LEAD_GAP = re.compile(r"\s+(?:(?:and\s+)?now|previously)\s+", re.IGNORECASE)
 DEPENDENCY_HEAD = re.compile(
-    r"\b(?:head|ending\s+at|ends\s+at|tip)\b[\s:(]*([0-9a-f]{7,40})\b", re.IGNORECASE
+    r"(?:\b(?:head|ending\s+at|ends\s+at|currently\s+at|tip)|(?<=\()at)\b"
+    r"(?:[\s:(=]|\b(?:commit|sha|is|now|at)\b)*([0-9a-f]{7,40})\b",
+    re.IGNORECASE,
 )
 DEPENDENCY_ANNOTATION = re.compile(
     r"\s*(?:[:,|\u2013\u2014-]\s*)?(?:[a-z]+\s+)*(?:\([^()\[\]#&;]*"
@@ -53,6 +58,9 @@ DEPENDENCY_ANNOTATION = re.compile(
 )
 SENTENCE_BREAK = re.compile(r"[.!?]\s|;")
 CLAUSE_BREAK = re.compile(r"[;,|()]|\.\s")
+# Code, bold and link marks around a reference or a head; the marked text stays.
+LINK = re.compile(r"\[([^\[\]]*)\]\([^()\s]*\)")
+MARKS = re.compile(r"[`*]")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HISTORY_WORDS = re.compile(r"\b(previous|prior|earlier|former|old)\b", re.IGNORECASE)
 HEX_SHA = re.compile(r"[0-9a-fA-F]{40}")
@@ -639,11 +647,11 @@ def _check_dependency_count(numbers: set[int]) -> None:
 
 
 def _dependency_records(text: str) -> list[tuple[int, str | None]]:
-    """Collect bounded member records outside fences and quotes, rejecting ambiguous lists."""
+    """Collect bounded member records with marks removed, rejecting ambiguous lists."""
     records = [
         claim
         for line in _claim_lines(text)
-        for sentence in _split_claim_sentences(line)
+        for sentence in _split_claim_sentences(MARKS.sub("", LINK.sub(r"\1", line)))
         for claim in _sentence_dependencies(sentence)
     ]
     _check_dependency_count({number for number, _ in records})

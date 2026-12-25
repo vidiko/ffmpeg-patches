@@ -1342,6 +1342,18 @@ class EditBodyTest(ForgejoTest):
         self.assertEqual(self.patches(stub), [body])
         self.assertIn(("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/12", ""), stub.requests)
 
+    def test_edit_body_ambiguous_dependency_list_names_the_listing(self) -> None:
+        """A dependency list the reader refuses stops the write at the listing step."""
+        body = "Depends on #11 and #12 (head aaaaaaa).\n"
+        (self.tmp / "body.md").write_text(body, encoding="utf-8")
+        stub = Stub([A], {A: [[label("success")]]})
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertNotIn(proc.returncode, (0, 80), proc.stderr)
+        self.assertIn("base check: dependency listing exited 2", proc.stderr)
+        self.assertFalse(any(method in {"POST", "PATCH"} for method, _, _ in stub.requests))
+
     def test_edit_body_missing_dependency_pull_fails_closed(self) -> None:
         """A dependency pull returning HTTP 404 prevents every write with an input failure."""
         body = "Depends on #12 head aaaaaaa.\n"

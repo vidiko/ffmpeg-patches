@@ -1720,6 +1720,80 @@ class BaseClaimsTest(unittest.TestCase):
                             base_claims.find_dependency_claims(text), [(12, "abcdef1")]
                         )
 
+    def test_base_in_code_marks_stays_unread(self) -> None:
+        """Keep base reading unchanged: a base in code marks often describes another pull."""
+        self.assertEqual(base_claims.find_base_claims("master_form with base `aaaaaaa`"), [])
+
+    def test_dependency_head_inside_markdown_marks(self) -> None:
+        """Read a head and a reference through code, bold and link marks."""
+        for text in (
+            "Depends on #12 (head `aaaaaaa`)",
+            "Depends on #12 (head **aaaaaaa**)",
+            "Depends on #12 (**head** `aaaaaaa`)",
+            "Depends on #12: the dependency series ends at `aaaaaaa`.",
+            "Depends on `#12` (head aaaaaaa)",
+            "**Depends on** #12 (head aaaaaaa)",
+            "**Depends on:** #12 (head aaaaaaa)",
+            "Depends on [#12](https://example.org/pulls/12) (head aaaaaaa)",
+            "Depends on [pull request #12](https://example.org/pulls/12) (head aaaaaaa)",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(base_claims.find_dependency_claims(text), [(12, "aaaaaaa")])
+
+    def test_dependency_list_pairs_marked_heads(self) -> None:
+        """Give each list member its own head when the heads stand in code marks."""
+        text = "Depends on #11 (head `aaaaaaa`) and #12 (head **bbbbbbb**)."
+        self.assertEqual(
+            base_claims.find_dependency_claims(text), [(11, "aaaaaaa"), (12, "bbbbbbb")]
+        )
+
+    def test_dependency_head_words_and_lead_words(self) -> None:
+        """Read the common words between a marker and its head, and before a reference."""
+        for text in (
+            "Depends on #12 (head commit aaaaaaa)",
+            "Depends on #12 (head sha aaaaaaa)",
+            "Depends on #12 (head is aaaaaaa)",
+            "Depends on #12 (head is now aaaaaaa)",
+            "Depends on #12 (head = aaaaaaa)",
+            "Depends on #12 (at aaaaaaa)",
+            "Depends on #12, currently at aaaaaaa",
+            "Depends on: #12 (head aaaaaaa)",
+            "Depends on the #12 series (head aaaaaaa)",
+            "Depends on upstream #12 (head aaaaaaa)",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(base_claims.find_dependency_claims(text), [(12, "aaaaaaa")])
+        plural = "Stacked on PRs #11 (head aaaaaaa) and #12 (head bbbbbbb)"
+        self.assertEqual(
+            base_claims.find_dependency_claims(plural), [(11, "aaaaaaa"), (12, "bbbbbbb")]
+        )
+
+    def test_dependency_forms_that_are_not_read(self) -> None:
+        """Leave another repository, a plain `at` and a head on the next line unread."""
+        for text in (
+            "Depends on FFmpeg/FFmpeg#12 (head aaaaaaa)",
+            "Depends on #12, tested at aaaaaaa",
+            "Depends on #12\n(head aaaaaaa)",
+            "Depends on #12 (ahead aaaaaaa)",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(base_claims.find_dependency_claims(text), [])
+
+    def test_dependency_history_word_inside_marks(self) -> None:
+        """Skip a head whose history word stands in bold marks."""
+        text = "Depends on #12 (**previous** head `aaaaaaa`, now head `bbbbbbb`)"
+        self.assertEqual(base_claims.find_dependency_claims(text), [(12, "bbbbbbb")])
+
+    def test_dependency_cli_stale_head_in_code_marks(self) -> None:
+        """Exit 1 for a stale dependency head written in code marks."""
+        body = self.write_fixture("body.md", "Depends on #12 (head `bbbbbbb`)")
+        dependency = self.dependency_json()
+        rc, err = self.run_cli(
+            "--merge-base", MERGE_BASE, "--dependency-json", f"12={dependency}", str(body)
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("names head bbbbbbb of #12", err)
+
     def test_dependency_exclusions(self) -> None:
         """Sentence boundaries, missing markers, fences, quotes and history exclude claims."""
         cases = (

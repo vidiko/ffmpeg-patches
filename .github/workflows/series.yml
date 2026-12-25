@@ -3,7 +3,8 @@
 #
 # Pull requests always lint and test the series; changed files scope the
 # pinned FFmpeg apply, regeneration, build, FATE, parity and warning gates
-# and the macOS Metal build. Main and release runs keep the full gate.
+# and the macOS Metal build. Merge queue, main and release runs keep the full
+# gate.
 name: series
 
 'on':
@@ -11,6 +12,7 @@ name: series
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  merge_group:
   # release.yml runs the full gate on the tagged commit before it builds.
   workflow_call:
 
@@ -21,7 +23,7 @@ env:
   # The Praetor engine of this repository. No job here runs it: the local hooks
   # and `make verify-all` read this pin through .config/lefthook/engine.sh, so
   # a newer praetorctl on a workstation cannot change what the gates decide.
-  PRAETOR_REF: e82a23c15e20d5f361fe06ce2cc7becd849d1b4b
+  PRAETOR_REF: d82df2111603e0ce403b5ffc6d31ce0b9ce5f10c
 
 concurrency:
   # In a called run the context is the caller's, so the workflow name keeps a

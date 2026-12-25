@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lusoris <lusoris@proton.me>
+Date: Thu, 24 Dec 2026 22:11:34 +0100
+Subject: [PATCH] avutil/vulkan: release a partly created execution pool
+
+ff_vk_exec_pool_init() set pool_size only after all command pools
+existed, so a failure before that leaked them. Allocate the contexts
+and set pool_size first, zero the handle arrays, and clear what
+ff_vk_exec_pool_free() releases, as the owner frees the pool again.
+
+Signed-off-by: lusoris <lusoris@proton.me>
+---
+ libavutil/vulkan.c | 38 ++++++++++++++++++++------------------
+ 1 file changed, 20 insertions(+), 18 deletions(-)
+
+diff --git a/libavutil/vulkan.c b/libavutil/vulkan.c
+index 8f5e1e1633c8ad8d7921654eea5c90fef44bff6d..01602b8b2b7fe4745e58f2ee198017657889a76c 100644
+--- a/libavutil/vulkan.c
++++ b/libavutil/vulkan.c
+@@ -376,11 +376,13 @@ void ff_vk_exec_pool_free(FFVulkanContext *s, FFVkExecPool *pool)
+     }
+     if (pool->query_pool)
+         vk->DestroyQueryPool(s->hwctx->act_dev, pool->query_pool, s->hwctx->alloc);
++    pool->query_pool = VK_NULL_HANDLE;
+ 
+-    av_free(pool->query_data);
+-    av_free(pool->cmd_buf_pools);
+-    av_free(pool->cmd_bufs);
+-    av_free(pool->contexts);
++    /* A failed init frees the pool, and its owner frees it again */
++    av_freep(&pool->query_data);
++    av_freep(&pool->cmd_buf_pools);
++    av_freep(&pool->cmd_bufs);
++    av_freep(&pool->contexts);
+     pool->pool_size = 0;
+ }
+ 
+@@ -420,19 +422,31 @@ int ff_vk_exec_pool_init(FFVulkanContext *s, AVVulkanDeviceQueueFamily *qf,
+     }
+ 
+     /* Allocate space for command buffer pools */
+-    pool->cmd_buf_pools = av_malloc(nb_contexts*sizeof(*pool->cmd_buf_pools));
++    pool->cmd_buf_pools = av_calloc(nb_contexts, sizeof(*pool->cmd_buf_pools));
+     if (!pool->cmd_buf_pools) {
+         err = AVERROR(ENOMEM);
+         goto fail;
+     }
+ 
+     /* Allocate space for command buffers */
+-    pool->cmd_bufs = av_malloc(nb_contexts*sizeof(*pool->cmd_bufs));
++    pool->cmd_bufs = av_calloc(nb_contexts, sizeof(*pool->cmd_bufs));
+     if (!pool->cmd_bufs) {
+         err = AVERROR(ENOMEM);
+         goto fail;
+     }
+ 
++    /* Allocate space for the contexts */
++    pool->contexts = av_calloc(nb_contexts, sizeof(*pool->contexts));
++    if (!pool->contexts) {
++        err = AVERROR(ENOMEM);
++        goto fail;
++    }
++
++    /* From here on, ff_vk_exec_pool_free() releases what was created */
++    pool->pool_size = nb_contexts;
++    for (int i = 0; i < pool->pool_size; i++)
++        pthread_mutex_init(&pool->contexts[i].lock, NULL);
++
+     for (int i = 0; i < nb_contexts; i++) {
+         /* Create command pool */
+         cqueue_create = (VkCommandPoolCreateInfo) {
+@@ -510,18 +524,6 @@ int ff_vk_exec_pool_init(FFVulkanContext *s, AVVulkanDeviceQueueFamily *qf,
+         }
+     }
+ 
+-    /* Allocate space for the contexts */
+-    pool->contexts = av_calloc(nb_contexts, sizeof(*pool->contexts));
+-    if (!pool->contexts) {
+-        err = AVERROR(ENOMEM);
+-        goto fail;
+-    }
+-
+-    pool->pool_size = nb_contexts;
+-
+-    for (int i = 0; i < pool->pool_size; i++)
+-        pthread_mutex_init(&pool->contexts[i].lock, NULL);
+-
+ #ifdef VK_KHR_internally_synchronized_queues
+     /* Check if the extension and its flag are actually enabled */
+     int internal_queue_sync = 0;

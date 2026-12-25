@@ -13,16 +13,37 @@ Offsets are x264 QP units. SVT-AV1 seg_qp and libaom delta_q are AV1 qindex delt
 
 Signed-off-by: lusoris <lusoris@proton.me>
 ---
+ configure                  |   2 ++
  libavcodec/Makefile        |   4 +-
- libavcodec/libaomenc.c     | 282 ++++++++++++++++++++++++++++
+ libavcodec/libaomenc.c     | 295 ++++++++++++++++++++++++++++++
  libavcodec/libsvtav1.c     | 339 ++++++++++++++++++++++++++++++++++
  libavcodec/libx264.c       |  69 +++++++
  libavcodec/qpfile_parser.c | 363 +++++++++++++++++++++++++++++++++++++
  libavcodec/qpfile_parser.h |  63 +++++++
- 6 files changed, 1119 insertions(+), 1 deletion(-)
+ 7 files changed, 1134 insertions(+), 1 deletion(-)
  create mode 100644 libavcodec/qpfile_parser.c
  create mode 100644 libavcodec/qpfile_parser.h
 
+diff --git a/configure b/configure
+index 7a7afe64b45e668a6b1e7ff4c396d885bfa381e8..0402146ca385f68e526c43c4f1e77714af16175c 100755
+--- a/configure
++++ b/configure
+@@ -2623,6 +2623,7 @@ TYPES_LIST="
+     SecPkgContext_KeyingMaterialInfo
+     socklen_t
+     struct_addrinfo
++    struct_aom_roi_map_ref_frame
+     struct_group_source_req
+     struct_ip_mreq_source
+     struct_ipv6_mreq
+@@ -7220,6 +7221,7 @@ enabled jni               && { [ $target_os = "android" ] && check_headers jni.h
+ enabled ladspa            && require_headers "ladspa.h dlfcn.h"
+ enabled lcms2             && require_pkg_config lcms2 "lcms2 >= 2.13" lcms2.h cmsCreateContext
+ enabled libaom            && require_pkg_config libaom "aom >= 2.0.0" aom/aom_codec.h aom_codec_version
++enabled libaom            && check_struct aom/aomcx.h "struct aom_roi_map" ref_frame
+ enabled liboapv           && require_pkg_config liboapv "oapv >= 0.2.0.0" "oapv/oapv.h" oapve_encode
+ enabled libaribb24        && { check_pkg_config libaribb24 "aribb24 > 1.0.3" "aribb24/aribb24.h" arib_instance_new ||
+                                { enabled gpl && require_pkg_config libaribb24 aribb24 "aribb24/aribb24.h" arib_instance_new; } ||
 diff --git a/libavcodec/Makefile b/libavcodec/Makefile
 index 2ea4f9417e63d564458a6062b16bdd3a421f3927..eeb306ecfa41cc367701db0c71162f1d3a1917b2 100644
 --- a/libavcodec/Makefile
@@ -39,7 +60,7 @@ index 2ea4f9417e63d564458a6062b16bdd3a421f3927..eeb306ecfa41cc367701db0c71162f1d
  OBJS-$(CONFIG_LIBXAVS_ENCODER)            += libxavs.o
  OBJS-$(CONFIG_LIBXAVS2_ENCODER)           += libxavs2.o
 diff --git a/libavcodec/libaomenc.c b/libavcodec/libaomenc.c
-index fe68f1f953aa3f130ed9ba832418359f05ea3570..b3a66d84660cf331d4cff34da698ad8b9c558c0d 100644
+index fe68f1f953aa3f130ed9ba832418359f05ea3570..fef85d4a8a608d7aa3aef89cecda4a4eb0ef9c45 100644
 --- a/libavcodec/libaomenc.c
 +++ b/libavcodec/libaomenc.c
 @@ -50,6 +50,10 @@
@@ -112,10 +133,11 @@ index fe68f1f953aa3f130ed9ba832418359f05ea3570..b3a66d84660cf331d4cff34da698ad8b
      av_freep(&ctx->twopass_stats.buf);
      av_freep(&avctx->stats_out);
      free_frame_list(ctx->coded_frame_list);
-@@ -797,6 +839,21 @@ static const struct {
+@@ -797,6 +839,23 @@ static const struct {
      { AV1E_SET_ENABLE_SMOOTH_INTERINTRA,  OFFSET(enable_smooth_interintra) },
  };
  
++#if HAVE_STRUCT_AOM_ROI_MAP_REF_FRAME
 +static av_cold int load_qpfile(AVCodecContext *avctx)
 +{
 +    AOMContext *ctx = avctx->priv_data;
@@ -130,11 +152,12 @@ index fe68f1f953aa3f130ed9ba832418359f05ea3570..b3a66d84660cf331d4cff34da698ad8b
 +    return ff_qpfile_check_grid(avctx, "libaom", &ctx->qpfile,
 +                                avctx->width, avctx->height);
 +}
++#endif
 +
  static av_cold int aom_config(AVCodecContext *avctx,
                                const struct aom_codec_iface *iface)
  {
-@@ -1009,6 +1066,63 @@ static av_cold int aom_codecctl(AVCodecContext *avctx)
+@@ -1009,6 +1068,70 @@ static av_cold int aom_codecctl(AVCodecContext *avctx)
      return 0;
  }
  
@@ -162,11 +185,14 @@ index fe68f1f953aa3f130ed9ba832418359f05ea3570..b3a66d84660cf331d4cff34da698ad8b
 +static av_cold int init_qpfile(AVCodecContext *avctx)
 +{
 +    AOMContext *ctx = avctx->priv_data;
++#if HAVE_STRUCT_AOM_ROI_MAP_REF_FRAME
 +    int res;
++#endif
 +
 +    if (!ctx->qpfile_path || !*ctx->qpfile_path)
 +        return 0;
 +
++#if HAVE_STRUCT_AOM_ROI_MAP_REF_FRAME
 +    res = check_qpfile_mode(avctx);
 +    if (res < 0)
 +        return res;
@@ -193,12 +219,16 @@ index fe68f1f953aa3f130ed9ba832418359f05ea3570..b3a66d84660cf331d4cff34da698ad8b
 +           ctx->roi_mi_cols, ctx->roi_mi_rows);
 +
 +    return 0;
++#else
++    av_log(avctx, AV_LOG_ERROR, "libaom: -qpfile needs libaom 3.13.0 or newer.\n");
++    return AVERROR(ENOSYS);
++#endif
 +}
 +
  static av_cold int aom_init(AVCodecContext *avctx,
                              const struct aom_codec_iface *iface)
  {
-@@ -1072,6 +1186,10 @@ static av_cold int aom_init(AVCodecContext *avctx,
+@@ -1072,6 +1195,10 @@ static av_cold int aom_init(AVCodecContext *avctx,
      if (res < 0)
          return res;
  
@@ -209,10 +239,11 @@ index fe68f1f953aa3f130ed9ba832418359f05ea3570..b3a66d84660cf331d4cff34da698ad8b
      ctx->dovi.logctx = avctx;
      if ((res = ff_dovi_configure(&ctx->dovi, avctx)) < 0)
          return res;
-@@ -1324,6 +1442,157 @@ static enum AVPixelFormat aomfmt_to_pixfmt(struct aom_image *img)
+@@ -1324,6 +1451,159 @@ static enum AVPixelFormat aomfmt_to_pixfmt(struct aom_image *img)
      return AV_PIX_FMT_NONE;
  }
  
++#if HAVE_STRUCT_AOM_ROI_MAP_REF_FRAME
 +/* libaom-av1 ROI bridge helpers. Convert one FFQpFrame into a
 + * libaom aom_roi_map_t whose (rows, cols, roi_map, delta_q) match the
 + * encoder's mode-info grid (4x4-luma cells). Bounded loops per NASA
@@ -363,24 +394,27 @@ index fe68f1f953aa3f130ed9ba832418359f05ea3570..b3a66d84660cf331d4cff34da698ad8b
 +
 +    return qpfile_aom_send_roi(avctx, &roi, frame_index);
 +}
++#endif
 +
  static int aom_encode(AVCodecContext *avctx, AVPacket *pkt,
                        const AVFrame *frame, int *got_packet)
  {
-@@ -1397,6 +1666,12 @@ static int aom_encode(AVCodecContext *avctx, AVPacket *pkt,
+@@ -1397,6 +1677,14 @@ static int aom_encode(AVCodecContext *avctx, AVPacket *pkt,
              return res;
      }
  
++#if HAVE_STRUCT_AOM_ROI_MAP_REF_FRAME
 +    if (ctx->qpfile_loaded && frame) {
 +        int qret = qpfile_aom_apply_roi(avctx, ctx->roi_input_frame++);
 +        if (qret < 0)
 +            return qret;
 +    }
++#endif
 +
      res = aom_codec_encode(&ctx->encoder, rawimg, timestamp, duration, flags);
      if (res != AOM_CODEC_OK) {
          log_encoder_error(avctx, "Error encoding frame");
-@@ -1559,6 +1834,12 @@ static av_cold int av1_reconf(AVCodecContext *avctx, AVDictionary **dict)
+@@ -1559,6 +1847,12 @@ static av_cold int av1_reconf(AVCodecContext *avctx, AVDictionary **dict)
      if (res < 0)
          return res;
  
@@ -393,11 +427,11 @@ index fe68f1f953aa3f130ed9ba832418359f05ea3570..b3a66d84660cf331d4cff34da698ad8b
      res = aom_config(avctx, ctx->encoder.iface);
      if (res < 0)
          return res;
-@@ -1621,6 +1902,7 @@ static const AVOption options[] = {
+@@ -1621,6 +1915,7 @@ static const AVOption options[] = {
      { "tune",            "The metric that the encoder tunes for. Automatically chosen by the encoder by default", OFFSET(tune), AV_OPT_TYPE_INT, {.i64 = -1}, -1, AOM_TUNE_SSIM, VE, .unit = "tune"},
      { "psnr",            NULL,         0, AV_OPT_TYPE_CONST, {.i64 = AOM_TUNE_PSNR}, 0, 0, VE, .unit = "tune"},
      { "ssim",            NULL,         0, AV_OPT_TYPE_CONST, {.i64 = AOM_TUNE_SSIM}, 0, 0, VE, .unit = "tune"},
-+    { "qpfile", "Path to a per-frame QP-offset file (per-frame AOME_SET_ROI_MAP ROI bridge; lossy: per-MB qp_offsets are quantised to <=8 segment QPs).", OFFSET(qpfile_path), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VE },
++    { "qpfile", "Path to a per-frame QP-offset file (per-frame AOME_SET_ROI_MAP ROI bridge; lossy: per-MB qp_offsets are quantised to <=8 segment QPs). Needs libaom 3.13.0 or newer.", OFFSET(qpfile_path), AV_OPT_TYPE_STRING, { .str = NULL }, 0, 0, VE },
      FF_AV1_PROFILE_OPTS
      { "still-picture", "Encode in single frame mode (typically used for still AVIF images).", OFFSET(still_picture), AV_OPT_TYPE_BOOL, {.i64 = 0}, -1, 1, VE },
      { "dolbyvision",     "Enable Dolby Vision RPU coding", OFFSET(dovi.enable), AV_OPT_TYPE_BOOL, {.i64 = FF_DOVI_AUTOMATIC }, -1, 1, VE, .unit = "dovi" },

@@ -2384,6 +2384,35 @@ class TestClaimHeadTest(ForgejoTest):
         self.assertIn("base check", proc.stderr)
         self.assertEqual(self.posts(stub), [])
 
+    def test_comment_head_change_during_dependency_read_exits_76(self) -> None:
+        """A push that lands while a dependency is read refuses the comment."""
+
+        same_prefix = LIVE[:7] + ("1" if LIVE[7] != "1" else "2") + LIVE[8:]
+        for moved, message in (
+            (B, "does not match live head"),
+            (same_prefix, "the base check used"),
+        ):
+            with self.subTest(moved=moved):
+                stub = Stub([LIVE, LIVE, LIVE, moved])
+                stub.pull_body = "Depends on #12 (head aaaaaaa).\n"
+                stub.dependency_pulls[12] = (200, {"head": {"sha": A}})
+                proc = self.comment(
+                    stub, "--tested-head", LIVE[:7], "--evidence", self.evidence(LIVE[:7])
+                )
+                self.assertEqual(proc.returncode, 76, proc.stderr)
+                self.assertIn(message, proc.stderr)
+                self.assertIn(("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/12", ""), stub.requests)
+                self.assertEqual(self.posts(stub), [])
+
+    def test_comment_live_body_with_many_headless_members_is_posted(self) -> None:
+        """Nine dependencies without a named head in the live PR body need no fetch or edit."""
+
+        stub = Stub([LIVE])
+        stub.pull_body = "Depends on " + ", ".join(f"#{n}" for n in range(11, 20)) + ".\n"
+        proc = self.comment(stub, "--tested-head", LIVE, "--evidence", self.evidence(LIVE))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.posts(stub), [BODY])
+
     def test_short_tested_head_checks_evidence_against_live_head(self) -> None:
         """Both writes reject a different full head sharing the tested prefix."""
 

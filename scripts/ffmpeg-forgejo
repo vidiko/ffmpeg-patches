@@ -1720,6 +1720,16 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
         "$tested_head" >&2
       exit 76
     fi
+    # The dependency reads take time, so read the head once more just before the POST.
+    if [ "$claim_mode" = "tested-head" ]; then
+      checked_head="$tested_live_head"
+      require_tested_head "$1" "$tested_head" "$evidence_file"
+      if [ "$tested_live_head" != "$checked_head" ]; then
+        printf 'ffmpeg-forgejo: live head %s differs from head %s the base check used; test it and retry.\n' \
+          "$tested_live_head" "$checked_head" >&2
+        exit 76
+      fi
+    fi
     body="$(mktemp)"
     json_body "body=@$snapshot" >"$body"
     api POST "/repos/$REPO/issues/$1/comments" "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["html_url"])'

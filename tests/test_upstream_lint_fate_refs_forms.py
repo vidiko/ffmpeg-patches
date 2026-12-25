@@ -43,7 +43,7 @@ WRAPPED_HEADS = (
     "true",
 )
 PLAIN_TAILS = ("", " -n 3")
-QUOTED_TAILS = (" 'a;b'", ' "a|b"', r" a\;b")
+QUOTED_TAILS = (" 'a;b'", ' "a|b"', r" a\;b", r" \#", r" \\")
 ENDINGS = ("", *EXIT_TESTS, " || true", "; true", " | cat", " && true", " &", " # c")
 STUB_FILES = (
     "tests/api/x",
@@ -53,12 +53,13 @@ STUB_FILES = (
     "ffmpeg",
     "ffprobe",
 )
+MAKE_QUOTED = re.compile(r"(\\+)(?=[;#])")
 MAKE_TOKEN = re.compile(r"\$\$|\$\(([A-Za-z0-9_]+)\)")
 FIXTURE_NAME = "tests/fate/real.mak"
 
 
 def _expand(command: str, values: Mapping[str, str]) -> str:
-    """Expand fixture make placeholders before passing the command to the shell."""
+    """Expand placeholders and halve the backslashes before ; and #, as make does."""
 
     def replace(token: re.Match[str]) -> str:
         """Return the shell dollar or the value of one known make variable."""
@@ -69,7 +70,8 @@ def _expand(command: str, values: Mapping[str, str]) -> str:
             raise ValueError(f"unknown make variable {name}")
         return values[name]
 
-    return MAKE_TOKEN.sub(replace, command)
+    unquoted = MAKE_QUOTED.sub(lambda match: "\\" * (len(match[1]) // 2), command)
+    return MAKE_TOKEN.sub(replace, unquoted)
 
 
 def shell_verdict(command: str, variables: Mapping[str, str]) -> dict[int, int]:

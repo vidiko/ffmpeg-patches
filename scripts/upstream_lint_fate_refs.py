@@ -7,6 +7,7 @@ read literally from one top-level `fate-x: CMD = text` line; no make variable is
 Any other line read as one that can set CMD or a harness variable for the test is a finding.
 Known limits: a target name that make joins from a $(call) or from pieces inside a word is not
 followed, and variables other than CMD and the harness ones are not looked at.
+A command that is expected to fail may fail for any reason, a misspelled program included.
 A variable target also concerns the test when an assignment holds a literal `fate-` name piece
 that the test name starts with. A name built from references, as in FATE_X-$(CONFIG_Y) or
 C$(E)MD, is read with a wildcard per reference; a target that nests references always concerns.
@@ -15,7 +16,8 @@ followed by a last top-level `; test $$? -eq N` (N not 0) or `; test $$? -ne 0`,
 failure; that command starts with a function tests/fate-run.sh defines or a program path, so no
 `!`, grouping or shell builtin such as exec or exit.
 Its `$` references are harness placeholders only. It holds no single quote, because
-tests/Makefile passes the command to the shell in single quotes.
+tests/Makefile passes the command to the shell in single quotes, and no backslash before
+; or #, because make removes that one before the shell reads the text.
 Every other form is a finding, ffprobe and bare ffmpeg to the null muxer included.
 """
 
@@ -44,6 +46,7 @@ TEST_PROGRAM = re.compile(
 )
 PLAIN_ARGUMENT = re.compile(rf"(?:[A-Za-z0-9_./=:+,@%-]|{MAKE_PLACEHOLDER})+")
 COMMAND_WORD = re.compile(rf"(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})+")
+MAKE_QUOTED = re.compile(r"\\[;#]")
 FUNCTION_DEFINITION = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\(\)", re.MULTILINE)
 EXIT_STATUS_TEST = re.compile(r"\s*test \$\$\? -(?P<op>eq|ne) (?P<code>\d+)\s*")
 SCAN_START = ("", False)
@@ -55,14 +58,14 @@ ASSIGN = r"[ \t]*(?::{0,3}|[+?!])="
 MODIFIERS = r"(?:(?:override|export|private|unexport)[ \t]+)*"
 LITERAL_NAME = r"[A-Za-z0-9_.+-]+"
 # A reference is $(...), ${...} or $x; a target word is literal text and references.
-REFERENCE = r"\$(?:\([^()]*\)|\{[^{}]*\}|[^\s$(){}])"
+REFERENCE = r"\$(?:\([^()]*\)|\{[^{}]*\}|[^$(){}])"
 REFERENCE_RE = re.compile(REFERENCE)
 HOLE = re.compile(f"{REFERENCE}|%")
 # A reference may nest others: one alternative per bracket form, five levels deep.
 _ROUND, _CURLY = r"[^()]*", r"[^{}]*"
 for _ in range(5):
     _ROUND, _CURLY = rf"(?:[^()]|\({_ROUND}\))*", rf"(?:[^{{}}]|\{{{_CURLY}\}})*"
-NESTING = rf"\$(?:\({_ROUND}\)|\{{{_CURLY}\}}|[^\s$(){{}}])"
+NESTING = rf"\$(?:\({_ROUND}\)|\{{{_CURLY}\}}|[^$(){{}}])"
 NESTING_RE = re.compile(NESTING)
 # A literal name piece starts with fate- and ends before % , ) } $, or at a - or _ before a blank.
 # Known limit: a name split inside a word, as in $(addprefix fate,-t), is no piece.
@@ -170,9 +173,10 @@ def _foreign(command: str) -> str | None:
 def accepted(command: str, functions: AbstractSet[str]) -> bool:
     """Return True when an empty reference cannot hide an error of this command.
 
-    A single quote would end the quoted argument that tests/Makefile puts the command in.
+    A single quote would end the quoted argument that tests/Makefile puts the command in, and
+    make removes a backslash before ; or #, so the shell would read other text than this one.
     """
-    if "'" in command or _foreign(command) is not None:
+    if "'" in command or MAKE_QUOTED.search(command) or _foreign(command) is not None:
         return False
     return _test_program_run(command.split()) or _expects_failure(command, functions)
 
@@ -187,12 +191,13 @@ def _label(command: str) -> str:
 
 @dataclass(frozen=True)
 class MakeLine:
-    """One logical makefile line, its file, first physical line number and open define headers."""
+    """One logical makefile line, its first physical line number, define headers and tab state."""
 
     file: str
     number: int
     text: str
     defines: tuple[str, ...]
+    tab: bool
 
     @property
     def in_define(self) -> bool:
@@ -294,13 +299,13 @@ def _scan(files: Mapping[str, str]) -> list[MakeLine]:
             plain = _as_make(plain, text if plain else cut, tab, tab_opens=False)
             loose = _by_word(loose, cut)
             inside = tuple(dict.fromkeys((*before, *tabs, *plain, *loose)))
-            lines.append(MakeLine(name, number, text, inside))
+            lines.append(MakeLine(name, number, text, inside, tab))
     return lines
 
 
 def _literal(line: MakeLine) -> LiteralCmd | None:
-    """Read `target... : CMD = text` with literal targets and no modifier, else None."""
-    match = None if line.in_define else LITERAL_CMD.fullmatch(line.text)
+    """Read `target... : CMD = text` with literal targets and no modifier or tab, else None."""
+    match = None if line.in_define or line.tab else LITERAL_CMD.fullmatch(line.text)
     if match is None:
         return None
     targets = tuple(match[1].split())

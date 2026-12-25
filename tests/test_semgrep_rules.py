@@ -2488,6 +2488,24 @@ static int unbraced_inner_loop_break(void)
         expected = _buffer_ternary_lines(source)[: len(counted)]
         self.assertEqual(sorted(_ternary_finding_lines(source)), expected)
 
+    def test_nested_shapes_outside_the_rule(self) -> None:
+        """Pin misses: allocation in a condition, and a counterpart after a nested block."""
+        start = "void {}(void)\n{{\n    uint8_t *buffer, *dst;\n"
+        derive, end = "dst = buffer ? buffer + 1 : NULL;", "    if (!buffer)\n        return;\n}}\n"
+        allocate = "    buffer = av_malloc(8);\n"
+        bodies = (
+            allocate + f"    {derive}\n",
+            allocate + f"    if (x) {{{{ {derive} }}}}\n",
+            allocate + f"    for (;;) {{{{ {derive} }}}}\n",
+            allocate + f"    switch (x) {{{{ case 1: {derive} }}}}\n",
+            f"    if (x) {{{{ buffer = av_malloc(8); }}}}\n    {derive}\n",
+            f"    if (!(buffer = av_malloc(8)))\n        return;\n    {derive}\n",
+        )
+        source = "".join(
+            (start + body + end).format(f"case_{index}") for index, body in enumerate(bodies)
+        )
+        self.assertEqual(_ternary_finding_lines(source), [5])
+
     def test_null_checked_allocation_ternary_reported(self) -> None:
         """Reported by shape even when an earlier check exists."""
         source = FFMPEG_NULL_CHECKED_ALLOCATION_TERNARY

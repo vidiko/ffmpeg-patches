@@ -403,8 +403,9 @@ REFERENCE = re.compile(r"^[^:\n]+?[:-]\d+[:-](.*)$")
 FUNCTION = re.compile(r"^(?:[A-Za-z_]\w*[ *]+)+[A-Za-z_]\w*\([^();{}]*\)\s*\{")
 CONTROL = re.compile(r"(?:}\s*)?(?:(?:else\s+)?(?:if|for|while|switch)\s*\(.*\)|else|do)")
 C_NONCODE = re.compile(
-    r'/\*.*?(?:\*/|\Z)|//[^\n]*|"(?:\\.|[^"\\])*(?:"|\\?\Z)'
-    r"|\'(?:\\.|[^\'\\])*(?:\'|\\?\Z)",
+    # A literal ends at its line, so the apostrophe of "#error don't" hides no later code.
+    r'/\*.*?(?:\*/|\Z)|//[^\n]*|"(?:\\.|[^"\\\n])*(?:"|\\?\Z|(?=\n))'
+    r"|\'(?:\\.|[^\'\\\n])*(?:\'|\\?\Z|(?=\n))",
     re.DOTALL | re.MULTILINE,
 )
 FIX_MESSAGE = re.compile(

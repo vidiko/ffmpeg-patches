@@ -7092,6 +7092,42 @@ class CRulesTreeTest(_CRulesBlankingMixin, _CRulesFixtureMixin, FixtureTest):
                 kind = "finding (new through another changed line)" if rc else "pre-existing"
                 self.assertIn(kind, step.output)
 
+    def _scan_replaced_line(self, old: str, scan: object) -> upstream_lint.Step:
+        """Scan a range that replaces one line far above an unchanged ternary."""
+        name = "libavfilter/vf_x.c"
+        body = "int a;\n" * 9 + "p = av_malloc(1);\nq = p ? p : NULL;\n"
+        self.write(name, old + body)
+        self.commit()
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write(name, "int n;\n" + body)
+        self.commit()
+        with unittest.mock.patch.object(upstream_lint, "_run", side_effect=scan):
+            return upstream_lint._c_rules(self.root, base, "HEAD", "")
+
+    def test_unreadable_base_keeps_finding(self) -> None:
+        """A finding fails when the base version of its file cannot be read for comparison."""
+        self.assertEqual(self._scan_replaced_line("int m;\n", self.scan_stub).rc, 0)
+        step = self._scan_replaced_line("int m;\rint n;\n", self.scan_stub)
+        self.assertEqual(step.rc, 1, step.output)
+        self.assertIn("finding (new through another changed line)", step.output)
+
+    def test_failed_base_scan_stops_the_run(self) -> None:
+        """A base scan that fails raises, so main reports rc 2 and no finding is lost."""
+        scans: list[object] = []
+
+        def scan(argv: list[str], cwd: Path, *args: object, **kwargs: object) -> object:
+            """Answer the head scan and fail the base scan that follows."""
+            result = self.scan_stub(argv, cwd, *args, **kwargs)
+            if any(item.startswith("--json-output=") for item in argv):
+                scans.append(result)
+                if len(scans) == 2:
+                    return upstream_lint.RunResult(tuple(argv), 2, "scanner stopped")
+            return result
+
+        with self.assertRaisesRegex(RuntimeError, "base scan failed"):
+            self._scan_replaced_line("int m;\n", scan)
+        self.assertEqual(len(scans), 2)
+
     def test_named_pipe_is_unread(self) -> None:
         """A requested named pipe is reported as unread instead of blocking the read."""
         name = "libavfilter/vf_pipe.c"
@@ -7235,15 +7271,24 @@ class CRulesBlankingTest(_CRulesBlankingMixin, unittest.TestCase):
                 )
 
     def test_r3_unterminated_literals(self) -> None:
-        """Unterminated strings and characters mask through EOF including a trailing escape."""
+        """An unterminated string or character ends at its line, a trailing escape at EOF."""
         for quote in (b'"', b"'"):
             for suffix in (b"", b"\\"):
                 with self.subTest(quote=quote, suffix=suffix):
-                    tail = quote + b"av_fixture_tag\nav_fixture_tag" + suffix
+                    open_line = quote + b"av_fixture_tag\n"
+                    last = quote + b"av_fixture_tag" + suffix
                     self.assert_blanked(
-                        b"av_fixture_tag int code;\n" + tail,
-                        b"               int code;\n" + tail,
+                        open_line + b"av_fixture_tag int code;\n" + last,
+                        open_line + b"               int code;\n" + last,
                     )
+
+    def test_apostrophe_in_directive_hides_no_code(self) -> None:
+        """An apostrophe in an #error, #warning or #if 0 text leaves the later code visible."""
+        texts = ("#error don't build", "#warning this isn't it", "#if 0\nit doesn't\n#endif")
+        for text in texts:
+            with self.subTest(text=text):
+                code = upstream_lint._code_lines(f"{text}\nif (x)\n{{\n")
+                self.assertEqual(code[-3:], ["if (x)", "{", ""])
 
     def test_r3_boundary_unspliced_line_comment(self) -> None:
         """Boundary control: an unspliced line comment ends at its physical newline."""

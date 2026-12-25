@@ -56,6 +56,8 @@ rules:
   # Outside the shape: no later check, other function/variable, non-allocator call,
   # no ternary, non-NULL fallback, ternary passed to a call or in an initializer list,
   # alias-only or member-only checks. A ternary behind a cast is reported.
+  # Also outside: an allocation inside an if condition, and an allocation or ternary
+  # in a nested block (if, for, while, switch) whose counterpart follows after it.
   # Pinned in tests/test_semgrep_rules.py.
   - id: ffmpeg-null-ternary-after-allocation
     languages: [c]

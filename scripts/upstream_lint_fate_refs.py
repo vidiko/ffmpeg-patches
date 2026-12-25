@@ -4,7 +4,9 @@
 
 An empty reference compares no output, so only the exit status decides the test. The command is
 read literally from one top-level `fate-x: CMD = text` line; no make variable is ever expanded.
-Any other line that can set CMD or a harness variable for the test, in any form, is a finding.
+Any other line read as one that can set CMD or a harness variable for the test is a finding.
+Known limits: a target name that make joins from a $(call) or from pieces inside a word is not
+followed, and variables other than CMD and the harness ones are not looked at.
 A variable target also concerns the test when an assignment holds a literal `fate-` name piece
 that the test name starts with. A name built from references, as in FATE_X-$(CONFIG_Y) or
 C$(E)MD, is read with a wildcard per reference; a target that nests references always concerns.

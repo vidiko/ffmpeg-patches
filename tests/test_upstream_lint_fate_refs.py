@@ -591,7 +591,7 @@ class RefusalTest(unittest.TestCase):
     def test_harness_override_in_tests_makefile(self) -> None:
         """tests/Makefile may not set a harness variable per target or in define."""
         source = "fate-t: CMD = run tests/x$(EXESUF)\n"
-        for line in ("fate-u: EXESUF = ; true", "$(eval EXESUF = x)"):
+        for line in ("fate-u: EXESUF = ; true", "fate-u: EXESUF = x", "$(eval EXESUF = x)"):
             with self.subTest(line=line):
                 self.refused({MAK_A: source, MAKEFILE: f"FFMPEG=ffmpeg\n{line}\n"}, f"{MAKEFILE}:2")
         self.refused({MAK_A: source, MAKEFILE: "define EXESUF\nx\nendef\n"}, f"{MAKEFILE}:1")

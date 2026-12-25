@@ -13,7 +13,7 @@ Offsets are x264 QP units. SVT-AV1 seg_qp and libaom delta_q are AV1 qindex delt
 
 Signed-off-by: lusoris <lusoris@proton.me>
 ---
- configure                  |   2 ++
+ configure                  |   2 +
  libavcodec/Makefile        |   4 +-
  libavcodec/libaomenc.c     | 295 ++++++++++++++++++++++++++++++
  libavcodec/libsvtav1.c     | 339 ++++++++++++++++++++++++++++++++++

@@ -48,8 +48,8 @@ def load_upstream_workflow() -> dict:
     return yaml.safe_load((ROOT / ".github/workflows/upstream.yml").read_text(encoding="utf-8"))
 
 
-# Conditions under which a job runs on every merge group that is not cancelled.
-RUNS_ALWAYS = (True, "${{ !cancelled() }}", "${{ always() }}")
+# Conditions under which a job runs on every merge group, whatever its needs did.
+RUNS_ALWAYS = ("${{ !cancelled() }}", "${{ always() }}")
 
 
 def required_contexts() -> set[str]:
@@ -76,8 +76,9 @@ def merge_group_contexts(texts: list[str]) -> set[str]:
         if settings.keys() - {"types"} or settings.get("types") == []:
             continue
         for key, job in workflow["jobs"].items():
-            # A skipped job counts as passed. Without an if, a failed need skips the job.
-            if job.get("if", "needs" not in job) not in RUNS_ALWAYS:
+            # A skipped job counts as passed. Without a status function, a failed need skips it.
+            condition = job.get("if", True)
+            if condition not in RUNS_ALWAYS and (condition is not True or "needs" in job):
                 continue
             name = job.get("name", key)
             languages = job.get("strategy", {}).get("matrix", {}).get("language", [""])
@@ -353,7 +354,10 @@ class WorkflowActionsTest(unittest.TestCase):
             ("    if: ${{ always() }}\n", {"gate"}),
             ("    if: github.event_name == 'pull_request'\n", set()),
             ("    if: false\n", set()),
+            ("    if: true\n", {"gate"}),
             ("    needs: scope\n", set()),
+            ("    needs: scope\n    if: true\n", set()),
+            ("    needs: scope\n    if: ${{ always() }}\n", {"gate"}),
             ("    needs: scope\n    if: ${{ !cancelled() }}\n", {"gate"}),
         ):
             with self.subTest(extra=extra):

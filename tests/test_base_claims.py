@@ -336,16 +336,16 @@ DEPENDENCY_SCOPE_CASES: tuple[
     ),
     (
         "l-over",
-        "limit",
-        None,
-        None,
+        "ok",
+        [],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         "Depends on #1 (old head aaaaaaa), #2, #3, #4, #5, #6, #7, #8, #9, #10",
     ),
     (
         "l-over-head",
-        "limit",
-        None,
-        None,
+        "ok",
+        [(2, "bbbbbbb")],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9],
         "Depends on #1 (old head aaaaaaa), #2 (head bbbbbbb), #3, #4, #5, #6, #7, #8, #9",
     ),
     (
@@ -387,7 +387,13 @@ DEPENDENCY_SCOPE_CASES: tuple[
         "Previously depends on #1, #2, #3, #4, #5, #6, #7, #8, #9, #10",
     ),
     ("l-keep-single-hist", "ok", [], [], "Depends on #12 (old head aaaaaaa)"),
-    ("l-keep-control-over", "limit", None, None, "Depends on #2, #3, #4, #5, #6, #7, #8, #9, #10"),
+    (
+        "l-keep-control-over",
+        "limit",
+        None,
+        None,
+        "Depends on " + ", ".join(f"#{number} (head aaaaaaa)" for number in range(2, 11)),
+    ),
     (
         "l-keep-two-current",
         "ok",
@@ -867,20 +873,38 @@ class BaseClaimsTest(unittest.TestCase):
                     self.assertIn(detail, err)
                 self.assertEqual(stdout.getvalue(), "")
 
-    def test_dependency_list_headless_members_count_toward_limit(self) -> None:
-        """Every list member counts toward the shared distinct dependency limit."""
-        text = "Depends on " + ", ".join(
-            f"#{number}" for number in range(1, base_claims.MAX_DEPENDENCIES + 2)
-        )
-        message = f"more than {base_claims.MAX_DEPENDENCIES} distinct dependency PR numbers"
-        with self.assertRaisesRegex(ValueError, message):
-            base_claims.find_dependency_claims(text)
-        body = self.write_fixture("body.md", text)
-        for flags in ((), ("--list-dependencies",)):
-            with self.subTest(flags=flags):
-                rc, err = self.run_cli("--merge-base", MERGE_BASE, *flags, str(body))
-                self.assertEqual(rc, 2)
-                self.assertIn(message, err)
+    def test_dependency_list_limit_counts_only_members_with_heads(self) -> None:
+        """Members without a head cost no fetch; one more head than the limit is refused."""
+        limit = base_claims.MAX_DEPENDENCIES
+        headless = ", ".join(f"#{number}" for number in range(100, 101 + limit))
+        heads = [f"#{number} (head aaaaaaa)" for number in range(1, limit + 2)]
+        message = f"more than {limit} dependency PRs with a named head"
+        for text, listed in (
+            (f"Depends on {headless}", []),
+            (f"Depends on {', '.join(heads[:-1])}, {headless}", list(range(1, limit + 1))),
+            (f"Depends on {', '.join(heads)}", None),
+        ):
+            body = self.write_fixture("body.md", text)
+            with self.subTest(text=text):
+                stdout = io.StringIO()
+                with contextlib.redirect_stdout(stdout):
+                    rc, err = self.run_cli(
+                        "--merge-base", MERGE_BASE, "--list-dependencies", str(body)
+                    )
+                if listed is None:
+                    self.assertEqual((rc, stdout.getvalue()), (2, ""))
+                    self.assertIn(message, err)
+                else:
+                    self.assertEqual((rc, err), (0, ""))
+                    self.assertEqual(stdout.getvalue(), "".join(f"{n}\n" for n in listed))
+
+    def test_dependency_limit_spans_texts(self) -> None:
+        """Heads named in several texts share one limit."""
+        limit = base_claims.MAX_DEPENDENCIES
+        texts = [("body", f"Depends on #{number} (head aaaaaaa)") for number in range(1, limit + 2)]
+        self.assertEqual(len(base_claims._claimed_numbers(texts[:-1])), limit)
+        with self.assertRaisesRegex(ValueError, f"more than {limit} dependency PRs"):
+            base_claims._claimed_numbers(texts)
 
     def test_dependency_list_lead_history_applies_to_every_member(self) -> None:
         """Lead-clause history suppresses every member's head across list commas."""
@@ -1121,12 +1145,14 @@ class BaseClaimsTest(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn("names head bbbbbbb of #13", err)
 
-    def test_dependency_list_dash_members_count_toward_limit(self) -> None:
-        """A dash on the first member cannot hide eight members from the bound."""
-        members = "Depends on #1 - head aaaaaaa, " + ", ".join(f"#{n}" for n in range(2, 9))
-        self.assertEqual(base_claims._dependency_numbers([("body", members)]), list(range(1, 9)))
-        text = members + ", #9"
-        message = "more than 8 distinct dependency PR numbers"
+    def test_dependency_list_dash_member_counts_toward_limit(self) -> None:
+        """A dash before the first head cannot hide that member from the bound."""
+        members = "Depends on #1 - head aaaaaaa, " + ", ".join(
+            f"#{n} (head bbbbbbb)" for n in range(2, 9)
+        )
+        self.assertEqual(base_claims._claimed_numbers([("body", members)]), list(range(1, 9)))
+        text = members + ", #9 (head bbbbbbb)"
+        message = "more than 8 dependency PRs with a named head"
         with self.assertRaisesRegex(ValueError, message):
             base_claims.find_dependency_claims(text)
         body = self.write_fixture("body.md", text)
@@ -2163,7 +2189,7 @@ class BaseClaimsTest(unittest.TestCase):
 
     def assert_scope_non_ok_case(self, outcome: str, sentence: str) -> None:
         """Verify find_dependency_claims and _dependency_numbers fail with outcome."""
-        limit = f"more than {base_claims.MAX_DEPENDENCIES} distinct dependency PR numbers"
+        limit = f"more than {base_claims.MAX_DEPENDENCIES} dependency PRs with a named head"
         with self.assertRaises(ValueError) as claims_err:
             base_claims.find_dependency_claims(sentence)
         with self.assertRaises(ValueError) as numbers_err:

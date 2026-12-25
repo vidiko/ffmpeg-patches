@@ -11,7 +11,7 @@ With --list-dependencies, print the sorted unique numbers of the dependency PRs
 whose head is named instead of checking claims, after the same input and
 optional pull-head validation.
 Dependency lists pair each reference with its own head; an ambiguous lone
-trailing head is rejected. Headless list members still count toward the limit.
+trailing head is rejected. Only members that name a head count toward the limit.
 Known limits: a head on another line than its reference, a head after a plain "at",
 a head with other words between marker and hex, and a pull of another repository
 (owner/repo#N) are not read.
@@ -648,10 +648,10 @@ def _sentence_dependencies(sentence: str) -> list[tuple[int, str | None]]:
     ]
 
 
-def _check_dependency_count(numbers: set[int]) -> None:
-    """Reject distinct dependency member counts above the shared limit."""
-    if len(numbers) > MAX_DEPENDENCIES:
-        raise ValueError(f"more than {MAX_DEPENDENCIES} distinct dependency PR numbers")
+def _check_dependency_count(records: list[tuple[int, str | None]]) -> None:
+    """Reject more distinct members that name a head, each costing a fetch, than the limit."""
+    if len({number for number, head in records if head is not None}) > MAX_DEPENDENCIES:
+        raise ValueError(f"more than {MAX_DEPENDENCIES} dependency PRs with a named head")
 
 
 def _dependency_records(text: str) -> list[tuple[int, str | None]]:
@@ -662,7 +662,7 @@ def _dependency_records(text: str) -> list[tuple[int, str | None]]:
         for sentence in _split_claim_sentences(MARKS.sub("", LINK.sub(r"\1", line)))
         for claim in _sentence_dependencies(sentence)
     ]
-    _check_dependency_count({number for number, _ in records})
+    _check_dependency_count(records)
     return records
 
 
@@ -777,9 +777,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _dependency_numbers(targets: list[tuple[str, str]]) -> list[int]:
     """List all member numbers, including headless members; reject ambiguity and overflow."""
-    numbers = {number for _, text in targets for number, _ in _dependency_records(text)}
-    _check_dependency_count(numbers)
-    return sorted(numbers)
+    records = [record for _, text in targets for record in _dependency_records(text)]
+    _check_dependency_count(records)
+    return sorted({number for number, _ in records})
 
 
 def _claimed_numbers(targets: list[tuple[str, str]]) -> list[int]:

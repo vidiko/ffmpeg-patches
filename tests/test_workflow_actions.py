@@ -63,6 +63,13 @@ def required_contexts() -> set[str]:
     }
 
 
+def runs_on_every_group(job: dict[str, object]) -> bool:
+    """Whether no merge group can skip the job; a skipped job counts as passed."""
+    condition = job.get("if", True)
+    # Without a status function, a failed need skips the job.
+    return condition in RUNS_ALWAYS or (condition is True and "needs" not in job)
+
+
 def merge_group_contexts(texts: list[str]) -> set[str]:
     """List the job names that run on every merge group, matrix names expanded."""
     names: set[str] = set()
@@ -76,9 +83,7 @@ def merge_group_contexts(texts: list[str]) -> set[str]:
         if settings.keys() - {"types"} or settings.get("types") == []:
             continue
         for key, job in workflow["jobs"].items():
-            # A skipped job counts as passed. Without a status function, a failed need skips it.
-            condition = job.get("if", True)
-            if condition not in RUNS_ALWAYS and (condition is not True or "needs" in job):
+            if not runs_on_every_group(job):
                 continue
             name = job.get("name", key)
             languages = job.get("strategy", {}).get("matrix", {}).get("language", [""])

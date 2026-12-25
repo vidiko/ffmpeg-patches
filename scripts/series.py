@@ -4,7 +4,8 @@
 """Check, apply and export the FFmpeg patch series.
 
     series.py check
-        Lint base.env, series.txt, patches/*.patch and their metadata.
+        Lint base.env, series.txt, patches/*.patch and their metadata. The
+        file summary of each patch must match its hunks (patch_stat.py).
     series.py apply TREE [--expect-base] [--keep-going] [--report FILE] [--master-forms URL]
         Apply the series with `git am --3way` onto the clean FFmpeg
         checkout TREE and print one status per patch. With --master-forms,
@@ -79,8 +80,9 @@ if TYPE_CHECKING:
 
 try:
     import forge_settings
+    import patch_stat
 except ModuleNotFoundError:
-    from scripts import forge_settings
+    from scripts import forge_settings, patch_stat
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE_KEYS = ("FFMPEG_REMOTE", "FFMPEG_TAG", "FFMPEG_COMMIT")
@@ -297,6 +299,8 @@ def check_patch_form(path: Path, findings: Findings) -> None:
         findings.error(name, "commit message lacks a Signed-off-by trailer")
     if "\ndiff --git " not in text:
         findings.error(name, "no diff --git section")
+    elif stat_error := patch_stat.summary_error(text):
+        findings.error(name, stat_error)
 
 
 def _skip_literal(line: str, index: int, quote: str) -> int:

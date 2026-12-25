@@ -11,7 +11,6 @@ explicitly if unavailable.
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import io
 import json
 import os
@@ -22,7 +21,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import date
 from pathlib import Path
 
@@ -7059,8 +7058,8 @@ class CRulesTreeTest(_CRulesBlankingMixin, _CRulesFixtureMixin, FixtureTest):
                 "extra": {"message": "fixture"},
             }
             for name in names
-            for number, line in enumerate((cwd / name).read_text().split("\n"), 1)
-            if " ? " in line and "av_malloc" in (cwd / name).read_text()
+            for number, line in enumerate((cwd / name).read_text(encoding="utf-8").split("\n"), 1)
+            if " ? " in line and "av_malloc" in (cwd / name).read_text(encoding="utf-8")
         ]
         payload = {"paths": {"scanned": names}, "results": results, "errors": []}
         Path(target.partition("=")[2]).write_text(json.dumps(payload), encoding="utf-8")
@@ -9086,9 +9085,7 @@ class UnreadWaiverTest(unittest.TestCase):
         with unittest.mock.patch.object(
             self.fixture,
             "fake_run",
-            side_effect=lambda *args, **kwargs: dataclasses.replace(
-                run(*args, **kwargs), timed_out=True
-            ),
+            side_effect=lambda *args, **kwargs: replace(run(*args, **kwargs), timed_out=True),
         ):
             step = self.run_case()
         self.assertEqual(step.rc, 2, step.output)

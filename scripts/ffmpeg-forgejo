@@ -34,7 +34,7 @@
 #   ffmpeg-forgejo reply   (--tested-head <sha> --evidence <file> | --no-test-claims) <number> <review-id> <comment-id> <body-file>
 #                          answer a review comment inside its thread (same path, line and range); test claims must match the live PR head;
 #                          exits 78 when the body equals an own comment in that review, 1 unless the reply reads back at the same anchor
-#                          base and dependency-head claims are not checked here, nor by comment --no-test-claims
+#                          base and dependency-head claims are not checked here, nor by comment --no-test-claims, nor by pr
 #   ffmpeg-forgejo edit-body [--wait] (--tested-head <sha> --evidence <file> | --no-test-claims) <number> <body-file>
 #                          replace a PR body; test claims must match the live PR head; refuses (exit 75) while the
 #                          Autolabel run for the PR head has not finished, --wait polls up to 20 min.

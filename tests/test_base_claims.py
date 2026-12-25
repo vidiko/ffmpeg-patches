@@ -1736,6 +1736,11 @@ class BaseClaimsTest(unittest.TestCase):
             "**Depends on:** #12 (head aaaaaaa)",
             "Depends on [#12](https://example.org/pulls/12) (head aaaaaaa)",
             "Depends on [pull request #12](https://example.org/pulls/12) (head aaaaaaa)",
+            'Depends on [#12](https://example.org/pulls/12 "title") (head aaaaaaa)',
+            "Depends on [#12][dep] (head aaaaaaa)",
+            "__Depends on__ #12 (head aaaaaaa)",
+            "Depends on __#12__ (head __aaaaaaa__)",
+            "Depends on #12 (__head__ aaaaaaa)",
         ):
             with self.subTest(text=text):
                 self.assertEqual(base_claims.find_dependency_claims(text), [(12, "aaaaaaa")])
@@ -1756,6 +1761,9 @@ class BaseClaimsTest(unittest.TestCase):
             "Depends on #12 (head is now aaaaaaa)",
             "Depends on #12 (head = aaaaaaa)",
             "Depends on #12 (at aaaaaaa)",
+            "Depends on #12 [at aaaaaaa]",
+            "Depends on #12 {at aaaaaaa}",
+            "Stacked on #12 (heads aaaaaaa)",
             "Depends on #12, currently at aaaaaaa",
             "Depends on: #12 (head aaaaaaa)",
             "Depends on the #12 series (head aaaaaaa)",
@@ -1778,6 +1786,28 @@ class BaseClaimsTest(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertEqual(base_claims.find_dependency_claims(text), [])
+
+    def test_history_word_about_something_else_keeps_the_head(self) -> None:
+        """A history word counts only when it belongs to the dependency or to the head."""
+        for text in (
+            "This replaces the old approach and depends on #12 (head aaaaaaa).",
+            "It is no longer based on the previous design but depends on #12 (head aaaaaaa).",
+            "Depends on #12 which replaces the old filter (head aaaaaaa).",
+            "Depends on #12 [note](head aaaaaaa).",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(base_claims.find_dependency_claims(text), [(12, "aaaaaaa")])
+        text = "The old one landed and this depends on #11 (head aaaaaaa) and #12 (head bbbbbbb)."
+        self.assertEqual(
+            base_claims.find_dependency_claims(text), [(11, "aaaaaaa"), (12, "bbbbbbb")]
+        )
+
+    def test_shared_heads_of_a_list_are_refused(self) -> None:
+        """Heads that follow a whole list cannot be paired with its members."""
+        with self.assertRaisesRegex(ValueError, "ambiguous dependency heads for #11, #12"):
+            base_claims.find_dependency_claims(
+                "Depends on #11 and #12 (heads aaaaaaa and bbbbbbb)."
+            )
 
     def test_dependency_history_word_inside_marks(self) -> None:
         """Skip a head whose history word stands in bold marks."""

@@ -42,7 +42,7 @@ DEPENDENCY_SEPARATOR = re.compile(r"\s*(?:,\s*(?:and\s+)?|\band\s+|&\s*)", re.IG
 DEPENDENCY_NONMEMBER_PREFIX = re.compile(r"\s*\b(?:and\s+)?(?:see|unrelated)\s+", re.IGNORECASE)
 DEPENDENCY_LEAD_GAP = re.compile(r"\s+(?:(?:and\s+)?now|previously)\s+", re.IGNORECASE)
 DEPENDENCY_HEAD = re.compile(
-    r"(?:\b(?:head|ending\s+at|ends\s+at|currently\s+at|tip)|(?<=\()at)\b"
+    r"(?:\b(?:heads?|ending\s+at|ends\s+at|currently\s+at|tip)|(?<=[(\[{])at)\b"
     r"(?:[\s:(=]|\b(?:commit|sha|is|now|at)\b)*([0-9a-f]{7,40})\b",
     re.IGNORECASE,
 )
@@ -59,10 +59,20 @@ DEPENDENCY_ANNOTATION = re.compile(
 SENTENCE_BREAK = re.compile(r"[.!?]\s|;")
 CLAUSE_BREAK = re.compile(r"[;,|()]|\.\s")
 # Code, bold and link marks around a reference or a head; the marked text stays.
-LINK = re.compile(r"\[([^\[\]]*)\]\([^()\s]*\)")
-MARKS = re.compile(r"[`*]")
+LINK = re.compile(r"\[([^\[\]]*)\](?:\([^()\s]*(?:\s+\"[^\"]*\")?\)|\[[^\[\]\s]*\])")
+MARKS = re.compile(r"[`*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HISTORY_WORDS = re.compile(r"\b(previous|prior|earlier|former|old)\b", re.IGNORECASE)
+# A dependency or a head is old when only words of these lists follow the history word.
+HISTORY = r"\b(?:previous|previously|prior|earlier|former|formerly|old)\b"
+LEAD_HISTORY = re.compile(
+    HISTORY + r"(?:[\s:,]|\b(?:dependency|dependencies|it|pull|request|the|this|was|were)\b)*$",
+    re.IGNORECASE,
+)
+HEAD_HISTORY = re.compile(
+    HISTORY + r"(?:[\s:,=(\[{]|\b(?:at|base|commit|is|one|series|state|the|version|was)\b)*$",
+    re.IGNORECASE,
+)
 HEX_SHA = re.compile(r"[0-9a-fA-F]{40}")
 BRACKET_PAIRS: dict[str, str] = {"(": ")", "[": "]", "{": "}"}
 MAX_DEPENDENCIES = 8
@@ -218,9 +228,7 @@ def _dependency_head_is_historical(
     """Check history in the reference lead and the clause at the head marker's depth."""
     head_index = head.start()
     reference_lead = sentence[reference_clause_start : reference.start()]
-    if HISTORY_WORDS.search(reference_lead) or re.search(
-        r"\bpreviously\b", reference_lead, re.IGNORECASE
-    ):
+    if LEAD_HISTORY.search(reference_lead):
         return True
     head_depth = depths[min(head_index, len(sentence))]
     scope_start = _dependency_head_scope_start(sentence, depths, reference.end(), head_index)
@@ -228,7 +236,7 @@ def _dependency_head_is_historical(
         sentence, depths, scope_start, head_index, head_depth
     )
     clause = _dependency_open_text(sentence, depths, clause_start, head_index)
-    return bool(HISTORY_WORDS.search(clause) or re.search(r"\bpreviously\b", clause, re.IGNORECASE))
+    return HEAD_HISTORY.search(clause) is not None
 
 
 def _dependency_member_end(sentence: str, depths: list[int], start: int, end: int) -> int:
@@ -273,11 +281,11 @@ def _dependency_list_lead_historical(
     lead_start: int,
     end: int | None = None,
 ) -> bool:
-    """Return whether list history appears before the end of the first member reference."""
+    """Return whether list history appears right before the first lead words."""
     _ = depths
     window = len(sentence) if end is None else end
-    lead = sentence[lead_start : min(first.end(), window)]
-    return bool(HISTORY_WORDS.search(lead) or re.search(r"\bpreviously\b", lead, re.IGNORECASE))
+    lead = sentence[lead_start : min(first.start(), window)]
+    return LEAD_HISTORY.search(lead) is not None
 
 
 def _dependency_lead_annotation_end(

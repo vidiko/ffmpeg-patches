@@ -23,6 +23,10 @@ from scripts import fairy_unanswered, forge_settings, series, upstream_drift
 ROOT = Path(__file__).resolve().parent.parent
 FORBIDDEN_LITERALS = ("code.ffmpeg.org", "FFmpeg/FFmpeg", "Forgejo_Fairy", "lusoris")
 PERMITTED_SCRIPT_LINES = {
+    (  # The guard passes this one path only, so it is neither a setting nor discovered.
+        "scripts/raw_configure_booking.py",
+        'SCRIPT_BELOW_HOME = "dev/lusoris/praetor/tools/lanes/agy-outcome.sh"',
+    ),
     (
         "scripts/fairy_unanswered.py",
         (

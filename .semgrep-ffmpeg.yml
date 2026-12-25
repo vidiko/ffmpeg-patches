@@ -54,7 +54,8 @@ rules:
   # Additional pins: macro-assertion-before-ternary, reassigned-buffer-before-ternary,
   # earlier-destination-check, and cast-in-earlier-check are reported by plain shape.
   # Outside the shape: no later check, other function/variable, non-allocator call,
-  # no ternary, non-NULL fallback, wrapped ternary, alias-only or member-only checks.
+  # no ternary, non-NULL fallback, ternary passed to a call or in an initializer list,
+  # alias-only or member-only checks. A ternary behind a cast is reported.
   # Pinned in tests/test_semgrep_rules.py.
   - id: ffmpeg-null-ternary-after-allocation
     languages: [c]

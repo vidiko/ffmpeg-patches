@@ -445,12 +445,71 @@ class FateDropStepTest(unittest.TestCase):
                 result = self.step(self.base, head)
                 self.assertEqual(result.rc, code, result.output)
 
+    def test_call_of_a_one_line_macro_is_expanded(self) -> None:
+        """A call is judged as its macro text with the arguments in place, as make reads it."""
+        source = "F = testsrc2=format=$(1):size=$(2)\n"
+        macro = "F = :discard=$(1)\n"
+        for assignments, options, code in (
+            (source, ",$(call F,yuv420p,32x32),negate", 0),
+            (source + "G = $(call F,$(1),4x4)\n", ",${call G,rgb24}", 0),
+            (macro, "$(call F,1)", 1),
+            (macro, "$(call F,0)", 0),
+            (macro + "ON = 1\n", "$(call F,$(ON))", 1),
+            ("F = :xmin=$(1):discard=$2\n", "$(call F,1,1)", 1),
+            ("F = :xmin=$(1):discard=$2\n", "$(call F,1)", 0),
+            ("F = :xmin=$(1):discard=$2\n", "$(call F,$(subst a,1,x),0)", 0),
+            ("F = :xmin=$$1\n", "$(call F,:discard=1)", 0),
+        ):
+            with self.subTest(assignments=assignments, options=options):
+                result = self.variable_step(assignments, options)
+                self.assertEqual(result.rc, code, result.output)
+
+    def test_call_that_is_not_expanded_is_judged_by_its_texts(self) -> None:
+        """An unread macro is an error when it is unset, or when it or an argument names a drop."""
+        define = "define F\n:xmin=$(1)\nendef\n"
+        for assignments, options, code in (
+            (define, "$(call F,yuv420p)", 0),
+            ("define F\n:discard=$(1)\nendef\n", "$(call F,1)", 2),
+            (define, "$(call F,1:discard=1)", 2),
+            (define, "$(call F,$(NONE))", 2),
+            ("", "$(call F,1)", 2),
+            (define + "define G\n$(call F,$(1))\nendef\n", "$(call G,1)", 0),
+        ):
+            with self.subTest(assignments=assignments, options=options):
+                result = self.variable_step(assignments, options)
+                self.assertEqual(result.rc, code, result.output)
+
+    def test_function_arguments_are_no_variable_names(self) -> None:
+        """Plain words in a make function or a suffix replacement name no variable."""
+        for assignments, options, code in (
+            ("", ":xmin=$(subst yuv,rgb,yuv420p)", 0),
+            ("SIZE = a.x\n", ":xmin=$(SIZE:.x=y)", 0),
+            ("SIZE = :discard=1.x\n", "$(SIZE:.x=)", 2),
+            ("", ":xmin=$(subst a,b,$$1)", 0),
+            ("", ":xmin=$(subst yuv,rgb,$(NONE))", 2),
+            ("SIZE := 1\n$(foreach n,1 2,$(eval SIZE := $(SIZE)0))\n", ":xmin=$(SIZE)", 0),
+        ):
+            with self.subTest(assignments=assignments, options=options):
+                result = self.variable_step(assignments, options)
+                self.assertEqual(result.rc, code, result.output)
+
+    def test_value_inside_a_define_is_not_plain(self) -> None:
+        """An assignment that only an evaluated define makes gives no plain value."""
+        result = self.variable_step("define T\nD = 1\nendef\n", ":discard=$(D)")
+        self.assertEqual(result.rc, 2, result.output)
+
+    def test_unread_option_is_an_error_beside_a_drop_option(self) -> None:
+        """A readable drop=1 does not hide an unread option in a later word or command."""
+        result = self.variable_step("", ':discard=1" -vf "a=drop=$(D)')
+        self.assertEqual(result.rc, 2, result.output)
+
     def test_endless_and_growing_variables_are_rc_2(self) -> None:
         """A variable that names itself, or doubles its text, ends in a bounded error."""
         double = "".join(f"V{i} = $(V{i + 1})$(V{i + 1})\n" for i in range(17)) + "V17 = x\n"
         for assignments, options, message in (
             ("LOOP = $(LOOP)\nLOOP2 = a$(LOOP2)\n", "$(LOOP2)", "still expands after"),
             (double, "$(V0)", "expands over"),
+            ("define F\n$(call F,a$(1))\nendef\n", "$(call F,1)", "references to follow"),
         ):
             with self.subTest(message=message):
                 result = self.variable_step(assignments, options)

@@ -3,9 +3,10 @@
 """Expand make variables of FATE test commands from the assignments below tests/.
 
 A variable counts as known when its assignments give one plain value; those scoped to the test
-come before file-level ones, whichever makefile holds them. A second different value, +=, !=,
-define, a computed name or target that may fit, a function call and a variable that is set
-nowhere leave the reference unread. It then stays in the text as UNREAD_START name UNREAD_END.
+come before file-level ones, whichever makefile holds them. $(call F,a) becomes the plain value
+of F with the arguments in place. A second different value, +=, !=, define, a computed name or
+target that may fit, any other function and a variable that is set nowhere leave the reference
+unread. It then stays in the text as UNREAD_START name UNREAD_END.
 After the start, RISKY says that a value it can have names a drop option or an argument of a
 define, and UNSET that a value is not set below tests/ or comes from a shell command. Without
 either, no value it can have names a drop option, whichever make picks.
@@ -34,6 +35,7 @@ from scripts.upstream_lint_fate_refs import (
 
 MAX_ROUNDS = 20
 MAX_COMMAND = 65536
+MAX_READS = 1000
 # Private-use characters mark a reference that no single plain value replaces.
 UNREAD_START, UNREAD_END, RISKY, UNSET = "\ue000", "\ue001", "\ue002", "\ue003"
 DROP_TEXT = re.compile(r"discard|drop")
@@ -46,13 +48,16 @@ ASSIGNMENT = re.compile(
     rf"(?P<name>{NAME_WORD})(?P<operator>{ASSIGN})[ \t]*(?P<value>.*)"
 )
 ANY_ASSIGNED = re.compile(rf"(?<![A-Za-z0-9_.+-])([A-Za-z0-9_.-]+){ASSIGN}")
-# $1, $(1) and ${1} stand for an argument of a define, which this reader does not follow.
-ARGUMENT = re.compile(r"\$(?:[0-9]|\([0-9]+\)|\{[0-9]+\})")
-# The start of a call to a function of make. shell is left out, so its output counts as not set
-# below tests/.
+# $1, $(1) and ${1} stand for an argument of a macro; $$ is matched first, as $$1 is shell text.
+ARGUMENT = re.compile(r"\$\$|\$(?:([0-9])|\(([0-9]+)\)|\{([0-9]+)\})")
+CALL = re.compile(r"\$[({]call[ \t]+(.*)[)}]")
+# $(X:a=b) and $(X:%.a=%.b) read X and change the ends of its words.
+SUFFIX_CHANGE = re.compile(r"\$[({]([A-Za-z0-9_.-]+):[^=]*=.*[)}]")
+# The start of a call to a function of make, whose plain words name no variable. shell is left
+# out, so its output counts as not set below tests/.
 FUNCTION = re.compile(
-    r"\$[({](?:abspath|addprefix|addsuffix|and|basename|call|dir|filter|filter-out|findstring"
-    r"|firstword|foreach|if|join|lastword|notdir|or|patsubst|realpath|sort|strip|subst|suffix"
+    r"\$[({](?:abspath|addprefix|addsuffix|and|basename|call|dir|eval|filter|filter-out"
+    r"|findstring|firstword|foreach|if|join|lastword|notdir|or|patsubst|realpath|sort|strip|subst|suffix"
     r"|wildcard|word|wordlist|words)[ \t]"
 )
 NUMBER = re.compile(r"[0-9.+-]+")
@@ -131,10 +136,53 @@ def _applying(name: str, targets: Sequence[str], known: Variables) -> list[Assig
     ]
 
 
+def _call(reference: str) -> list[str]:
+    """Return the macro name and the argument texts of $(call F,a,b), or nothing."""
+    match = CALL.fullmatch(reference)
+    parts, depth = [""], 0
+    for char in match[1] if match else "":
+        depth += (char in "({") - (char in ")}")
+        if char == "," and depth == 0:
+            parts.append("")
+        else:
+            parts[-1] += char
+    name = parts[0].strip()
+    return [name, *parts[1:]] if re.fullmatch(LITERAL_NAME, name) else []
+
+
+def _bind(value: str, call: Sequence[str]) -> str:
+    """Return a macro text with its arguments in place; one that is not given is empty."""
+
+    def argument(match: re.Match[str]) -> str:
+        """Return the text of one argument and keep $$."""
+        if match[0] == "$$":
+            return match[0]
+        index = int(match[1] or match[2] or match[3])
+        return call[index] if index < len(call) else ""
+
+    return ARGUMENT.sub(argument, value) if call else value
+
+
+def _reads(text: str) -> list[str]:
+    """Return the outermost references of a text; $$1 is shell text."""
+    return [read for read in DOLLAR_OR_REFERENCE.findall(text) if read != "$$"]
+
+
 def _names(reference: str) -> list[str]:
-    """Return each word of a reference that can name a variable, once."""
-    words = dict.fromkeys(re.findall(LITERAL_NAME, FUNCTION.sub("", reference)))
+    """Return each word of a reference that can name a variable, without nested references."""
+    changed = SUFFIX_CHANGE.fullmatch(reference)
+    if changed:
+        return [changed[1]]
+    if FUNCTION.match(reference):
+        return _call(reference)[:1]
+    words = dict.fromkeys(re.findall(LITERAL_NAME, reference))
     return [word for word in words if NUMBER.fullmatch(word) is None]
+
+
+def _values(name: str, call: Sequence[str], literal: LiteralCmd, known: Variables) -> list[str]:
+    """Return each text a variable can have for the command, with the arguments of a call."""
+    items = _applying(name, literal.targets, known)
+    return [_bind(item.line.text if item.value is None else item.value, call) for item in items]
 
 
 def _risk(reference: str, literal: LiteralCmd, known: Variables) -> str:
@@ -143,17 +191,20 @@ def _risk(reference: str, literal: LiteralCmd, known: Variables) -> str:
     for text in queue:
         if TARGET_NAME.fullmatch(text):
             continue
-        if ARGUMENT.search(text) or DROP_TEXT.search(text):
+        if ARGUMENT.fullmatch(text) or DROP_TEXT.search(text):
             return RISKY
+        # Without its first character the text shows the references nested in it.
+        reads = _reads(text[1:])
         for name in _names(text):
-            items = _applying(name, literal.targets, known)
-            values = [item.line.text if item.value is None else item.value for item in items]
+            values = _values(name, _call(text), literal, known)
             if any(map(DROP_TEXT.search, values)):
                 return RISKY
             unset = unset or not (values or name in HARNESS_VARIABLES)
             unset = unset or any("!=" in value for value in values)
-            reads = [read for value in values for read in NESTING_RE.findall(value)]
-            queue.extend(read for read in dict.fromkeys(reads) if read not in queue)
+            reads.extend(read for value in values for read in _reads(value))
+        queue.extend(read for read in dict.fromkeys(reads) if read not in queue)
+        if len(queue) > MAX_READS:
+            raise ValueError(f"{literal.line.where}: over {MAX_READS} references to follow")
     return UNSET if unset else ""
 
 
@@ -164,26 +215,26 @@ def _unread(reference: str, literal: LiteralCmd, known: Variables) -> str:
     return f"{UNREAD_START}{_risk(reference, literal, known)}{name}{UNREAD_END}"
 
 
-def _single_value(name: str, literal: LiteralCmd, known: Variables) -> str:
-    """Return the one plain value of the variable for the command, or its unread mark."""
+def _single_value(name: str, literal: LiteralCmd, known: Variables) -> str | None:
+    """Return the one plain value of the variable for the command, or None."""
     applying = _applying(name, literal.targets, known)
     scoped = [item for item in applying if item.targets]
     # A target text with a variable in it may not name this test, so file-level values stay open.
     sure = any("$" not in item.targets for item in scoped)
     values = {item.value for item in (scoped if sure else applying)}
-    value = values.pop() if len(values) == 1 else None
-    return _unread(f"$({name})", literal, known) if value is None else value
+    return values.pop() if len(values) == 1 else None
 
 
 def _replacement(reference: str, literal: LiteralCmd, known: Variables) -> str:
     """Return the text for one reference; harness paths and $$ stay, other forms are unread."""
     if reference == "$$":
         return reference
-    match = VARIABLE.fullmatch(reference)
-    if match is None:
-        return _unread(reference, literal, known)
-    name = match[1] or match[2] or match[3]
-    return name if name in HARNESS_VARIABLES else _single_value(name, literal, known)
+    match, call = VARIABLE.fullmatch(reference), _call(reference)
+    name = match[1] or match[2] or match[3] if match else "".join(call[:1])
+    if match and name in HARNESS_VARIABLES:
+        return name
+    value = _single_value(name, literal, known) if name else None
+    return _unread(reference, literal, known) if value is None else _bind(value, call)
 
 
 def _round(text: str, literal: LiteralCmd, known: Variables) -> str:

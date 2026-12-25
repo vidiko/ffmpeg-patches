@@ -12,7 +12,9 @@ word after -i is a file name, except after -f lavfi, where it is a filter graph;
 make variable without one plain value, when it is the value of a drop option, when a value it can
 have names a drop option, or when it stands in a filter graph and is not set below tests/; a
 command that is no complete shell text; a reference over MAX_RECORD_LINES lines.
-Known limit: only tests whose CMD line names its target literally are read.
+Known limits: only `fate-x: CMD = text` lines that name the target literally are read, so a test
+with CMD :=, a pattern target or $(TESTS): CMD is not judged. An unset variable in an argument
+of a tests/fate-run.sh function such as video_filter is not an error.
 """
 
 from __future__ import annotations

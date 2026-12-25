@@ -35,9 +35,12 @@ other line that can set CMD or a harness variable, or a test with no literal CMD
 reported. A mode change of an already empty reference is skipped.
 
 The fate-drop step fails when a commit adds or changes references of tests whose CMD sets
-discard or drop to 1, true, yes or on, and none of them keeps a frame after a dropped one
-(first pts above 0, or a pts gap): a filter that ends the stream at its first drop would
-pass them. It reads ffprobe pts= records and framecrc stream 0 records.
+discard or drop on (1, true, y, yes, enable, enabled or on), and none of them keeps a frame
+after a dropped one (first pts above 0, or a pts gap): a filter that ends the stream at its
+first drop would pass them. It reads ffprobe pts= records and framecrc stream 0 records. Make
+variables and $(call) macros below tests/ are expanded; one that can hide a drop option and
+has no single plain value is an error (rc 2). Tests without a literal `fate-x: CMD = text`
+line are not judged.
 
 The regression-test step fails when a commit whose subject or body, outside its
 Signed-off-by lines, says fix, fixes or fixed or names a defect (bug,

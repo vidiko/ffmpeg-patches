@@ -41,7 +41,8 @@ rules:
   # returns the error before deriving pointers. Remove a redundant ternary null test,
   # or retain it with an adjacent rule-specific suppression comment
   # and a semgrep-reason explaining why.
-  # No control flow, data flow, macro expansion, alias tracking, or struct-member tracking.
+  # No control flow, data flow, macro expansion, or alias tracking. A struct member
+  # counts as a name: it is seen when all three places spell it the same way.
   # Original eight scope pins (syntactic matches, not proof of safety or reachability):
   # - use-before-check: reported by plain shape
   # - log-only-later-check: reported by plain shape
@@ -55,7 +56,7 @@ rules:
   # earlier-destination-check, and cast-in-earlier-check are reported by plain shape.
   # Outside the shape: no later check, other function/variable, non-allocator call,
   # no ternary, non-NULL fallback, ternary passed to a call or in an initializer list,
-  # alias-only or member-only checks. A ternary behind a cast is reported.
+  # checks through another name or member only. A ternary behind a cast is reported.
   # Also outside: an allocation inside an if condition, and an allocation or ternary
   # in a nested block (if, for, while, switch) whose counterpart follows after it.
   # Pinned in tests/test_semgrep_rules.py.
@@ -75,7 +76,7 @@ rules:
       Remove a redundant ternary null test, or keep it with a rule-specific
       suppression comment and a semgrep-reason stating why.
       This syntactic rule does not see control flow, data flow, macro
-      expansion, aliases, or struct members.
+      expansion, or the same pointer under another name.
     patterns:
       - pattern-either:
           - pattern-inside: |

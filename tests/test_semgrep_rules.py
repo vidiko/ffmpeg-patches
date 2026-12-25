@@ -2810,6 +2810,16 @@ static int earlier_derived_check(uint8_t *dst)
                 self.assertEqual(_ternary_finding_lines(source), [])
         self.assertEqual(_ternary_finding_lines(control), _buffer_ternary_lines(control))
 
+    def test_allocation_kept_in_a_struct_member_is_flagged(self) -> None:
+        """Report a member or array element that all three places spell the same way."""
+        for name in ("s->buf", "s.buf", "d[0]"):
+            source = FFMPEG_PLANTED_ALLOCATION_TERNARY_ASSIGNMENT.replace(
+                "uint8_t *buffer, *dst;", "uint8_t *dst;"
+            )
+            lines = _buffer_ternary_lines(source)
+            with self.subTest(name=name):
+                self.assertEqual(_ternary_finding_lines(re.sub(r"\bbuffer\b", name, source)), lines)
+
     def test_planted_write_header_missing_network_close_flagged(self) -> None:
         """Planted connect-then-close failure without ff_network_close flags the close line."""
         results = _scan_ffmpeg_c(FFMPEG_PLANTED_WRITE_HEADER)

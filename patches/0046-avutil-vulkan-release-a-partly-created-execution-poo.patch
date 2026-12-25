@@ -3,18 +3,18 @@ From: lusoris <lusoris@proton.me>
 Date: Thu, 24 Dec 2026 22:11:34 +0100
 Subject: [PATCH] avutil/vulkan: release a partly created execution pool
 
-ff_vk_exec_pool_init() set pool_size only after all command pools
-existed, so a failure before that leaked them. Allocate the contexts
-and set pool_size first, zero the handle arrays, and clear what
-ff_vk_exec_pool_free() releases, as the owner frees the pool again.
+A failed ff_vk_exec_pool_init() leaked its command pools, and the owner
+then freed the arrays a second time. Set pool_size before creating any
+object, clear what ff_vk_exec_pool_free() releases, and reset handles a
+failed call leaves undefined. A failed semaphore now frees the pool too.
 
 Signed-off-by: lusoris <lusoris@proton.me>
 ---
- libavutil/vulkan.c | 38 ++++++++++++++++++++------------------
- 1 file changed, 20 insertions(+), 18 deletions(-)
+ libavutil/vulkan.c | 42 +++++++++++++++++++++---------------------
+ 1 file changed, 21 insertions(+), 21 deletions(-)
 
 diff --git a/libavutil/vulkan.c b/libavutil/vulkan.c
-index 8f5e1e1633c8ad8d7921654eea5c90fef44bff6d..01602b8b2b7fe4745e58f2ee198017657889a76c 100644
+index 8f5e1e1633c8ad8d7921654eea5c90fef44bff6d..1b33254275a20357af10b247f416153c3dceff43 100644
 --- a/libavutil/vulkan.c
 +++ b/libavutil/vulkan.c
 @@ -376,11 +376,13 @@ void ff_vk_exec_pool_free(FFVulkanContext *s, FFVkExecPool *pool)
@@ -35,7 +35,7 @@ index 8f5e1e1633c8ad8d7921654eea5c90fef44bff6d..01602b8b2b7fe4745e58f2ee19801765
      pool->pool_size = 0;
  }
  
-@@ -420,19 +422,31 @@ int ff_vk_exec_pool_init(FFVulkanContext *s, AVVulkanDeviceQueueFamily *qf,
+@@ -420,19 +422,25 @@ int ff_vk_exec_pool_init(FFVulkanContext *s, AVVulkanDeviceQueueFamily *qf,
      }
  
      /* Allocate space for command buffer pools */
@@ -46,21 +46,17 @@ index 8f5e1e1633c8ad8d7921654eea5c90fef44bff6d..01602b8b2b7fe4745e58f2ee19801765
          goto fail;
      }
  
-     /* Allocate space for command buffers */
+-    /* Allocate space for command buffers */
 -    pool->cmd_bufs = av_malloc(nb_contexts*sizeof(*pool->cmd_bufs));
+-    if (!pool->cmd_bufs) {
++    /* Allocate space for command buffers and the contexts */
 +    pool->cmd_bufs = av_calloc(nb_contexts, sizeof(*pool->cmd_bufs));
-     if (!pool->cmd_bufs) {
++    pool->contexts = av_calloc(nb_contexts, sizeof(*pool->contexts));
++    if (!pool->cmd_bufs || !pool->contexts) {
          err = AVERROR(ENOMEM);
          goto fail;
      }
  
-+    /* Allocate space for the contexts */
-+    pool->contexts = av_calloc(nb_contexts, sizeof(*pool->contexts));
-+    if (!pool->contexts) {
-+        err = AVERROR(ENOMEM);
-+        goto fail;
-+    }
-+
 +    /* From here on, ff_vk_exec_pool_free() releases what was created */
 +    pool->pool_size = nb_contexts;
 +    for (int i = 0; i < pool->pool_size; i++)
@@ -69,7 +65,23 @@ index 8f5e1e1633c8ad8d7921654eea5c90fef44bff6d..01602b8b2b7fe4745e58f2ee19801765
      for (int i = 0; i < nb_contexts; i++) {
          /* Create command pool */
          cqueue_create = (VkCommandPoolCreateInfo) {
-@@ -510,18 +524,6 @@ int ff_vk_exec_pool_init(FFVulkanContext *s, AVVulkanDeviceQueueFamily *qf,
+@@ -447,6 +455,7 @@ int ff_vk_exec_pool_init(FFVulkanContext *s, AVVulkanDeviceQueueFamily *qf,
+         if (ret != VK_SUCCESS) {
+             av_log(s, AV_LOG_ERROR, "Command pool creation failure: %s\n",
+                    ff_vk_ret2str(ret));
++            pool->cmd_buf_pools[i] = VK_NULL_HANDLE;
+             err = AVERROR_EXTERNAL;
+             goto fail;
+         }
+@@ -481,6 +490,7 @@ int ff_vk_exec_pool_init(FFVulkanContext *s, AVVulkanDeviceQueueFamily *qf,
+         if (ret != VK_SUCCESS) {
+             av_log(s, AV_LOG_ERROR, "Query pool alloc failure: %s\n",
+                    ff_vk_ret2str(ret));
++            pool->query_pool = VK_NULL_HANDLE;
+             err = AVERROR_EXTERNAL;
+             goto fail;
+         }
+@@ -510,18 +520,6 @@ int ff_vk_exec_pool_init(FFVulkanContext *s, AVVulkanDeviceQueueFamily *qf,
          }
      }
  
@@ -88,3 +100,14 @@ index 8f5e1e1633c8ad8d7921654eea5c90fef44bff6d..01602b8b2b7fe4745e58f2ee19801765
  #ifdef VK_KHR_internally_synchronized_queues
      /* Check if the extension and its flag are actually enabled */
      int internal_queue_sync = 0;
+@@ -560,7 +558,9 @@ int ff_vk_exec_pool_init(FFVulkanContext *s, AVVulkanDeviceQueueFamily *qf,
+         if (ret != VK_SUCCESS) {
+             av_log(s, AV_LOG_ERROR, "Failed to create submission semaphore: %s\n",
+                    ff_vk_ret2str(ret));
+-            return AVERROR_EXTERNAL;
++            e->sem = VK_NULL_HANDLE;
++            err = AVERROR_EXTERNAL;
++            goto fail;
+         }
+ 
+         e->idx = i;

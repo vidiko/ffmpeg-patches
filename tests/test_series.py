@@ -1317,6 +1317,10 @@ class MasterFormTest(MasterFormCase):
             ("Sent at head ef7f006b20 on 2026-12-19.", False),
             ("At source revision ef7f006b20 since 2026-12-19.", False),
             ("master_form records its head. FFmpeg merged ef7f006b20.", False),
+            ("master_form records the current pull request head ef7f006b20.", True),
+            ("master_form records the base 997a2614bf.", False),
+            ("master_form records no upstream_commit; see run 50458537612.", False),
+            ("The pull request (head 20261219) lacks it.", False),
         ):
             with self.subTest(notes=notes):
                 sidecar.write_text(f'{METADATA}notes = """{notes}"""\n', encoding="utf-8")
@@ -1333,6 +1337,8 @@ class MasterFormTest(MasterFormCase):
             (f"Its head is 7bad5f58f8{'c' * 30}.", True),
             ("The pull request carried it as commit 7bad5f59 before.", False),
             ("Carried at source revision 7bad5f58f8 since 2026-12-14.", False),
+            ("Carried at source revision\n7bad5f58f8 since 2026-12-14.", False),
+            ("Carried at source\n  revision 7bad5f58f8 since 2026-12-14.", False),
             ("FFmpeg master 7bad5f has the same code.", False),
         ):
             with self.subTest(notes=notes):

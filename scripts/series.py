@@ -123,9 +123,11 @@ DIFF_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 PATCH_NAME = re.compile(r"^(\d{4})-([A-Za-z0-9._-]+)\.patch$")
 FROM_LINE = re.compile(r"^From [0-9a-f]{40} Mon Sep 17 00:00:00 2001$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
-# A head in the present tense: "master_form records its head, <id>" or "(head <id>)".
+# A head in the present tense: "master_form records its head, <id>" or "(head <id>)", no date.
 NOTES_HEAD = re.compile(
-    r"(?:\bmaster_form\s+records\s+[^.]{0,40}?|\(head:?\s+)\b([0-9a-f]{7,40})\b", re.IGNORECASE
+    r"(?:\bmaster_form records (?:[a-z]+ ){0,4}head\b[^.]{0,40}?|\(head:? )"
+    r"\b(?!20\d{6}\b)([0-9a-f]{7,40})\b",
+    re.IGNORECASE,
 )
 # Any id, except the revision a release patch was made from, which stays true.
 NOTES_ID = re.compile(r"(?<!source revision )\b[0-9a-f]{7,40}\b", re.IGNORECASE)
@@ -668,7 +670,7 @@ def check_metadata(path: Path, findings: Findings, today: date | None = None) ->
 
 def check_notes_head(data: dict, name: str, findings: Findings) -> None:
     """Notes may not repeat the pull request head, which moves with every rebase."""
-    notes = str(data.get("notes", ""))
+    notes = " ".join(str(data.get("notes", "")).split())
     form = data.get("master_form")
     recorded = str(form.get("head", "")) if isinstance(form, dict) else ""
     heads = {match[1] for match in NOTES_HEAD.finditer(notes)}

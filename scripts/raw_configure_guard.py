@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts.raw_configure_booking import is_booking_call  # noqa: E402
 from scripts.raw_configure_files import (  # noqa: E402
     InspectionContext,
     _path_program,
@@ -494,7 +495,7 @@ def _inspect_with_deadline(command: str, cwd: Path | None) -> Path | None:
     def inspect_once() -> None:
         """Capture the inspection result or exception without a worker call cycle."""
         try:
-            results.append(_inspect(command, cwd))
+            results.append(None if is_booking_call(command) else _inspect(command, cwd))
         except Exception as exc:
             results.append(exc)
 

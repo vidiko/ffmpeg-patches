@@ -3,7 +3,8 @@
 #
 # Pull requests always lint and test the series; changed files scope the
 # pinned FFmpeg apply, regeneration, build, FATE, parity and warning gates
-# and the macOS Metal build. Main and release runs keep the full gate.
+# and the macOS Metal build. Merge queue, main and release runs keep the full
+# gate.
 name: series
 
 'on':
@@ -11,6 +12,7 @@ name: series
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  merge_group:
   # release.yml runs the full gate on the tagged commit before it builds.
   workflow_call:
 

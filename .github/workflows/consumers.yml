@@ -23,6 +23,7 @@ name: consumer stacks
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  merge_group:
   schedule:
     - cron: '11 4 * * *'
   workflow_dispatch:

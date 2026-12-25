@@ -48,6 +48,33 @@ def load_upstream_workflow() -> dict:
     return yaml.safe_load((ROOT / ".github/workflows/upstream.yml").read_text(encoding="utf-8"))
 
 
+def required_contexts() -> set[str]:
+    """Read the check names the main ruleset requires."""
+    ruleset = json.loads((ROOT / ".github/rulesets/main.json").read_text(encoding="utf-8"))
+    return {
+        check["context"]
+        for rule in ruleset["rules"]
+        if rule["type"] == "required_status_checks"
+        for check in rule["parameters"]["required_status_checks"]
+    }
+
+
+def merge_group_contexts(texts: list[str]) -> set[str]:
+    """List the job names that report on every merge group, matrix names expanded."""
+    names: set[str] = set()
+    for text in texts:
+        workflow = yaml.safe_load(text)
+        # Unquoted "on" is a YAML 1.1 boolean.
+        triggers = workflow.get("on", workflow.get(True))
+        if "merge_group" not in triggers or (triggers["merge_group"] or {}).keys() - {"types"}:
+            continue
+        for key, job in workflow["jobs"].items():
+            name = job.get("name", key)
+            languages = job.get("strategy", {}).get("matrix", {}).get("language", [""])
+            names.update(name.replace("${{ matrix.language }}", item) for item in languages)
+    return names
+
+
 def run_workflow_shell(
     shell: list[str], root: Path, environment: dict[str, str]
 ) -> subprocess.CompletedProcess[str]:
@@ -284,6 +311,53 @@ class WorkflowActionsTest(unittest.TestCase):
             BUDGET_HEADROOM * need,
             f"usable={usable:.1f}s < {BUDGET_HEADROOM} * need ({need:.2f}s) for N={open_targets}",
         )
+
+    def test_required_checks_report_on_merge_groups(self) -> None:
+        """A required check without a merge_group run would block the merge queue."""
+        required = required_contexts()
+        self.assertTrue(required)
+        texts = [
+            path.read_text(encoding="utf-8")
+            for path in sorted((ROOT / ".github/workflows").glob("*.yml"))
+        ]
+        self.assertEqual(required - merge_group_contexts(texts), set())
+
+    def test_planted_merge_group_gaps_are_found(self) -> None:
+        """A missing trigger and a branch filter both leave the check unreported."""
+        jobs = "jobs:\n  one:\n    name: gate\n"
+        for trigger, expected in (
+            ("'on':\n  merge_group:\n", {"gate"}),
+            ("'on':\n  merge_group:\n    types: [checks_requested]\n", {"gate"}),
+            ("'on':\n  push:\n", set()),
+            ("'on':\n  merge_group:\n    branches: [other]\n", set()),
+        ):
+            with self.subTest(trigger=trigger):
+                self.assertEqual(merge_group_contexts([trigger + jobs]), expected)
+
+    def test_scope_step_runs_everything_outside_pull_requests(self) -> None:
+        """Only a pull request narrows the series gates; a merge group runs all of them."""
+        workflow = yaml.safe_load(
+            (ROOT / ".github/workflows/series.yml").read_text(encoding="utf-8")
+        )
+        steps = workflow["jobs"]["scope"]["steps"]
+        script = next(step["run"] for step in steps if step.get("id") == "scope")
+        with tempfile.TemporaryDirectory() as folder:
+            stub = Path(folder) / "python3"
+            stub.write_text('#!/bin/sh\necho "$@"\n', encoding="utf-8")
+            stub.chmod(0o755)
+            for event, full in (("merge_group", True), ("push", True), ("pull_request", False)):
+                environment = {
+                    "PATH": f"{folder}:{os.environ['PATH']}",
+                    "EVENT_NAME": event,
+                    "BASE_SHA": "base",
+                    "HEAD_SHA": "head",
+                    "GITHUB_OUTPUT": "output",
+                    "GITHUB_STEP_SUMMARY": "summary",
+                }
+                with self.subTest(event=event):
+                    done = run_workflow_shell([*BASH_STEP, "-c", script], ROOT, environment)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual("--full" in done.stdout, full, done.stdout)
 
     def test_python_setup_has_single_owner(self) -> None:
         """Only the Python composite action may use actions/setup-python directly."""

@@ -748,6 +748,79 @@ def case_flagged_bare_except(self):
     self.assertEqual(value, 1)  # read
 
 
+def case_flagged_tuple_targets(self):
+    \"\"\"Flagged: the try body unpacks a value into names.\"\"\"
+    try:
+        value, other = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+    self.assertEqual(other, 1)  # read
+
+
+def case_flagged_nested_tuple_target(self):
+    \"\"\"Flagged: the name sits in a tuple inside the target tuple.\"\"\"
+    try:
+        value, (deep, other) = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(deep, 1)  # read
+
+
+def case_flagged_list_target(self):
+    \"\"\"Flagged: the try body unpacks a value into a list of names.\"\"\"
+    try:
+        [value, other] = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+
+
+def case_flagged_chained_targets(self):
+    \"\"\"Flagged: one statement assigns the same value to several names.\"\"\"
+    try:
+        value = other = third = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+    self.assertEqual(other, 1)  # read
+    self.assertEqual(third, 1)  # read
+
+
+def case_flagged_inside_outer_try(self):
+    \"\"\"Flagged: an outer try with the same handler shape surrounds the read.\"\"\"
+    try:
+        try:
+            value = parse(\"1\")
+        except ValueError:
+            self.fail(\"inner\")
+        self.assertEqual(value, 1)  # read
+    except ValueError:
+        self.fail(\"outer\")
+
+
+def case_clean_attribute_target(self):
+    \"\"\"Clean: attributes and items are no local names.\"\"\"
+    try:
+        self.value, self.box[\"key\"] = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(self.value, 1)
+
+
+def case_clean_inner_read_inside_outer_try(self):
+    \"\"\"Clean: the inner try body reads the name itself.\"\"\"
+    try:
+        try:
+            value = parse(\"1\")
+            self.assertEqual(value, 1)
+        except ValueError:
+            self.fail(\"inner\")
+        self.assertTrue(True)
+    except ValueError:
+        self.fail(\"outer\")
+
+
 def case_clean_reads_in_else(self):
     \"\"\"Clean: the reads sit in an else clause of the try.\"\"\"
     try:

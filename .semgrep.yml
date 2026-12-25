@@ -601,66 +601,60 @@ rules:
         - tests/
     patterns:
       - pattern-either:
-          - pattern-inside: |
+          - pattern: |
               try:
                   ...
-                  $N = $V
+                  $BIND
                   ...
               except $E:
                   ...
                   self.fail(...)
               ...
-          - pattern-inside: |
+              $AFTER
+          - pattern: |
               try:
                   ...
-                  $N = $V
+                  $BIND
                   ...
               except $E as $X:
                   ...
                   self.fail(...)
               ...
-          - pattern-inside: |
+              $AFTER
+          - pattern: |
               try:
                   ...
-                  $N = $V
+                  $BIND
                   ...
               except (..., $E, ...):
                   ...
                   self.fail(...)
               ...
-          - pattern-inside: |
+              $AFTER
+          - pattern: |
               try:
                   ...
-                  $N = $V
+                  $BIND
                   ...
               except:
                   ...
                   self.fail(...)
               ...
-      - pattern-not-inside: |
-          try:
-              ...
-          except $E:
-              ...
-              self.fail(...)
-      - pattern-not-inside: |
-          try:
-              ...
-          except $E as $X:
-              ...
-              self.fail(...)
-      - pattern-not-inside: |
-          try:
-              ...
-          except (..., $E, ...):
-              ...
-              self.fail(...)
-      - pattern-not-inside: |
-          try:
-              ...
-          except:
-              ...
-              self.fail(...)
+              $AFTER
+      # Only a statement after the try counts, so an enclosing try cannot hide the read.
+      - focus-metavariable: $AFTER
+      - metavariable-pattern:
+          metavariable: $BIND
+          pattern-either:
+            - pattern: $N = $V
+            - pattern: (..., $N, ...) = $V
+            - pattern: (..., (..., $N, ...), ...) = $V
+            - pattern: "[..., $N, ...] = $V"
+            - pattern: $A = $N = $V
+            - pattern: $N = $A = $V
+      - metavariable-regex:
+          metavariable: $N
+          regex: ^[^\W\d]\w*$
       - pattern-either:
           - patterns:
               - pattern: $N

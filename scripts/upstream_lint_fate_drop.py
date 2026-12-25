@@ -17,7 +17,8 @@ with CMD :=, a pattern target or $(TESTS): CMD is not judged. An unset variable 
 of a tests/fate-run.sh function such as video_filter is not an error. In a reference only stream 0
 of framecrc output and ffprobe records with pts= (compact and default writers) are read; a kept
 frame shown in another form is not seen, so the finding can be wrong. An on value written as an
-expression, such as +1, is not read as on.
+expression, such as +1, and a drop option given by position without its name are not read as on.
+Steps of uneven length, as a rounded time base gives, count as a gap.
 """
 
 from __future__ import annotations

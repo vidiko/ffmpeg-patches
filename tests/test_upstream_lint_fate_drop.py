@@ -11,6 +11,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from scripts import upstream_lint, upstream_lint_fate_drop
+from scripts.upstream_lint_fate_refs import read_files
+from scripts.upstream_lint_fate_vars import commands
 from tests.helpers import run_git
 
 MAK = "tests/fate/filter-video.mak"
@@ -420,6 +422,9 @@ class FateDropStepTest(unittest.TestCase):
             ("OPTS != cat options\n", "$(OPTS)"),
             ("", ":xmin=$(shell cat options)"),
             ("filter = 0\nfilter = :discard=1\n", ":xmin=$(filter)"),
+            ("X = OPTS\nOPTS = :discard=1\n", "$($(X))"),
+            ("X = NONE\n", "$($(X))"),
+            ("X = F\nF = :discard=1\n", "$(call $(X))"),
         ):
             with self.subTest(assignments=assignments, options=options):
                 result = self.variable_step(assignments, options)
@@ -446,7 +451,18 @@ class FateDropStepTest(unittest.TestCase):
             ("define T\nOPTS = $(1)\nendef\n", 2),
             ("define OPTS\n-bsf:v noise=drop=1\nendef\n", 2),
             ("OPTS$(E) = -bsf:v noise=drop=1\n", 2),
+            ("OPTS = -an\n$(foreach n,S,$(eval OPT$(n) = -vf a=drop=1))\n", 2),
+            ("OPTS = -an\n$(foreach n,S,$(eval X$(n) = -vf a=drop=1))\n", 0),
             ("OPTS = $(if $(E),-bsf:v noise=drop=1)\n", 2),
+            ("OPTS = -frame_drop_threshold 1\nOPTS = -an\n", 0),
+            ("OPTS = $(OPTS_$(N))\nOPTS_a = -vf a=drop=1\n", 2),
+            ("OPTS = $(OPTS_$(N))\nOPTS_a = $(D)\nD = -vf a=drop=1\n", 2),
+            ("OPTS = $(OPTS_$(N))\nOPTS_a = -an\nOTHER = -vf a=drop=1\n", 0),
+            ("OPTS = $(call $(N))\ndefine F\n-vf a=drop=1\nendef\n", 2),
+            ("OPTS = $(call F_$(N),1)\nF_a = -vf a=drop=$(1)\n", 2),
+            ("OPTS = $(value F$(N))\nF_a = -vf a=drop=1\n", 2),
+            ("OPTS = $(F$(N):x=y)\nF_a = -vf a=drop=1\n", 2),
+            ("OPTS = $(OPTS_$(N))\nOPTS$(E) = -vf a=drop=1\n", 2),
         ):
             with self.subTest(assignments=assignments):
                 command = "fate-filter-find_rect-x: CMD = framecrc -i a.nut $(OPTS)\n"
@@ -522,11 +538,20 @@ class FateDropStepTest(unittest.TestCase):
             (double, "$(V0)", "expands over"),
             ("define F\n$(call F,a$(1))\nendef\n", "$(call F,1)", "references to follow"),
             ("define F\n$(call F,$(1)$(1))\nendef\n", "$(call F,1)", "expands over"),
+            (f"F = {'$(1)' * 9000}\n", f"$(call F,{'a' * 9000})", "expands over"),
         ):
             with self.subTest(message=message):
                 result = self.variable_step(assignments, options)
                 self.assertEqual(result.rc, 2, result.output)
                 self.assertIn(message, result.output)
+
+    def test_name_with_many_references_is_matched_in_bounded_time(self) -> None:
+        """Names and targets with many computed parts are compared without backtracking."""
+        name = "V" + "a" * 60
+        for line in (f"V{'$(E)' * 30}z = 1\n", f"fate-{'%a' * 30}z: {name} = 1\n"):
+            with self.subTest(line=line):
+                reading = read_files({MAK: f"{name} = 0\n{line}fate-{name}: CMD = x $({name})\n"})
+                self.assertEqual(commands(reading, [f"fate-{name}"]), {f"fate-{name}": ["x 0"]})
 
     def test_deleted_drop_reference_is_out_of_scope(self) -> None:
         """Deleting the drop-mode references leaves nothing to check."""

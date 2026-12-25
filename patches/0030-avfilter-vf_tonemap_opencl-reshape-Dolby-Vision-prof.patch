@@ -22,6 +22,11 @@ differs by a mean CIEDE2000 of 0.40 (p99 1.57) on four frames of a
 ranges is bit-identical to before. init and filter_frame are split
 into helpers; neither grows.
 
+Rebuild the program when transfer, primaries, matrix, range, chroma
+location or the Dolby Vision mode change, and release everything when a
+setup fails. An unsupported matrix returns ENOSYS instead of asserting.
+Add a test program that compares each changed frame with a new filter.
+
 Signed-off-by: lusoris <lusoris@proton.me>
 ---
  doc/filters.texi                   |   7 +

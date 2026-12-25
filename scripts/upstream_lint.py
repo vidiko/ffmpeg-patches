@@ -951,16 +951,14 @@ def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]
     return findings, reports
 
 
-def _changed_paths(
-    tree: Path, base: str, head: str, *patterns: str, added_or_modified: bool = False
-) -> list[str]:
+def _changed_paths(tree: Path, base: str, head: str, *patterns: str, status: str = "") -> list[str]:
     names = _git(
         tree,
         "diff",
         "--no-ext-diff",
         "--no-textconv",
         "--no-renames",
-        *(["--diff-filter=AM"] if added_or_modified else []),
+        *([f"--diff-filter={status}"] if status else []),
         "--name-only",
         "-z",
         base,
@@ -976,7 +974,7 @@ def _changed_paths(
 
 def _mechanical(tree: Path, base: str, head: str) -> Step:
     """Check added C and header lines against mechanical formatting rules."""
-    names = _changed_paths(tree, base, head, "*.c", "*.h", added_or_modified=True)
+    names = _changed_paths(tree, base, head, "*.c", "*.h", status="AM")
     findings, reports = 0, []
     for name in names:
         patch = _git(tree, *DIFF_COMMON, "-U0", base, head, "--", name)
@@ -1652,7 +1650,7 @@ def _fate_deps(tree: Path, base: str, head: str) -> Step:
     """Check changed FATE files with lazily loaded head filter and macro catalogs."""
     report, sources, macros, rc = FateReport(), None, None, 0
     try:
-        names = _changed_paths(tree, base, head, "tests/fate/*.mak", added_or_modified=True)
+        names = _changed_paths(tree, base, head, "tests/fate/*.mak", status="AM")
         existing = set(
             _git(tree, "ls-tree", "-r", "--name-only", base, "--", "tests/fate").splitlines()
         )
@@ -1701,7 +1699,8 @@ def _fate_run_functions(tree: Path, head: str) -> frozenset[str]:
 def _fate_refs(tree: Path, base: str, head: str) -> Step:
     """Flag added or emptied FATE references whose command can pass after an error."""
     prefix = "tests/ref/fate/"
-    changed = _changed_paths(tree, base, head, f"{prefix}*", added_or_modified=True)
+    # T is a changed file type, such as a symlink replaced by an empty file.
+    changed = _changed_paths(tree, base, head, f"{prefix}*", status="AMT")
     empty = []
     for path in changed:
         if _git(tree, "cat-file", "-s", f"{head}:{path}").strip() != "0":

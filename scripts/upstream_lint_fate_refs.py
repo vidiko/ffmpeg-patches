@@ -4,7 +4,9 @@
 
 An empty reference compares no output, so only the exit status decides the test. The command is
 read literally from one top-level `fate-x: CMD = text` line; no make variable is ever expanded.
-Any other line that can set CMD or a harness variable for the test, in any form, is a finding.
+Any other line read as one that can set CMD or a harness variable for the test is a finding.
+Known limits: a target name that make joins from a $(call) or from pieces inside a word is not
+followed, and variables other than CMD and the harness ones are not looked at.
 A variable target also concerns the test when an assignment holds a literal `fate-` name piece
 that the test name starts with. A name built from references, as in FATE_X-$(CONFIG_Y) or
 C$(E)MD, is read with a wildcard per reference; a target that nests references always concerns.
@@ -32,7 +34,10 @@ MAKE_DOLLAR = re.compile(
     r"(?:\(\1\)|\{\1\}|\1)|[({])"
 )
 MAKE_PLACEHOLDER = r"(?:\$\([A-Za-z0-9_]+\)|\$\{[A-Za-z0-9_]+\})"
+# A path segment that is .. once every reference in it is empty.
+PARENT_SEGMENT = r"\.".join([rf"{MAKE_PLACEHOLDER}*"] * 3)
 TEST_PROGRAM = re.compile(
+    rf"(?!\S*/{PARENT_SEGMENT}(?:/|$))"
     r"(?:\$(?:\(TARGET_PATH\)|\{TARGET_PATH\})/)?"
     rf"(?:lib[a-z0-9_]+|tools|tests)/(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})+"
 )
@@ -81,7 +86,11 @@ NAME_WORD = rf"(?:{NESTING}|[A-Za-z0-9_.-])+"
 ASSIGNED_NAME = re.compile(rf"(?<!\$)({NAME_WORD}){ASSIGN}")  # $$2 is shell text
 DEFINED_NAME = re.compile(rf"{MODIFIERS}define[ \t]+({NAME_WORD})")
 HARNESS_VALUE = re.compile(rf"(?:[A-Za-z0-9_./-]|{MAKE_PLACEHOLDER})*")
-ENDEF = re.compile(r"endef\b")
+# define opens a block only before a blank or the end of a line, and not as a variable name.
+OPENS_DEFINE = re.compile(rf"{MODIFIERS}define(?=[ \t]|$)(?!{ASSIGN})")
+# Inside a define body make reads only these two words, before a blank or the end of a line.
+BODY_DEFINE = re.compile(r"define(?=[ \t]|$)")
+ENDEF = re.compile(r"endef(?=[ \t]|$)")
 MODIFIER_ONLY = re.compile(MODIFIERS)
 MODIFIER_TAIL = re.compile(r"(?:(?:^|\s)(?:override|export|private|unexport))*\s*$")
 ADVICE = (
@@ -174,12 +183,17 @@ def _label(command: str) -> str:
 
 @dataclass(frozen=True)
 class MakeLine:
-    """One logical makefile line, its file, first physical line number and define state."""
+    """One logical makefile line, its file, first physical line number and open define headers."""
 
     file: str
     number: int
     text: str
-    in_define: bool
+    defines: tuple[str, ...]
+
+    @property
+    def in_define(self) -> bool:
+        """Return True for a define header, a line of its body and an inner endef."""
+        return bool(self.defines)
 
     @property
     def where(self) -> str:
@@ -214,36 +228,62 @@ class Reading:
     harness: list[tuple[MakeLine, str]]
 
 
-def _logical_lines(text: str) -> list[tuple[int, str]]:
-    """Join backslash continuations, cut comments, keep each first physical line number."""
-    joined: list[tuple[int, str]] = []
-    start, parts = 0, []
+def _logical_lines(text: str) -> list[tuple[int, str, bool]]:
+    """Join backslash continuations; return each first line number, text and leading-tab state."""
+    joined: list[tuple[int, str, bool]] = []
+    start, tab, parts = 0, False, []
     for number, raw in enumerate(text.split("\n"), 1):
         piece = raw.removesuffix("\r")
-        start = start if parts else number
+        if not parts:
+            start, tab = number, piece.startswith("\t")
         if (len(piece) - len(piece.rstrip("\\"))) % 2:
             parts.append(piece[:-1].strip())
             continue
         parts.append(piece.strip())
-        joined.append((start, " ".join(parts)))
+        joined.append((start, " ".join(parts), tab))
         parts = []
     if parts:
-        joined.append((start, " ".join(parts)))
-    return [(number, COMMENT.split(line, 1)[0].strip()) for number, line in joined]
+        joined.append((start, " ".join(parts), tab))
+    return joined
+
+
+def _as_make(headers: tuple[str, ...], text: str, tab: bool, tab_opens: bool) -> tuple[str, ...]:
+    """Return the open headers after a line; in a body only an unindented bare word counts."""
+    if tab and (headers or not tab_opens):
+        return headers
+    if not headers:
+        return (text,) if OPENS_DEFINE.match(text) else ()
+    if ENDEF.match(text):
+        return headers[:-1]
+    return (*headers, text) if BODY_DEFINE.match(text) else headers
+
+
+def _by_word(headers: tuple[str, ...], text: str) -> tuple[str, ...]:
+    """Return the open headers after a line when every define and endef word counts."""
+    if headers and re.match(r"endef\b", text):
+        return headers[:-1]
+    return (*headers, text) if DEFINE.match(text) else headers
 
 
 def _scan(files: Mapping[str, str]) -> list[MakeLine]:
-    """Return every logical line of every file, marking those inside define blocks."""
+    """Return every logical line of every file with the headers of the define blocks round it.
+
+    Whether a line with a leading tab opens a block depends on the rule before it, so the
+    blocks are read with such openings, without them and by word, and every header is kept.
+    """
     lines = []
     for name in sorted(files):
-        depth = 0
-        for number, text in _logical_lines(files[name]):
-            inside = depth > 0
-            if inside and ENDEF.match(text):
-                depth -= 1
-            elif DEFINE.match(text):
-                depth += 1
-                inside = True
+        tabs: tuple[str, ...] = ()
+        plain: tuple[str, ...] = ()
+        loose: tuple[str, ...] = ()
+        for number, joined, tab in _logical_lines(files[name]):
+            before = (*tabs, *plain, *loose)
+            cut = COMMENT.split(joined, 1)[0].strip()
+            text = joined.strip() if before else cut  # a define body keeps its # text
+            tabs = _as_make(tabs, text if tabs else cut, tab, tab_opens=True)
+            plain = _as_make(plain, text if plain else cut, tab, tab_opens=False)
+            loose = _by_word(loose, cut)
+            inside = tuple(dict.fromkeys((*before, *tabs, *plain, *loose)))
             lines.append(MakeLine(name, number, text, inside))
     return lines
 
@@ -281,14 +321,33 @@ def _reference_name(reference: str) -> str | None:
     return inner if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", inner) else None
 
 
+def _fits(literals: Sequence[str], name: str) -> bool:
+    """Return True when the name is the literals in order with any text between them.
+
+    Each literal takes its first place, so the time is bounded; a regex could backtrack for hours.
+    """
+    first, *middle = literals
+    if not middle:
+        return name == first
+    last = middle.pop()
+    end = len(name) - len(last)
+    if not (name.startswith(first) and name.endswith(last)):
+        return False
+    place = len(first)
+    for literal in middle:
+        found = name.find(literal, place, end)
+        if found < 0:
+            return False
+        place = found + len(literal)
+    return place <= end
+
+
 @lru_cache(maxsize=1 << 16)
-def _computed_names(text: str) -> tuple[tuple[int, re.Pattern[str]], ...]:
-    """Return the start and wildcard pattern of each assigned name that holds a reference."""
+def _computed_names(text: str) -> tuple[tuple[int, tuple[str, ...]], ...]:
+    """Return the start and the literal parts of each assigned name that holds a reference."""
     matches = [*ASSIGNED_NAME.finditer(text), *DEFINED_NAME.finditer(text)]
     return tuple(
-        (match.start(1), re.compile(".*".join(map(re.escape, NESTING_RE.split(match[1])))))
-        for match in matches
-        if "$" in match[1]
+        (match.start(1), tuple(NESTING_RE.split(match[1]))) for match in matches if "$" in match[1]
     )
 
 
@@ -296,7 +355,13 @@ def _computed_starts(text: str, name: str) -> list[int]:
     """Return where the text assigns a computed name that can be the given name."""
     if "$" not in text:
         return []
-    return [start for start, pattern in _computed_names(text) if pattern.fullmatch(name)]
+    return [start for start, literals in _computed_names(text) if _fits(literals, name)]
+
+
+def _defines(header: str, name: str) -> bool:
+    """Return True when a define header names the variable, literally or with wildcards."""
+    match = DEFINED_NAME.match(header)
+    return match is not None and _fits(NESTING_RE.split(match[1]), name)
 
 
 def _variable_names(lines: Sequence[MakeLine], reference: str, target: str) -> bool:
@@ -308,7 +373,11 @@ def _variable_names(lines: Sequence[MakeLine], reference: str, target: str) -> b
     for current in queue:
         assign = re.compile(rf"(?<![A-Za-z0-9_.-]){re.escape(current)}{ASSIGN}")
         for line in lines:
-            if not assign.search(line.text) and not _computed_starts(line.text, current):
+            if (
+                not assign.search(line.text)
+                and not _computed_starts(line.text, current)
+                and not any(_defines(header, current) for header in line.defines)
+            ):
                 continue
             if _names(line.text, target) or _piece_names(line.text, target):
                 return True
@@ -324,7 +393,7 @@ def _word_concerns(word: str, target: str, lines: Sequence[MakeLine]) -> bool:
         return word == target
     literals = HOLE.split(word)
     if any(literals):
-        return re.fullmatch(".*".join(map(re.escape, literals)), target) is not None
+        return _fits(literals, target)
     return "%" in holes or any(_variable_names(lines, hole, target) for hole in holes)
 
 

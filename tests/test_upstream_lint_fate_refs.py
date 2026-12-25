@@ -591,7 +591,7 @@ class RefusalTest(unittest.TestCase):
     def test_harness_override_in_tests_makefile(self) -> None:
         """tests/Makefile may not set a harness variable per target or in define."""
         source = "fate-t: CMD = run tests/x$(EXESUF)\n"
-        for line in ("fate-u: EXESUF = ; true", "$(eval EXESUF = x)"):
+        for line in ("fate-u: EXESUF = ; true", "fate-u: EXESUF = x", "$(eval EXESUF = x)"):
             with self.subTest(line=line):
                 self.refused({MAK_A: source, MAKEFILE: f"FFMPEG=ffmpeg\n{line}\n"}, f"{MAKEFILE}:2")
         self.refused({MAK_A: source, MAKEFILE: "define EXESUF\nx\nendef\n"}, f"{MAKEFILE}:1")
@@ -757,14 +757,20 @@ class ComputedNameTest(unittest.TestCase):
 class ReaderTest(unittest.TestCase):
     """Read logical lines and literal commands without expanding anything."""
 
+    @staticmethod
+    def lines(source: str) -> list[tuple[int, str]]:
+        """Return the number and text of each logical line of one makefile."""
+        scanned = upstream_lint_fate_refs._scan({MAK_A: source})
+        return [(line.number, line.text) for line in scanned]
+
     def test_continuation_keeps_the_first_line_number(self) -> None:
         """A joined line carries the number of its first physical line."""
-        lines = upstream_lint_fate_refs._logical_lines("a = 1\nb = 2 \\\n  3 \\\n  4\nc = 5\n")
+        lines = self.lines("a = 1\nb = 2 \\\n  3 \\\n  4\nc = 5\n")
         self.assertEqual(lines[:3], [(1, "a = 1"), (2, "b = 2 3 4"), (5, "c = 5")])
 
     def test_comments_escapes_and_double_backslash(self) -> None:
         """A # cuts the line unless a backslash precedes it; two backslashes do not continue."""
-        lines = upstream_lint_fate_refs._logical_lines("a = 1 # c\nb = 2 \\# d\nc \\\\\nd\r\n")
+        lines = self.lines("a = 1 # c\nb = 2 \\# d\nc \\\\\nd\r\n")
         self.assertEqual(lines[:4], [(1, "a = 1"), (2, "b = 2 \\# d"), (3, "c \\\\"), (4, "d")])
 
     def test_literal_lines_keep_every_literal_target_and_line(self) -> None:
@@ -1072,6 +1078,18 @@ class LiteralStepTest(StepCase):
         before = self.commit("fate: add a reference")
         self.write("tests/ref/fate/t", "")
         step = self.step(before, self.commit_executable("tests/ref/fate/t", "fate: empty it"))
+        self.assertEqual(self.finding_targets(step), ["fate-t"], step.output)
+
+    def test_symlink_replaced_by_empty_reference_is_checked(self) -> None:
+        """A symlink that becomes an empty regular file has status T and is checked."""
+        self.write("tests/fate/a.mak", "fate-t: CMD = ffmpeg -i x -f null -\n")
+        reference = self.root / "tests/ref/fate/t"
+        reference.parent.mkdir(parents=True, exist_ok=True)
+        reference.symlink_to("other")
+        before = self.commit("fate: add a linked reference")
+        reference.unlink()
+        self.write("tests/ref/fate/t", "")
+        step = self.step(before, self.commit("fate: replace the link"))
         self.assertEqual(self.finding_targets(step), ["fate-t"], step.output)
 
     def test_added_empty_reference_is_checked(self) -> None:

@@ -36,6 +36,7 @@ from scripts.upstream_lint_fate_refs import (
 MAX_ROUNDS = 20
 MAX_COMMAND = 65536
 MAX_READS = 1000
+OVER_LENGTH = f"the command expands over {MAX_COMMAND} characters"
 # Private-use characters mark a reference that no single plain value replaces.
 UNREAD_START, UNREAD_END, RISKY, UNSET = "\ue000", "\ue001", "\ue002", "\ue003"
 DROP_TEXT = re.compile(r"discard|drop")
@@ -197,6 +198,8 @@ def _risk(reference: str, literal: LiteralCmd, known: Variables) -> str:
         reads = _reads(text[1:])
         for name in _names(text):
             values = _values(name, _call(text), literal, known)
+            if any(len(value) > MAX_COMMAND for value in values):
+                raise ValueError(f"{literal.line.where}: {OVER_LENGTH}")
             if any(map(DROP_TEXT.search, values)):
                 return RISKY
             unset = unset or not (values or name in HARNESS_VARIABLES)
@@ -248,7 +251,7 @@ def _round(text: str, literal: LiteralCmd, known: Variables) -> str:
             break
         parts.append(part)
     if size + len(text) - end > MAX_COMMAND:
-        raise ValueError(f"{literal.line.where}: the command expands over {MAX_COMMAND} characters")
+        raise ValueError(f"{literal.line.where}: {OVER_LENGTH}")
     return "".join([*parts, text[end:]])
 
 

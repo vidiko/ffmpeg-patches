@@ -23,7 +23,7 @@ OBJECT = "find_rect=object='$(TARGET_PATH)/tests/data/fate/find_rect_obj.pgm'"
 PADDED = "color=black:s=4x4:d=2:r=1,pad=8:8:0:0:white,pad=64:64:16:16:black,format=yuv420p"
 TAG = "|tag:lavfi.rect.x=16|tag:lavfi.rect.score=0.000000\n"
 HEADER = "#tb 0: 1/1\n#media_type 0: video\n#codec_id 0: rawvideo\n#dimensions 0: 64x64\n"
-DROPS = ("xmin-discard", "ymin-discard")
+DROPS = ("xmin-discard", "ymin-discard", "largeobj-discard")
 CRC = "0,          {0},          {1},        1,    6144, 0x{2}\n"
 
 
@@ -52,6 +52,7 @@ def pull_head(found_graph: str) -> str:
         + probe("xmin-nodiscard", PADDED, ":xmin=30:xmax=10:discard=0")
         + framecrc("xmin-discard", ":xmin=30:xmax=10:discard=1")
         + framecrc("ymin-discard", ":ymin=30:ymax=10:discard=1")
+        + framecrc("largeobj-discard", ":discard=1")
     )
 
 
@@ -125,7 +126,7 @@ class RecordTest(unittest.TestCase):
 
     def test_drop_mode_reads_discard_and_drop_options(self) -> None:
         """discard or drop set to 1, true, yes or on marks a drop-mode command."""
-        for command in ("a,find_rect=discard=1", "x:drop=true", "f=o:discard=yes -c:v", "drop=on"):
+        for command in ("a,find_rect=discard=1", "x:drop=true", "f=o:discard=yes -c:v", "drop=On"):
             with self.subTest(command=command):
                 self.assertTrue(upstream_lint_fate_drop.drop_mode([command]))
         for command in ("discard=0", "nodiscard=1", "discard=10", "drop_frames=1", ""):
@@ -330,19 +331,19 @@ class FateDropStepTest(unittest.TestCase):
         first = result.output.splitlines()[0]
         self.assertTrue(
             first.startswith(
-                "fate-filter-find_rect-found-discard, fate-filter-find_rect-xmin-discard, "
-                "fate-filter-find_rect-ymin-discard: "
+                "fate-filter-find_rect-found-discard, fate-filter-find_rect-largeobj-discard, "
+                "fate-filter-find_rect-xmin-discard, fate-filter-find_rect-ymin-discard: "
             ),
             first,
         )
-        self.assertIn("3 drop-mode reference(s) checked, 1 finding(s)", result.output)
+        self.assertIn("4 drop-mode reference(s) checked, 1 finding(s)", result.output)
 
     def test_tpad_head_keeping_frames_after_a_drop_passes(self) -> None:
         """Pushed head 18f4d34efd: tpad=start=1 drops pts 0 and keeps pts 1 and 2."""
         head = self.pulled(f"{PADDED},tpad=start=1", probe_ref(1, 2))
         result = self.step(self.base, head)
         self.assertEqual(result.rc, 0, result.output)
-        self.assertIn("3 drop-mode reference(s) checked, 0 finding(s)", result.output)
+        self.assertIn("4 drop-mode reference(s) checked, 0 finding(s)", result.output)
 
     def test_fix_commit_on_the_pull_head_passes(self) -> None:
         """The follow-up commit that only changes found-discard clears the range it starts."""
@@ -351,6 +352,16 @@ class FateDropStepTest(unittest.TestCase):
         self.write(f"{REF}found-discard", probe_ref(1, 2))
         fixed = self.commit("fate/filter-video: keep a frame after a find_rect discard")
         self.assertEqual(self.step(head, fixed).rc, 0)
+
+    def test_changed_drop_reference_is_judged(self) -> None:
+        """A changed reference that loses its kept frame after a drop is a finding."""
+        head = self.pulled(f"{PADDED},tpad=start=1", probe_ref(1, 2))
+        self.write(MAK, pull_head(PADDED))
+        self.write(f"{REF}found-discard", probe_ref(0, 1))
+        worse = self.commit("fate/filter-video: drop only trailing frames")
+        result = self.step(head, worse)
+        self.assertEqual(result.rc, 1, result.output)
+        self.assertIn("1 drop-mode reference(s) checked, 1 finding(s)", result.output)
 
     def test_no_changed_drop_reference_passes(self) -> None:
         """A range without drop-mode reference changes reports that and passes."""
@@ -510,6 +521,7 @@ class FateDropStepTest(unittest.TestCase):
             ("LOOP = $(LOOP)\nLOOP2 = a$(LOOP2)\n", "$(LOOP2)", "still expands after"),
             (double, "$(V0)", "expands over"),
             ("define F\n$(call F,a$(1))\nendef\n", "$(call F,1)", "references to follow"),
+            ("define F\n$(call F,$(1)$(1))\nendef\n", "$(call F,1)", "expands over"),
         ):
             with self.subTest(message=message):
                 result = self.variable_step(assignments, options)

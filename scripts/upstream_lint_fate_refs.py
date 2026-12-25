@@ -14,7 +14,8 @@ The text is an allow-list: a test program run by path with plain arguments, or o
 followed by a last top-level `; test $$? -eq N` (N not 0) or `; test $$? -ne 0`, which expects a
 failure; that command starts with a function tests/fate-run.sh defines or a program path, so no
 `!`, grouping or shell builtin such as exec or exit.
-Its `$` references are harness placeholders only.
+Its `$` references are harness placeholders only. It holds no single quote, because
+tests/Makefile passes the command to the shell in single quotes.
 Every other form is a finding, ffprobe and bare ffmpeg to the null muxer included.
 """
 
@@ -167,8 +168,11 @@ def _foreign(command: str) -> str | None:
 
 
 def accepted(command: str, functions: AbstractSet[str]) -> bool:
-    """Return True when an empty reference cannot hide an error of this command."""
-    if _foreign(command) is not None:
+    """Return True when an empty reference cannot hide an error of this command.
+
+    A single quote would end the quoted argument that tests/Makefile puts the command in.
+    """
+    if "'" in command or _foreign(command) is not None:
         return False
     return _test_program_run(command.split()) or _expects_failure(command, functions)
 
@@ -265,6 +269,12 @@ def _by_word(headers: tuple[str, ...], text: str) -> tuple[str, ...]:
     return (*headers, text) if DEFINE.match(text) else headers
 
 
+def _without_comment(line: str) -> str:
+    """Return the line up to its #, which a literal CMD line keeps after a ; as in make."""
+    cut = COMMENT.split(line, 1)[0].strip()
+    return line.strip() if ";" in cut and LITERAL_CMD.fullmatch(cut) else cut
+
+
 def _scan(files: Mapping[str, str]) -> list[MakeLine]:
     """Return every logical line of every file with the headers of the define blocks round it.
 
@@ -278,7 +288,7 @@ def _scan(files: Mapping[str, str]) -> list[MakeLine]:
         loose: tuple[str, ...] = ()
         for number, joined, tab in _logical_lines(files[name]):
             before = (*tabs, *plain, *loose)
-            cut = COMMENT.split(joined, 1)[0].strip()
+            cut = _without_comment(joined)
             text = joined.strip() if before else cut  # a define body keeps its # text
             tabs = _as_make(tabs, text if tabs else cut, tab, tab_opens=True)
             plain = _as_make(plain, text if plain else cut, tab, tab_opens=False)

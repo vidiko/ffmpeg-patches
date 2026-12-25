@@ -204,6 +204,7 @@ class AcceptedTest(unittest.TestCase):
             "run tools/qt-faststart$(EXESUF) a b > /dev/null",
             'run libavutil/tests/x$(EXESUF) "a b"',
             "run libavutil/tests/x$(EXESUF) $$(cat f)",
+            "framemd5 tests/data/a.nut",
         ):
             with self.subTest(command=command):
                 self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
@@ -322,6 +323,18 @@ class AcceptedTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertTrue(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
 
+    def test_single_quote_is_rejected(self) -> None:
+        """tests/Makefile passes CMD in single quotes, so a quote in it ends that argument."""
+        for command in (
+            "ffprobe -i /nonexistent 'x;true '; test $$? -ne 0",
+            "ffprobe -i /nonexistent '||true '; test $$? -ne 0",
+            "ffmpeg -i 'a;b' -f null -; test $$? -ne 0",
+            'ffmpeg -i "it\'s" -f null -; test $$? -ne 0',
+            "ffmpeg -i a\\'b -f null -; test $$? -ne 0",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_refs.accepted(command, FUNCTIONS))
+
     def test_real_exit_status_and_run_shapes_stay_accepted(self) -> None:
         """FFmpeg master shapes, joined continuations and quoted separators stay accepted."""
         for command in (
@@ -335,7 +348,6 @@ class AcceptedTest(unittest.TestCase):
                 'run_with_patched_temp "$(FFMPEG) -y" "ffprobe$(EXESUF) -v error" '
                 'mov 489 "\\0177\\0370\\0000" ; test $$? -ne 0'
             ),
-            "ffmpeg -i 'a;b' -f null -; test $$? -ne 0",
             "ffmpeg -metadata title=a\\;b -f null -; test $$? -ne 0",
             'ffmpeg -metadata "title=a\\"b;c" -f null -; test $$? -ne 0',
         ):
@@ -372,6 +384,18 @@ class FindingsTest(unittest.TestCase):
         self.assertTrue(found[0].startswith("fate-t: empty reference, but `ffprobe` ("))
         self.assertIn(f"{MAK_A}:2)", found[0])
         self.assertIn(FINDING_TAIL, found[0])
+
+    def test_hash_after_a_semicolon_is_part_of_the_command(self) -> None:
+        """Make keeps a # that follows a ; on a target line and cuts at any earlier one."""
+        for command, findings in (
+            ("ffprobe -i x; test $$? -eq 1 #' ;true '", 1),
+            ("ffprobe -i x; test $$? -eq 1 # note", 1),
+            ("ffprobe -i x; test $$? -eq 1", 0),
+            ("run libavutil/tests/ok # note; true", 0),
+        ):
+            with self.subTest(command=command):
+                found = check({MAK_A: f"fate-t: CMD = {command}\n"})
+                self.assertEqual(len(found), findings, found)
 
     def test_missing_command_is_reported(self) -> None:
         """A reference without any CMD line is reported instead of passed."""

@@ -20,6 +20,7 @@ overrides:
   branch_protection:
     # Solo repository: no second maintainer or review bot can approve yet.
     review_mode: single_maintainer
+    merge_queue: true
 clang_tidy:
   lanes:
     # series.yml (apply-build) runs clang-tidy and cppcheck on this list.

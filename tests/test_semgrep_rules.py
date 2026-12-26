@@ -2349,7 +2349,7 @@ class FfmpegRuleIdTest(unittest.TestCase):
         self.assertIn(
             "An allocator call assigns a variable earlier in the function, a "
             "NULL-fallback ternary tests a variable of the same name, and a later "
-            "NULL check tests that name or the ternary destination.",
+            "NULL check or av_assert0() tests that name or the ternary destination.",
             message,
         )
         self.assertIn(
@@ -2815,6 +2815,46 @@ static int unbraced_inner_loop_break(void)
         )
         expected = _buffer_ternary_lines(source)[: len(counted)]
         self.assertEqual(sorted(_ternary_finding_lines(source)), expected)
+
+    def test_later_assert_counts_as_the_check(self) -> None:
+        """Count av_assert0() of the pointer or an && operand, not a wider expression."""
+        start = "void {}(void)\n{{\n    uint8_t *buffer = av_malloc(128);\n"
+        start += "    uint8_t *dst = buffer ? buffer + 3 : NULL;\n    {};\n}}\n"
+        counted = (
+            "av_assert0(buffer)",
+            "av_assert0(dst)",
+            "av_assert0(dst && other)",
+            "av_assert0(x > 0 && buffer && other)",
+        )
+        ignored = (
+            "av_assert0(other)",
+            "av_assert0(!buffer)",
+            "av_assert0(buffer || other)",
+            "av_assert0(buffer[0])",
+            "av_assert0(record_attempt(buffer))",
+            "av_assert0(buffer != NULL)",
+            "av_assert1(buffer)",
+            "record_attempt(buffer)",
+        )
+        source = "".join(
+            start.format(f"case_{index}", check) for index, check in enumerate(counted + ignored)
+        )
+        expected = _buffer_ternary_lines(source)[: len(counted)]
+        self.assertEqual(sorted(_ternary_finding_lines(source)), expected)
+
+    def test_reviewed_checkasm_shape_reported(self) -> None:
+        """Report both derived pointers of the reviewed test, which one av_assert0() checks."""
+        source = (
+            "static void check_sao_band(void)\n{\n"
+            "    uint16_t *dst0_buf = av_malloc_array(SIZE, sizeof(*dst0_buf));\n"
+            "    uint16_t *dst1_buf = av_malloc_array(SIZE, sizeof(*dst1_buf));\n"
+            "    uint8_t *dst0 = dst0_buf ? (uint8_t *)(dst0_buf + OFFSET) : NULL;\n"
+            "    uint8_t *dst1 = dst1_buf ? (uint8_t *)(dst1_buf + OFFSET) : NULL;\n"
+            "    uint8_t *src0 = av_malloc(BUF_SIZE);\n"
+            "    uint8_t *src1 = av_malloc(BUF_SIZE);\n\n"
+            "    av_assert0(dst0 && dst1 && src0 && src1);\n}\n"
+        )
+        self.assertEqual(sorted(_ternary_finding_lines(source)), [5, 6])
 
     def test_nested_shapes_outside_the_rule(self) -> None:
         """Pin misses: allocation in a condition, and a counterpart after a nested block."""

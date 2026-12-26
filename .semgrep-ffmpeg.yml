@@ -33,7 +33,8 @@ rules:
   # Derive pointers after checking allocation results (review of upstream FFmpeg pull request 25480, November 2026):
   # in one function, an allocator call assigns a variable, a NULL-fallback ternary
   # tests a variable of the same name, and a later NULL check tests that name or the
-  # ternary destination. Earlier checks never exclude a match, and a reassignment
+  # ternary destination: an if, or av_assert0() with the pointer as an && operand.
+  # Earlier checks never exclude a match, and a reassignment
   # between the allocation and the ternary is not seen, so the tested variable may
   # hold another value. The ternary null test is redundant only when an earlier
   # failure check of the allocation returns or exits; an earlier check that only
@@ -66,7 +67,7 @@ rules:
     message: >-
       An allocator call assigns a variable earlier in the function, a
       NULL-fallback ternary tests a variable of the same name, and a later NULL
-      check tests that name or the ternary destination.
+      check or av_assert0() tests that name or the ternary destination.
       A reassignment between the allocation and the ternary is not seen, so the
       tested variable may hold another value.
       The ternary null test is redundant only when an earlier failure check of
@@ -240,6 +241,38 @@ rules:
               if (... || NULL == $DST || ...) {
                 ...
               }
+          - pattern-inside: |
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
+              ...
+              av_assert0($BUF);
+          - pattern-inside: |
+              $DST = $COND ? $YES : $NO;
+              ...
+              av_assert0($BUF);
+          - pattern-inside: |
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
+              ...
+              av_assert0(... && $BUF && ...);
+          - pattern-inside: |
+              $DST = $COND ? $YES : $NO;
+              ...
+              av_assert0(... && $BUF && ...);
+          - pattern-inside: |
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
+              ...
+              av_assert0($DST);
+          - pattern-inside: |
+              $DST = $COND ? $YES : $NO;
+              ...
+              av_assert0($DST);
+          - pattern-inside: |
+              $DST_TYPE *$DST = $COND ? $YES : $NO;
+              ...
+              av_assert0(... && $DST && ...);
+          - pattern-inside: |
+              $DST = $COND ? $YES : $NO;
+              ...
+              av_assert0(... && $DST && ...);
       - pattern-either:
           - pattern-inside: '$DST_TYPE *$DST = $TERNARY;'
           - pattern-inside: '$DST = $TERNARY;'

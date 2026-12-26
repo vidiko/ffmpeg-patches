@@ -496,6 +496,7 @@ static VkResult store_instance(VkInstance instance, PFN_vkGetInstanceProcAddr ne
         st->alloc_calls = 0;
         st->pool_calls = 0;
         st->sem_calls = 0;
+        st->sems_due = 0;
         st->live_pools = 0;
         st->live_sems = 0;
         st->dispatch_seen = 0;

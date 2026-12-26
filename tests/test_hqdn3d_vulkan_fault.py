@@ -22,10 +22,10 @@ with `vk_fault: active none`. Every run must leave no command pool and no
 semaphore behind when FFmpeg destroys the device; the layer counts them.
 
 The last three calls fail inside ff_vk_exec_pool_init(). Without patch 0046 a
-failed pool creation or command buffer allocation leaves command pools behind,
-and the owner of the pool frees its arrays a second time. The layer also leaves
-a garbage handle behind a failed pool or semaphore creation, so FFmpeg may not
-use the handle afterwards.
+failed pool creation or command buffer allocation leaves behind the command
+pools made before it, and the owner of the pool frees its arrays a second time.
+The layer also leaves a garbage handle behind a failed pool or semaphore
+creation, so FFmpeg may not use the handle afterwards.
 
 The planted wrong case removes the filter's ff_vk_exec_discard call on a
 recording failure. The context's timeline semaphore stays below its claimed
@@ -538,7 +538,7 @@ class ExecutionFaultTest(unittest.TestCase):
     def test_failed_pool_init_leaves_nothing_behind(self) -> None:
         """Fail each kind of call that sets up a pool and require a clean end."""
         baseline = run_fault(FFMPEG, DEVICE, self.layer_dir, "").stderr
-        # One buffer and one semaphore per command pool, so every counted semaphore is a pool's.
+        # The pools make one buffer and one semaphore per command pool, so the counts agree.
         self.assertEqual(len({init_faults(key, baseline)[-1].split("=")[1] for key in COUNTED}), 1)
         for key in COUNTED:
             faults = init_faults(key, baseline)

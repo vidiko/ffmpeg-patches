@@ -2842,6 +2842,22 @@ static int unbraced_inner_loop_break(void)
         expected = _buffer_ternary_lines(source)[: len(counted)]
         self.assertEqual(sorted(_ternary_finding_lines(source)), expected)
 
+    def test_later_assert_after_a_plain_assignment(self) -> None:
+        """Count av_assert0() when the ternary is assigned to a variable declared before it."""
+        start = "void {}(uint8_t *dst)\n{{\n    uint8_t *buffer = av_malloc(128);\n"
+        start += "    dst = buffer ? buffer + 3 : NULL;\n    {};\n}}\n"
+        checks = (
+            "av_assert0(buffer)",
+            "av_assert0(dst)",
+            "av_assert0(dst && other)",
+            "av_assert0(other && buffer)",
+            "av_assert0(other)",
+        )
+        source = "".join(start.format(f"case_{i}", check) for i, check in enumerate(checks))
+        lines = _buffer_ternary_lines(source)
+        self.assertEqual(len(lines), len(checks))
+        self.assertEqual(sorted(_ternary_finding_lines(source)), lines[:-1])
+
     def test_reviewed_checkasm_shape_reported(self) -> None:
         """Report both derived pointers of the reviewed test, which one av_assert0() checks."""
         source = (

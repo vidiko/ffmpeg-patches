@@ -431,7 +431,7 @@ def edit_hunk(path: Path, old: str, new: str) -> None:
             sizes[1] += sign * (line[0] != "-")
     header = f"@@ -{counts.group(1)},{sizes[0]} +{counts.group(3)},{sizes[1]} @@"
     text = before[:start] + header + before[start + counts.end() :] + new + after
-    summary = "\n".join(patch_stat.expected_summary(patch_stat.read_changes(text)))
+    summary = "\n".join(patch_stat.expected_summary(*patch_stat.read_changes(text)))
     message, _, rest = text.partition("\n---\n")
     diff = rest[rest.index("\n\ndiff --git ") :]
     path.write_text(f"{message}\n---\n{summary}{diff}", encoding="utf-8")
@@ -706,8 +706,11 @@ class UpstreamCreditTest(SeriesTestCase):
     HOLDER = "Niklas Haas and the libplacebo contributors"
 
     def add_notice(self, number: int, notice: str) -> None:
-        with self.fx.patch(number).open("a", encoding="utf-8") as stream:
-            stream.write(notice)
+        """Add the notice lines after the last added line of a patch."""
+        path = self.fx.patch(number)
+        lines = path.read_text(encoding="utf-8").split("\n")
+        added = [line for line in lines if line.startswith("+") and not line.startswith("+++")][-1]
+        edit_hunk(path, added, f"{added}\n{notice.rstrip()}")
 
     def credit(self, *numbers: int) -> None:
         """Write fixture patch credits into the REUSE configuration."""

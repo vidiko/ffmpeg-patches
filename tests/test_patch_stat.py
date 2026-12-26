@@ -13,7 +13,7 @@ from scripts import patch_stat, series
 from tests.helpers import run_git
 
 LONG = "libavfilter/a_rather_long_directory_name/another_long_one/source_file_with_a_name.c"
-FORMAT = (*series.FORMAT_PATCH, "--stdout", "-1")
+FORMAT = (*series.FORMAT_PATCH, "-1")
 
 
 def numbered(count: int, prefix: str = "line") -> str:
@@ -42,7 +42,10 @@ class GitCase(unittest.TestCase):
                 path.write_text(text, encoding="utf-8")
         run_git(self.tree, "add", "-A")
         run_git(self.tree, "commit", "-q", "-m", "change")
-        return run_git(self.tree, *FORMAT)
+        output = self.tree.parent / f"{self.tree.name}.patch"
+        self.addCleanup(output.unlink, missing_ok=True)
+        run_git(self.tree, *FORMAT, f"--output={output}")
+        return output.read_bytes().decode()
 
 
 class SummaryTest(GitCase):
@@ -83,21 +86,36 @@ class SummaryTest(GitCase):
         self.assertIn("\n mode change 100644 => 120000 a\n", text)
 
     def test_lines_outside_the_hunk_counts_are_refused(self) -> None:
-        """A line after the counted end, or one with no hunk mark, cannot pass unread."""
+        """A changed line after the counted end cannot pass unread, though Git skips it."""
         self.patch({"a.c": numbered(9), "b.c": "x\n"})
         text = self.patch({"a.c": numbered(9).replace("line 4", "new 4"), "b.c": "y\n"})
         section = "\ndiff --git a/b.c b/b.c\n"
         self.assertEqual(text.count(section), 1)
-        for extra in ("+more", "-less", " same", "-- ", "@@ -1 +1", "junk"):
-            for planted in (text.replace(section, f"\n{extra}{section}"), f"{text}\n{extra}\n"):
+        for extra in ("+more", "-less", "-- "):
+            for planted in (text.replace(section, f"\n{extra}{section}"), f"{text}{extra}\n"):
                 with self.subTest(extra=extra, at_end=planted.startswith(text)):
                     error = patch_stat.summary_error(planted)
-                    self.assertEqual(error, f"line after the counted end of a hunk: {extra}")
-        error = patch_stat.summary_error(text.replace("\n line 5\n", "\nline 5\n"))
-        self.assertEqual(error, "line without a hunk mark: line 5")
-        planted = text.replace("\n+++ b/a.c\n", "\n+++ b/a.c\n+junk\n")
-        error = patch_stat.summary_error(planted)
-        self.assertEqual(error, "no summary check for this form: +junk")
+                    self.assertEqual(error, f"3 '{extra[0]}' lines, but the hunk headers cover 2")
+
+    def test_corrupt_patches_are_refused(self) -> None:
+        """A patch Git cannot read fails, also with a correct summary."""
+        self.patch({"a.c": numbered(9)})
+        text = self.patch({"a.c": numbered(9).replace("line 4", "new 4")})
+        header = "@@ -2,7 +2,7 @@"
+        for old, new in (
+            (header, "@@ -2,8 +2,8 @@"),
+            ("\n line 7\n", "\n"),
+            ("\n line 5\n", "\nline 5\n"),
+            ("\n line 5\n", "\n\\x\n line 5\n"),
+            ("\n line 7\n", "\n line 7\n\n@@ -20 +20 @@\n-a\n+b\n"),
+            ("diff --git a/a.c b/a.c\n", "diff --git a/a.c b/a.c\n" * 2),
+        ):
+            with self.subTest(new=new):
+                self.assertEqual(text.count(old), 1)
+                error = patch_stat.summary_error(text.replace(old, new))
+                self.assertIn("git apply cannot read the patch", error or "")
+        error = patch_stat.summary_error(text.replace("+++ b/a.c", "+++ b/z.c"))
+        self.assertIn("the hunks give 'z.c | 2 +-'", error or "")
 
     def test_line_added_by_hand_needs_a_new_hunk_header(self) -> None:
         """A changed hunk with a corrected summary fails until its header counts fit, as in Git."""
@@ -107,9 +125,9 @@ class SummaryTest(GitCase):
         self.assertEqual(text.count(header), 1)
         one = "1 insertion(+), 1 deletion(-)"
         for edited, graph, total, fitting, reason in (
-            ("+new 4\n+more\n", "3 ++-", "2 insertions(+), 1 deletion(-)", "7 +2,8", "above the"),
-            ("+new 4\n-less\n", "3 +--", "1 insertion(+), 2 deletions(-)", "8 +2,7", "above the"),
-            ("", "1 -", "1 deletion(-)", "7 +2,6", "ends inside a hunk"),
+            ("+new 4\n+more\n", "3 ++-", "2 insertions(+), 1 deletion(-)", "7 +2,8", "corrupt"),
+            ("+new 4\n-less\n", "3 +--", "1 insertion(+), 2 deletions(-)", "8 +2,7", "corrupt"),
+            ("", "1 -", "1 deletion(-)", "7 +2,6", "corrupt"),
         ):
             with self.subTest(edited=edited):
                 planted = text.replace("+new 4\n", edited)
@@ -151,11 +169,11 @@ class SummaryTest(GitCase):
         """A patch without a summary, with a rename, a binary or a quoted name cannot pass."""
         self.patch({"a.c": numbered(30), "0.c": "x\n"})
         text = self.patch({"a.c": None, "b.c": numbered(30), "0.c": "y\n"})
-        self.assertIn("form: diff --git a/a.c b/b.c", patch_stat.summary_error(text) or "")
+        self.assertIn("form: rename a.c => b.c (100%)", patch_stat.summary_error(text) or "")
         text = self.patch({"c.bin": "\0\0"})
-        self.assertIn("form: GIT binary patch", patch_stat.summary_error(text) or "")
+        self.assertIn("form: -\t-\tc.bin", patch_stat.summary_error(text) or "")
         text = self.patch({"\u00fc.c": "x\n"})
-        self.assertIn('form: diff --git "a/', patch_stat.summary_error(text) or "")
+        self.assertIn('form: 1\t0\t"', patch_stat.summary_error(text) or "")
         self.assertIn("no file summary", patch_stat.summary_error("no patch") or "")
 
 

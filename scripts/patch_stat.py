@@ -4,99 +4,96 @@
 
 ``git format-patch`` writes the summary (diffstat) between ``---`` and the
 first ``diff --git`` line. A hand-edited patch keeps the old one, and the
-deterministic export in CI then differs. This check needs no FFmpeg tree.
+deterministic export in CI then differs. This check needs no FFmpeg tree:
+``git apply`` reads the hunks without applying them.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess  # nosec B404 - fixed git argv, no shell, explicit timeout.
+import tempfile
 from dataclasses import dataclass
 
 # format-patch wraps at 72 columns (MAIL_DEFAULT_WRAP in Git's builtin/log.c).
 WIDTH = 72
-HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
-DIFF_RE = re.compile(r"^diff --git a/(.+) b/\1$")
-MODE_RE = re.compile(r"^(new|deleted) file mode (\d+)$")
-MODE_CHANGE_RE = re.compile(r"^(old|new) mode (\d+)$")
-PLAIN_RE = re.compile(
-    r"^(?:index [0-9a-f]+\.\.|--- (?:a/|/dev/null)|\+\+\+ (?:b/|/dev/null)|\\ |$)"
-)
+GIT_TIMEOUT = 60
+COUNT_RE = re.compile(r"^(\d+)\t(\d+)\t([^\"].*)$")
+MODE_RE = re.compile(r"^ (?:create mode \d+|delete mode \d+|mode change \d+ => \d+) [^\"]")
+TYPE_CHANGE_RE = re.compile(r"^ delete mode (\d+) (.+)\n create mode (\d+) \2$", re.MULTILINE)
 SUMMARY_RE = re.compile(r"\n---\n(.*?)\n\ndiff --git ", re.DOTALL)
 
 
 @dataclass
 class FileChange:
-    """One file of a patch: added and deleted lines, and a mode line if any."""
+    """The added and deleted lines of one file."""
 
     name: str
     added: int = 0
     deleted: int = 0
-    mode: str = ""
 
 
-def hunk_size(match: re.Match[str]) -> tuple[int, int]:
-    """Return the old and new line counts of a hunk header; an absent count is 1."""
-    return int(match.group(1) or 1), int(match.group(2) or 1)
+def git_listing(text: str) -> str:
+    """Return the line counts and mode lines Git reads from a patch; refuse a corrupt one."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+    # Below a repository Git would skip the files outside the current directory.
+    with tempfile.TemporaryDirectory() as empty:
+        env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(empty))
+        result = subprocess.run(  # nosec B603 B607 - fixed git argv; the patch goes to stdin.
+            ["git", "apply", "--numstat", "--summary", "--whitespace=nowarn", "-"],
+            cwd=os.path.realpath(empty),
+            env=env,
+            input=text.encode("utf-8", "replace"),
+            capture_output=True,
+            check=False,
+            timeout=GIT_TIMEOUT,
+        )
+    if result.returncode:
+        reason = result.stderr.decode("utf-8", "replace").strip()
+        raise ValueError(f"git apply cannot read the patch: {reason}")
+    return result.stdout.decode("utf-8", "replace").removesuffix("\n")
 
 
-def read_header(line: str, changes: list[FileChange]) -> None:
-    """Take the file name and mode line; refuse a line of any other form.
+def require_all_counted(text: str, sections: list[FileChange]) -> None:
+    """Refuse added or deleted lines that Git skips because no hunk header covers them."""
+    lines = text[text.index("\ndiff --git ") :].split("\n")
+    # A section with a hunk also has one '---' and one '+++' line.
+    headers = sum(1 for change in sections if change.added or change.deleted)
+    for mark, counted in (
+        ("+", sum(change.added for change in sections)),
+        ("-", sum(change.deleted for change in sections)),
+    ):
+        found = sum(line.startswith(mark) for line in lines) - headers
+        if found != counted:
+            raise ValueError(f"{found} '{mark}' lines, but the hunk headers cover {counted}")
 
-    That covers renames, binary files and quoted names; no patch here has one. A file that
-    becomes a link has two sections, a deletion and a creation, but one summary.
+
+def read_changes(text: str) -> tuple[list[FileChange], list[str]]:
+    """Return the changes per file and the mode lines of a patch.
+
+    Refuses renames, binary files and names Git puts in quotes: their summary
+    has another form, and no patch here has one.
     """
-    if match := DIFF_RE.match(line):
-        if not changes or changes[-1].name != match.group(1):
-            changes.append(FileChange(match.group(1)))
-    elif changes and (match := MODE_RE.match(line)):
-        if changes[-1].mode:
-            before = changes[-1].mode.split()[2]
-            changes[-1].mode = f" mode change {before} => {match.group(2)} {changes[-1].name}"
+    listing = git_listing(text)
+    sections: list[FileChange] = []
+    modes: list[str] = []
+    # A file that becomes a link has two sections, but one line in the summary.
+    for line in TYPE_CHANGE_RE.sub(r" mode change \1 => \3 \2", listing).split("\n"):
+        if match := COUNT_RE.match(line):
+            sections.append(FileChange(match.group(3), int(match.group(1)), int(match.group(2))))
+        elif MODE_RE.match(line):
+            modes.append(line)
         else:
-            word = "create" if match.group(1) == "new" else "delete"
-            changes[-1].mode = f" {word} mode {match.group(2)} {changes[-1].name}"
-    elif changes and (match := MODE_CHANGE_RE.match(line)):
-        if match.group(1) == "old":
-            changes[-1].mode = f" mode change {match.group(2)} =>"
-        else:
-            changes[-1].mode += f" {match.group(2)} {changes[-1].name}"
-    elif line.startswith("diff --git ") or (changes and not PLAIN_RE.match(line)):
-        raise ValueError(f"no summary check for this form: {line}")
-
-
-def count_line(line: str, change: FileChange) -> tuple[int, int]:
-    """Count one hunk line; return how many old and new lines it stands for."""
-    mark = line[:1]
-    if mark not in ("+", "-", " ", "\\", ""):
-        raise ValueError(f"line without a hunk mark: {line}")
-    change.added += mark == "+"
-    change.deleted += mark == "-"
-    return mark not in ("+", "\\"), mark not in ("-", "\\")
-
-
-def read_changes(text: str) -> list[FileChange]:
-    """Count the changed lines per file; refuse lines that the hunk headers do not cover."""
-    changes: list[FileChange] = []
-    old = new = 0
-    in_hunks = False
-    for line in text.split("\n"):
-        if old > 0 or new > 0:
-            old_lines, new_lines = count_line(line, changes[-1])
-            old -= old_lines
-            new -= new_lines
-            if old < 0 or new < 0:
-                raise ValueError(f"line above the counts of its hunk header: {line}")
-        elif changes and (match := HUNK_RE.match(line)):
-            old, new = hunk_size(match)
-            in_hunks = True
-        elif in_hunks and line and not line.startswith(("\\", "diff --git ")):
-            raise ValueError(f"line after the counted end of a hunk: {line}")
-        else:
-            in_hunks = in_hunks and not line.startswith("diff --git ")
-            read_header(line, changes)
-    if old > 0 or new > 0:
-        raise ValueError("the patch ends inside a hunk")
-    return changes
+            raise ValueError(f"no summary check for this form: {line.strip()}")
+    require_all_counted(text, sections)
+    changes: dict[str, FileChange] = {}
+    for section in sections:
+        change = changes.setdefault(section.name, FileChange(section.name))
+        change.added += section.added
+        change.deleted += section.deleted
+    return list(changes.values()), modes
 
 
 def column_widths(changes: list[FileChange]) -> tuple[int, int, int]:
@@ -156,7 +153,7 @@ def total_line(changes: list[FileChange]) -> str:
     return text
 
 
-def expected_summary(changes: list[FileChange]) -> list[str]:
+def expected_summary(changes: list[FileChange], modes: list[str]) -> list[str]:
     """Return the summary lines ``git format-patch`` writes for these changes."""
     name, number, graph = column_widths(changes)
     most = max(change.added + change.deleted for change in changes)
@@ -165,20 +162,19 @@ def expected_summary(changes: list[FileChange]) -> list[str]:
         f"{change.added + change.deleted:>{number}} {graph_text(change, graph, most)}".rstrip()
         for change in changes
     ]
-    return [*lines, total_line(changes), *(change.mode for change in changes if change.mode)]
+    return [*lines, total_line(changes), *modes]
 
 
 def summary_error(text: str) -> str | None:
     """Return what is wrong with the summary of one patch, or None."""
-    try:
-        changes = read_changes(text)
-    except ValueError as error:
-        return str(error)
     found = SUMMARY_RE.search(text)
-    if not changes or found is None:
+    if found is None:
         return "no file summary between '---' and the first 'diff --git' line"
+    try:
+        expected = expected_summary(*read_changes(text))
+    except (ValueError, subprocess.TimeoutExpired) as error:
+        return str(error)
     lines = found.group(1).split("\n")
-    expected = expected_summary(changes)
     for have, want in zip(lines, expected, strict=False):
         if have != want:
             return f"file summary says {have.strip()!r}, the hunks give {want.strip()!r}"

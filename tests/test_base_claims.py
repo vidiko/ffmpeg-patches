@@ -2270,13 +2270,25 @@ class BaseClaimsTest(unittest.TestCase):
             self.assert_link_case(text, "links to #34", f"{repo}/pulls/1")
 
     def test_dependency_link_over_two_members_is_refused(self) -> None:
-        """One link opens one pull, so a second member inside its text is refused."""
+        """One link opens one pull, so a second pull with its own head in it is refused."""
         repo = "https://code.ffmpeg.org/FFmpeg/FFmpeg"
         for text in (
             "Depends on [#12 (head aaaaaaa) and #13 (head bbbbbbb)](../pulls/12)",
             "Depends on [**#12** (head aaaaaaa) and PR `13` (head bbbbbbb)](../pulls/12)",
         ):
             self.assert_link_case(text, "#13 links to #12", f"{repo}/pulls/1")
+
+    def test_dependency_link_after_a_right_link_is_refused(self) -> None:
+        """Each link on a line is compared with the member it surrounds."""
+        text = "Depends on [#12](../pulls/12) (head aaaaaaa) and [#13](../pulls/34) (head bbbbbbb)"
+        self.assert_link_case(text, "#13 links to #34", None)
+
+    def test_dependency_link_behind_marked_line_start_is_refused(self) -> None:
+        """A marked quote or fence sign at the line start does not hide a wrong link."""
+        claim = "depends on [#12](../pulls/34) (head aaaaaaa)"
+        for start in ("`>=5.0` is needed; ", "**>** ", "**~~~** "):
+            self.assert_link_case(start + claim, "#12 links to #34", None)
+        self.assert_link_case("> " + claim, None, None)
 
     def test_dependency_link_to_another_repository_is_refused(self) -> None:
         """The same number in another repository is another pull than the one that is read."""

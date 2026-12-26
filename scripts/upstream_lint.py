@@ -1724,12 +1724,15 @@ def _fate_drop(tree: Path, base: str, head: str) -> Step:
     makefiles = _fate_makefiles(tree, head) if names else {}
     commands = _fate_expanded_commands(_fate_read_files(makefiles), targets)
     drops = _fate_drop_tests(names, commands)
+    unread = ", ".join(sorted(target for target in targets if target not in commands))
+    notes = [f"not judged, no literal CMD read: {unread}"] if unread else []
     if not drops:
-        return Step("fate-drop", 0, "no drop-mode FATE reference added or changed")
+        text = "no drop-mode FATE reference added or changed"
+        return Step("fate-drop", 0, "\n".join([*notes, text]))
     references = {name: _git(tree, "show", f"{head}:{prefix}{name}") for name in drops}
     found = _fate_drop_findings(references, commands)
     summary = f"{len(drops)} drop-mode reference(s) checked, {len(found)} finding(s)"
-    return Step("fate-drop", int(bool(found)), "\n".join([*found, summary]))
+    return Step("fate-drop", int(bool(found)), "\n".join([*found, *notes, summary]))
 
 
 def is_test_path(name: str) -> bool:

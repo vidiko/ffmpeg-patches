@@ -12,11 +12,12 @@ word after -i is a file name, except after -f lavfi, where it is a filter graph;
 make variable without one plain value, when it is the value of a drop option, when a value it can
 have names a drop option, or when it stands in a filter graph and is not set below tests/; a
 command that is no complete shell text; a reference over MAX_RECORD_LINES lines.
-Known limits: only `fate-x: CMD = text` lines that name the target literally are read, so a test
-with CMD :=, a pattern target or $(TESTS): CMD is not judged. An unset variable in an argument
-of a tests/fate-run.sh function such as video_filter is not an error. In a reference only stream 0
-of framecrc output and ffprobe records with pts= (compact and default writers) are read; a kept
-frame shown in another form is not seen, so the finding can be wrong. An on value written as an
+Known limits: only `fate-x: CMD = text` lines that name the target literally are read; the step
+names a reference it did not judge because its test has none (CMD :=, a pattern target, $(TESTS):
+CMD, or a reference that only the REF of another test names). An unset variable in an argument of
+a tests/fate-run.sh function such as video_filter is not an error. In a reference only stream 0 of
+framecrc output and ffprobe records with pts= (compact and default writers) are read; a kept frame
+shown in another form is not seen, so the finding can be wrong. An on value written as an
 expression, such as +1, and a drop option given by position without its name are not read as on.
 Steps of uneven length, as a rounded time base gives, count as a gap.
 """
@@ -34,6 +35,38 @@ MAX_RECORD_LINES = 100000
 DROP_NAMES = frozenset({"discard", "drop"})
 # The names av_opt_set() reads as true for a boolean option, and the number 1.
 ON_VALUES = frozenset({"1", "true", "y", "yes", "enable", "enabled", "on"})
+# Options of ffprobe that take no value (real_options in fftools/ffprobe.c, fftools/opt_common.h).
+PROBE_FLAGS = frozenset(
+    {
+        "-unit",
+        "-prefix",
+        "-byte_binary_prefix",
+        "-sexagesimal",
+        "-pretty",
+        "-show_data",
+        "-show_error",
+        "-show_format",
+        "-show_frames",
+        "-show_packets",
+        "-show_programs",
+        "-show_stream_groups",
+        "-show_streams",
+        "-show_chapters",
+        "-count_frames",
+        "-count_packets",
+        "-show_program_version",
+        "-show_library_versions",
+        "-show_versions",
+        "-show_pixel_formats",
+        "-show_private_data",
+        "-private",
+        "-analyze_frames",
+        "-bitexact",
+        "-find_stream_info",
+        "-hide_banner",
+        "-report",
+    }
+)
 GRAPH_OPTION = re.compile(r"-(?:vf|af|lavfi|filter(?:_complex)?|bsf|[va]bsf)(?::.*)?")
 # av_get_token() text: an escaped character, a quoted run or one plain character.
 TOKEN = re.compile(r"\\(.)|'([^']*)(?:'|$)|(.)", re.DOTALL)
@@ -74,7 +107,7 @@ def _judged_words(command: str) -> Iterator[tuple[str, bool]]:
             lavfi = False
         elif not previous.startswith("-metadata"):
             # ffprobe takes the graph itself after -f lavfi, without -i.
-            probed = lavfi and not previous.startswith("-")
+            probed = lavfi and (not previous.startswith("-") or previous in PROBE_FLAGS)
             yield word, probed or GRAPH_OPTION.fullmatch(previous) is not None
         previous = word
 
@@ -132,19 +165,24 @@ def drop_mode(commands: Sequence[str]) -> bool:
 
 
 def _probe_records(lines: Iterable[str]) -> Iterator[tuple[tuple[str, str], bool, int]]:
-    """Yield the stream, whether stream_index names it, and the pts of each ffprobe record."""
-    section: str | None = None
+    """Yield the stream, whether stream_index names it, and the pts of each ffprobe record.
+
+    The default writer prints the media type, the index and the pts on lines of their own, in this
+    order, so a value holds until the next media type or section line.
+    """
+    held = {"media": "", "stream": ""}
     for line in lines:
         index, media, pts = (p.search(line) for p in (PROBE_STREAM, PROBE_MEDIA, PROBE_RECORD))
-        if line.startswith("["):
-            section = None if line.startswith("[/") else ""
-        elif section is not None and index and not pts:
-            section = index[1]
+        own = {"media": media[1] if media else "", "stream": index[1] if index else ""}
+        if line.startswith("[") or (media and "|" not in line):
+            held = own
+        elif index and "|" not in line:
+            held["stream"] = own["stream"]
         if pts:
             kind = line.split("|", 1)[0] if "|" in line else ""
-            stream = index[1] if index else section
-            name = f"{kind if '=' not in kind else ''}#{stream or ''}"
-            yield (name, media[1] if media else ""), bool(stream), int(pts[1])
+            found = own if "|" in line else held
+            name = f"{kind if '=' not in kind else ''}#{found['stream']}"
+            yield (name, found["media"]), bool(found["stream"]), int(pts[1])
 
 
 def _probe_streams(lines: Sequence[str]) -> list[list[int]]:

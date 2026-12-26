@@ -1,12 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Execution fault tests for patch 0023 (hqdn3d_vulkan).
+"""Execution fault tests for patches 0023 (hqdn3d_vulkan) and 0046 (exec pool init).
 
 The Vulkan loader layer in tests/fixtures/vk_fault/vk_fault_layer.c
 (VK_LAYER_VMAFX_fault) injects VK_ERROR_OUT_OF_DEVICE_MEMORY into
-vkBeginCommandBuffer on a command buffer that has dispatched compute,
-vkQueueSubmit2 or vkQueueSubmit2KHR on a filter submission, or
-vkCreateImageView after the first dispatch.
+one of these calls:
+
+- vkBeginCommandBuffer on a command buffer that has dispatched compute
+- vkQueueSubmit2 or vkQueueSubmit2KHR on a filter submission
+- vkCreateImageView after the first dispatch
+- vkCreateCommandPool, vkAllocateCommandBuffers or the vkCreateSemaphore of an
+  execution pool (a frame's semaphore is not counted)
 
 On n9.1 a failed begin returns before claiming the execution context.
 The filter discards an abandoned recording once, and ff_vk_exec_submit
@@ -14,7 +18,14 @@ discards the recording on its own failure. Each injected failure must end
 FFmpeg within 30 seconds with a positive exit status and the layer's
 injection marker for the configured hook and call number on stderr. A
 baseline run with the layer enabled and no fault configured must exit 0
-with `vk_fault: active none`.
+with `vk_fault: active none`. Every run must leave no command pool and no
+semaphore behind when FFmpeg destroys the device; the layer counts them.
+
+The last three calls fail inside ff_vk_exec_pool_init(). Without patch 0046 a
+failed pool creation or command buffer allocation leaves behind the command
+pools made before it, and the owner of the pool frees its arrays a second time.
+The layer also leaves a garbage handle behind a failed pool or semaphore
+creation, so FFmpeg may not use the handle afterwards.
 
 The planted wrong case removes the filter's ff_vk_exec_discard call on a
 recording failure. The context's timeline semaphore stays below its claimed
@@ -32,6 +43,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess  # nosec B404 - fixed compiler and FFmpeg argv with bounded timeouts.
 import tempfile
@@ -54,6 +66,17 @@ FAULT_HOOKS = {
     "begin": ("vkBeginCommandBuffer",),
     "submit": ("vkQueueSubmit2", "vkQueueSubmit2KHR"),
     "view": ("vkCreateImageView",),
+    "alloc": ("vkAllocateCommandBuffers",),
+    "pool": ("vkCreateCommandPool",),
+    "sem": ("vkCreateSemaphore",),
+}
+NOTHING_LEFT = ("vk_fault: 0 command pools left", "vk_fault: 0 semaphores left")
+CLEAN_END = "".join(f"{line}\n" for line in NOTHING_LEFT)
+# The fault key of each call the layer counts in ff_vk_exec_pool_init, by the text it reports.
+COUNTED = {
+    "alloc": "command buffer allocations",
+    "pool": "command pool creations",
+    "sem": "pool semaphore creations",
 }
 
 
@@ -126,7 +149,16 @@ def fault_problems(fault: str, run: FaultRun) -> list[str]:
         problems.append(f"missing {active}")
     if injection_lines and not any(line in injection_lines for line in run.stderr.splitlines()):
         problems.append(f"missing {' or '.join(injection_lines)}")
+    lines = run.stderr.splitlines()
+    problems.extend(f"missing {line}" for line in NOTHING_LEFT if line not in lines)
     return problems
+
+
+def init_faults(key: str, stderr: str) -> list[str]:
+    """Return faults for the first, second and last call of KEY a baseline run counted."""
+    counted = re.search(rf"^vk_fault: (\d+) {COUNTED[key]}$", stderr, re.MULTILINE)
+    calls = int(counted[1]) if counted else 0
+    return [f"{key}={call}" for call in sorted({1, 2, calls}) if 0 < call <= calls]
 
 
 def build_layer(directory: Path) -> Path:
@@ -289,12 +321,12 @@ class FaultRuleTest(unittest.TestCase):
 
     def test_clean_baseline_passes(self) -> None:
         """Accept a baseline run that exits zero with the active-none marker."""
-        self.assertEqual(fault_problems("", FaultRun(0, "vk_fault: active none\n")), [])
+        self.assertEqual(fault_problems("", FaultRun(0, f"vk_fault: active none\n{CLEAN_END}")), [])
 
     def test_nonzero_baseline_fails(self) -> None:
         """Reject a baseline run that exits nonzero."""
         self.assertEqual(
-            fault_problems("", FaultRun(1, "vk_fault: active none\n")),
+            fault_problems("", FaultRun(1, f"vk_fault: active none\n{CLEAN_END}")),
             ["exit status 1"],
         )
 
@@ -302,7 +334,7 @@ class FaultRuleTest(unittest.TestCase):
         """Check valid exits, invalid exits, timeouts and missing markers for each fault."""
         functions = ("vkBeginCommandBuffer", "vkQueueSubmit2", "vkCreateImageView")
         for fault, function in zip(FAULTS, functions, strict=True):
-            active = f"vk_fault: active {fault}\n"
+            active = f"{CLEAN_END}vk_fault: active {fault}\n"
             _, _, call = fault.partition("=")
             injection = f"vk_fault: injected {function} failure (call {call})"
             stderr = f"{active}{injection}\n"
@@ -328,21 +360,43 @@ class FaultRuleTest(unittest.TestCase):
         """Accept the KHR alias at the configured submit call."""
         stderr = (
             "vk_fault: active submit=2\nvk_fault: injected vkQueueSubmit2KHR failure (call 2)\n"
+            f"{CLEAN_END}"
         )
         self.assertEqual(fault_problems("submit=2", FaultRun(1, stderr)), [])
 
     def test_wrong_hook_fails(self) -> None:
         """Reject a different hook even at the configured call number."""
-        stderr = "vk_fault: active begin=1\nvk_fault: injected vkCreateImageView failure (call 1)\n"
+        stderr = (
+            "vk_fault: active begin=1\nvk_fault: injected vkCreateImageView failure (call 1)\n"
+            f"{CLEAN_END}"
+        )
         self.assertEqual(
             fault_problems("begin=1", FaultRun(1, stderr)),
             ["missing vk_fault: injected vkBeginCommandBuffer failure (call 1)"],
         )
 
+    def test_leftover_objects_fail(self) -> None:
+        """Reject a run that destroys the device with objects left, or never does."""
+        for number, line in enumerate(NOTHING_LEFT):
+            other = NOTHING_LEFT[1 - number]
+            for left in ("", *(line.replace(" 0 ", f" {count} ") for count in (3, 10, -1))):
+                with self.subTest(line=line, left=left):
+                    run = FaultRun(0, f"vk_fault: active none\n{other}\n{left}\n")
+                    self.assertEqual(fault_problems("", run), [f"missing {line}"])
+
+    def test_init_faults_cover_first_second_and_last(self) -> None:
+        """Derive the faults of each call from the count of the baseline run."""
+        for key, what in COUNTED.items():
+            for count, calls in ((9, (1, 2, 9)), (2, (1, 2)), (1, (1,)), (0, ())):
+                with self.subTest(key=key, count=count):
+                    faults = init_faults(key, f"x\nvk_fault: {count} {what}\n")
+                    self.assertEqual(faults, [f"{key}={call}" for call in calls])
+            self.assertEqual(init_faults(key, "no layer\n"), [])
+
     def test_baseline_killed_by_signal_fails(self) -> None:
         """Reject a baseline run terminated by a signal."""
         self.assertEqual(
-            fault_problems("", FaultRun(-6, "vk_fault: active none\n")),
+            fault_problems("", FaultRun(-6, f"vk_fault: active none\n{CLEAN_END}")),
             ["killed by signal 6"],
         )
 
@@ -369,6 +423,29 @@ class FaultRuleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             lib = build_layer(Path(tmp)) / "libvk_fault.so"
             self.assertTrue(lib.is_file())
+
+    @unittest.skipUnless(
+        _header_present("vulkan/vk_layer.h") and _secure_getenv_present(),
+        "no cc, Vulkan headers or secure_getenv",
+    )
+    def test_surplus_destroy_is_not_reported_as_nothing_left(self) -> None:
+        """Print a count below zero with its sign, so that it differs from none left."""
+        main = 'int main(void) { for (int i = -12; i < 13; i += 12) log_count(i, "left"); }\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / "count"
+            subprocess.run(  # nosec B603 - compiler argv and source are fixed.
+                [helpers.c_compiler(), "-std=c17", "-D_GNU_SOURCE", "-pthread", "-x", "c"]
+                + ["-o", str(program), "-"],
+                input=f'#include "{LAYER_SOURCE}"\n{main}',
+                text=True,
+                timeout=helpers.COMPILE_DEADLINE,
+                check=True,
+                capture_output=True,
+            )
+            run = subprocess.run(  # nosec B603 - program was compiled above from a fixed source.
+                [str(program)], text=True, timeout=DEADLINE, check=True, capture_output=True
+            )
+        self.assertEqual(run.stderr, "vk_fault: -12 left\nvk_fault: 0 left\nvk_fault: 12 left\n")
 
     def test_build_layer_skips_without_secure_getenv_or_device(self) -> None:
         """Skip the no-device layer build when secure_getenv is unavailable."""
@@ -457,6 +534,19 @@ class ExecutionFaultTest(unittest.TestCase):
             with self.subTest(fault=fault):
                 run = run_fault(FFMPEG, DEVICE, self.layer_dir, fault)
                 self.assertEqual(fault_problems(fault, run), [], run.stderr[-2000:])
+
+    def test_failed_pool_init_leaves_nothing_behind(self) -> None:
+        """Fail each kind of call that sets up a pool and require a clean end."""
+        baseline = run_fault(FFMPEG, DEVICE, self.layer_dir, "").stderr
+        # The pools make one buffer and one semaphore per command pool, so the counts agree.
+        self.assertEqual(len({init_faults(key, baseline)[-1].split("=")[1] for key in COUNTED}), 1)
+        for key in COUNTED:
+            faults = init_faults(key, baseline)
+            self.assertEqual(len(faults), 3, faults)
+            for fault in faults:
+                with self.subTest(fault=fault):
+                    run = run_fault(FFMPEG, DEVICE, self.layer_dir, fault)
+                    self.assertEqual(fault_problems(fault, run), [], run.stderr[-2000:])
 
 
 if __name__ == "__main__":

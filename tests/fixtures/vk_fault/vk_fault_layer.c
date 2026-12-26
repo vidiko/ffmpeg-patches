@@ -1,16 +1,23 @@
 /*
  * vk_fault_layer: Vulkan layer VK_LAYER_VMAFX_fault that injects deterministic
- * begin, submission and image view failures for patch 0023 tests.
+ * begin, submission, image view, command buffer allocation, command pool and
+ * semaphore creation failures for the tests of patches 0023 and 0046.
  *
  * VMAFX_VK_FAULT accepts a comma-separated list of at most 8 items (at most
- * 127 characters) from begin=N, submit=N, view=N (N in 1..1000).
+ * 127 characters) from begin=N, submit=N, view=N, alloc=N, pool=N, sem=N
+ * (N in 1..1000). A failed pool or semaphore creation leaves a garbage handle,
+ * because Vulkan leaves output parameters undefined after an error. sem counts
+ * only the semaphores of execution pools: ff_vk_exec_pool_init creates one for
+ * each command pool, after the last pool. Semaphores of frames pass through.
  * The layer reads VMAFX_VK_FAULT through secure_getenv, as the Vulkan loader
  * reads its own variables, so a setuid or setgid process sees no fault
  * configuration. Build it with -D_GNU_SOURCE, which declares secure_getenv and
  * strnlen in glibc. On instance creation it writes "vk_fault: active
  * <value|none>" or "vk_fault: bad VMAFX_VK_FAULT value" to stderr; each
  * injected failure writes "vk_fault: injected <function> failure (call <N>)"
- * to stderr and returns VK_ERROR_OUT_OF_DEVICE_MEMORY.
+ * to stderr and returns VK_ERROR_OUT_OF_DEVICE_MEMORY. On device destruction it
+ * writes "vk_fault: <N> <what>" for the command buffer allocations, the command
+ * pool and pool semaphore creations, and the command pools and semaphores left.
  * tests/test_hqdn3d_vulkan_fault.py builds and loads this layer. The
  * loader-layer negotiation and link-chain interface follows
  * docs/LoaderLayerInterface.md of KhronosGroup/Vulkan-Loader (Apache-2.0).
@@ -46,7 +53,8 @@ enum {
     MAX_SUBMITS = 16,
     MAX_CMD_INFOS = 16,
     INSTANCE_HOOK_COUNT = 4,
-    DEVICE_HOOK_COUNT = 5,
+    DEVICE_HOOK_COUNT = 11,
+    POISON_BYTE = 0xA5,
 };
 
 struct dispatch_head {
@@ -57,6 +65,9 @@ struct fault_config {
     int begin;
     int submit;
     int view;
+    int alloc;
+    int pool;
+    int sem;
 };
 
 struct instance_entry {
@@ -73,6 +84,12 @@ struct device_entry {
     PFN_vkQueueSubmit2 next_submit2;
     PFN_vkQueueSubmit2KHR next_submit2_khr;
     PFN_vkCreateImageView next_create_view;
+    PFN_vkCreateCommandPool next_create_pool;
+    PFN_vkDestroyCommandPool next_destroy_pool;
+    PFN_vkAllocateCommandBuffers next_alloc;
+    PFN_vkCreateSemaphore next_create_sem;
+    PFN_vkDestroySemaphore next_destroy_sem;
+    PFN_vkDestroyDevice next_destroy_device;
 };
 
 struct fault_state {
@@ -81,6 +98,12 @@ struct fault_state {
     int begin_calls;
     int submit_calls;
     int view_calls;
+    int alloc_calls;
+    int pool_calls;
+    int sem_calls;
+    int sems_due;
+    int live_pools;
+    int live_sems;
     int dispatch_seen;
     VkCommandBuffer marked_cmds[MAX_MARKED_CMDS];
     int marked_count;
@@ -179,6 +202,22 @@ static void log_injected(const char *func_name, int call_num)
     (void)fputs(line, stderr);
 }
 
+/* Write "vk_fault: <count> <what>\n" to stderr; below 0 means a surplus destroy. */
+static void log_count(int count, const char *what)
+{
+    char line[MSG_BUF_SIZE] = { 0 };
+    char num[INT_BUF_SIZE] = { 0 };
+    int pos = 0;
+
+    format_positive_int(count < 0 ? -count : count, num);
+    pos = append_str(line, pos, count < 0 ? "vk_fault: -" : "vk_fault: ");
+    pos = append_str(line, pos, num);
+    pos = append_str(line, pos, " ");
+    pos = append_str(line, pos, what);
+    (void)append_str(line, pos, "\n");
+    (void)fputs(line, stderr);
+}
+
 /* Parse s as a whole decimal integer in MIN_CALL..MAX_CALL, or 0 on error. */
 static int parse_count(const char *s)
 {
@@ -207,6 +246,15 @@ static int *config_slot(struct fault_config *cfg, const char *key, size_t key_le
     }
     if (key_len == sizeof("view") - 1 && memcmp(key, "view", key_len) == 0) {
         return &cfg->view;
+    }
+    if (key_len == sizeof("alloc") - 1 && memcmp(key, "alloc", key_len) == 0) {
+        return &cfg->alloc;
+    }
+    if (key_len == sizeof("pool") - 1 && memcmp(key, "pool", key_len) == 0) {
+        return &cfg->pool;
+    }
+    if (key_len == sizeof("sem") - 1 && memcmp(key, "sem", key_len) == 0) {
+        return &cfg->sem;
     }
     return NULL;
 }
@@ -445,6 +493,12 @@ static VkResult store_instance(VkInstance instance, PFN_vkGetInstanceProcAddr ne
         st->begin_calls = 0;
         st->submit_calls = 0;
         st->view_calls = 0;
+        st->alloc_calls = 0;
+        st->pool_calls = 0;
+        st->sem_calls = 0;
+        st->sems_due = 0;
+        st->live_pools = 0;
+        st->live_sems = 0;
         st->dispatch_seen = 0;
         st->marked_count = 0;
         st->instances[st->instance_count] = (struct instance_entry){
@@ -538,6 +592,14 @@ static void init_device_entry(struct device_entry *entry, VkDevice device,
     entry->next_submit2 = (PFN_vkQueueSubmit2)next_gdpa(device, "vkQueueSubmit2");
     entry->next_submit2_khr = (PFN_vkQueueSubmit2KHR)next_gdpa(device, "vkQueueSubmit2KHR");
     entry->next_create_view = (PFN_vkCreateImageView)next_gdpa(device, "vkCreateImageView");
+    entry->next_create_pool = (PFN_vkCreateCommandPool)next_gdpa(device, "vkCreateCommandPool");
+    entry->next_destroy_pool =
+        (PFN_vkDestroyCommandPool)next_gdpa(device, "vkDestroyCommandPool");
+    entry->next_alloc =
+        (PFN_vkAllocateCommandBuffers)next_gdpa(device, "vkAllocateCommandBuffers");
+    entry->next_create_sem = (PFN_vkCreateSemaphore)next_gdpa(device, "vkCreateSemaphore");
+    entry->next_destroy_sem = (PFN_vkDestroySemaphore)next_gdpa(device, "vkDestroySemaphore");
+    entry->next_destroy_device = (PFN_vkDestroyDevice)next_gdpa(device, "vkDestroyDevice");
 }
 
 /* Advance the device link chain, create a device and store its dispatch table. */
@@ -723,18 +785,251 @@ static VkResult VKAPI_CALL fault_CreateImageView(VkDevice device,
     return next_fn(device, pCreateInfo, pAllocator, pView);
 }
 
-/* Return intercepted device hooks when supported downstream, else chain down. */
-static PFN_vkVoidFunction VKAPI_CALL fault_GetDeviceProcAddr(VkDevice device, const char *pName)
+/* Copy the device entry for handle into out and return 1, or return 0. */
+static int copy_device(const void *handle, struct device_entry *out)
+{
+    struct fault_state *st = fault_state();
+    const struct device_entry *found = NULL;
+
+    (void)pthread_mutex_lock(&st->mutex);
+    found = find_device(st, dispatch_key(handle));
+    if (found != NULL) {
+        *out = *found;
+    }
+    (void)pthread_mutex_unlock(&st->mutex);
+    return found != NULL;
+}
+
+/* Add delta to a counter of the shared state. */
+static void add_count(int *counter, int delta)
+{
+    struct fault_state *st = fault_state();
+
+    (void)pthread_mutex_lock(&st->mutex);
+    *counter += delta;
+    (void)pthread_mutex_unlock(&st->mutex);
+}
+
+/* Count a call; return its number when it is the configured one, else 0. */
+static int count_call(int *calls, const int *fault)
+{
+    struct fault_state *st = fault_state();
+    int call_num = 0;
+
+    (void)pthread_mutex_lock(&st->mutex);
+    *calls += 1;
+    call_num = *fault == *calls ? *calls : 0;
+    (void)pthread_mutex_unlock(&st->mutex);
+    return call_num;
+}
+
+/* Count the semaphore creation that follows each created command pool, like count_call. */
+static int count_pool_sem(void)
+{
+    struct fault_state *st = fault_state();
+    int call_num = 0;
+
+    (void)pthread_mutex_lock(&st->mutex);
+    if (st->sems_due > 0) {
+        st->sems_due--;
+        st->sem_calls++;
+        call_num = st->cfg.sem == st->sem_calls ? st->sem_calls : 0;
+    }
+    (void)pthread_mutex_unlock(&st->mutex);
+    return call_num;
+}
+
+/* Fill the size bytes of an output handle, so that a caller that uses it fails. */
+static void poison_handle(void *handle, size_t size)
+{
+    unsigned char *bytes = handle;
+
+    for (size_t i = 0; i < size; i++) {
+        bytes[i] = POISON_BYTE;
+    }
+}
+
+/* Count vkCreateCommandPool calls and inject at pool, or count a created pool. */
+static VkResult VKAPI_CALL fault_CreateCommandPool(VkDevice device,
+                                                   const VkCommandPoolCreateInfo *pCreateInfo,
+                                                   const VkAllocationCallbacks *pAllocator,
+                                                   VkCommandPool *pCommandPool)
+{
+    struct fault_state *st = fault_state();
+    struct device_entry dev = { 0 };
+    VkResult res = VK_SUCCESS;
+    int call_num = 0;
+
+    if (copy_device(device, &dev) == 0) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    call_num = count_call(&st->pool_calls, &st->cfg.pool);
+    if (call_num != 0) {
+        poison_handle((void *)pCommandPool, sizeof(*pCommandPool));
+        log_injected("vkCreateCommandPool", call_num);
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    res = dev.next_create_pool(device, pCreateInfo, pAllocator, pCommandPool);
+    if (res == VK_SUCCESS) {
+        add_count(&st->live_pools, 1);
+        add_count(&st->sems_due, 1);
+    }
+    return res;
+}
+
+/* Forward vkDestroyCommandPool and count a destroyed pool. */
+static void VKAPI_CALL fault_DestroyCommandPool(VkDevice device, VkCommandPool commandPool,
+                                                const VkAllocationCallbacks *pAllocator)
+{
+    struct device_entry dev = { 0 };
+
+    if (copy_device(device, &dev) == 0) {
+        return;
+    }
+    if (commandPool != VK_NULL_HANDLE) {
+        add_count(&fault_state()->live_pools, -1);
+    }
+    dev.next_destroy_pool(device, commandPool, pAllocator);
+}
+
+/* Inject at semaphore sem of the execution pools, or count a created semaphore. */
+static VkResult VKAPI_CALL fault_CreateSemaphore(VkDevice device,
+                                                 const VkSemaphoreCreateInfo *pCreateInfo,
+                                                 const VkAllocationCallbacks *pAllocator,
+                                                 VkSemaphore *pSemaphore)
+{
+    struct fault_state *st = fault_state();
+    struct device_entry dev = { 0 };
+    VkResult res = VK_SUCCESS;
+    int call_num = 0;
+
+    if (copy_device(device, &dev) == 0) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    call_num = count_pool_sem();
+    if (call_num != 0) {
+        poison_handle((void *)pSemaphore, sizeof(*pSemaphore));
+        log_injected("vkCreateSemaphore", call_num);
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    res = dev.next_create_sem(device, pCreateInfo, pAllocator, pSemaphore);
+    if (res == VK_SUCCESS) {
+        add_count(&st->live_sems, 1);
+    }
+    return res;
+}
+
+/* Forward vkDestroySemaphore and count a destroyed semaphore. */
+static void VKAPI_CALL fault_DestroySemaphore(VkDevice device, VkSemaphore semaphore,
+                                              const VkAllocationCallbacks *pAllocator)
+{
+    struct device_entry dev = { 0 };
+
+    if (copy_device(device, &dev) == 0) {
+        return;
+    }
+    if (semaphore != VK_NULL_HANDLE) {
+        add_count(&fault_state()->live_sems, -1);
+    }
+    dev.next_destroy_sem(device, semaphore, pAllocator);
+}
+
+/* Count vkAllocateCommandBuffers calls and inject at alloc. */
+static VkResult VKAPI_CALL
+fault_AllocateCommandBuffers(VkDevice device, const VkCommandBufferAllocateInfo *pAllocateInfo,
+                             VkCommandBuffer *pCommandBuffers)
+{
+    struct fault_state *st = fault_state();
+    struct device_entry dev = { 0 };
+    int call_num = 0;
+
+    if (copy_device(device, &dev) == 0) {
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
+    call_num = count_call(&st->alloc_calls, &st->cfg.alloc);
+    if (call_num != 0) {
+        /* A failed call sets every returned handle to NULL. */
+        for (uint32_t i = 0; i < pAllocateInfo->commandBufferCount && i < MAX_CMD_INFOS; i++) {
+            pCommandBuffers[i] = VK_NULL_HANDLE;
+        }
+        log_injected("vkAllocateCommandBuffers", call_num);
+        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+    return dev.next_alloc(device, pAllocateInfo, pCommandBuffers);
+}
+
+/* Report the calls and the objects the application left behind, then destroy the device. */
+static void VKAPI_CALL fault_DestroyDevice(VkDevice device,
+                                           const VkAllocationCallbacks *pAllocator)
+{
+    struct fault_state *st = fault_state();
+    struct device_entry dev = { 0 };
+    struct fault_state seen = { 0 };
+
+    if (copy_device(device, &dev) == 0) {
+        return;
+    }
+    (void)pthread_mutex_lock(&st->mutex);
+    seen.alloc_calls = st->alloc_calls;
+    seen.pool_calls = st->pool_calls;
+    seen.sem_calls = st->sem_calls;
+    seen.live_pools = st->live_pools;
+    seen.live_sems = st->live_sems;
+    (void)pthread_mutex_unlock(&st->mutex);
+    log_count(seen.alloc_calls, "command buffer allocations");
+    log_count(seen.pool_calls, "command pool creations");
+    log_count(seen.sem_calls, "pool semaphore creations");
+    log_count(seen.live_pools, "command pools left");
+    log_count(seen.live_sems, "semaphores left");
+    dev.next_destroy_device(device, pAllocator);
+}
+
+/* Return the hook for pName when dev has the function downstream, else NULL. */
+static PFN_vkVoidFunction find_device_hook(const struct device_entry *dev, const char *pName)
 {
     struct device_hook {
         const char *name;
         PFN_vkVoidFunction hook;
         PFN_vkVoidFunction next;
     };
-    struct fault_state *st = fault_state();
-    const struct device_entry *found = NULL;
+    const struct device_hook hooks[DEVICE_HOOK_COUNT] = {
+        { "vkBeginCommandBuffer", (PFN_vkVoidFunction)fault_BeginCommandBuffer,
+          (PFN_vkVoidFunction)dev->next_begin, },
+        { "vkCmdDispatch", (PFN_vkVoidFunction)fault_CmdDispatch,
+          (PFN_vkVoidFunction)dev->next_dispatch, },
+        { "vkQueueSubmit2", (PFN_vkVoidFunction)fault_QueueSubmit2,
+          (PFN_vkVoidFunction)dev->next_submit2, },
+        { "vkQueueSubmit2KHR", (PFN_vkVoidFunction)fault_QueueSubmit2KHR,
+          (PFN_vkVoidFunction)dev->next_submit2_khr, },
+        { "vkCreateImageView", (PFN_vkVoidFunction)fault_CreateImageView,
+          (PFN_vkVoidFunction)dev->next_create_view, },
+        { "vkCreateCommandPool", (PFN_vkVoidFunction)fault_CreateCommandPool,
+          (PFN_vkVoidFunction)dev->next_create_pool, },
+        { "vkDestroyCommandPool", (PFN_vkVoidFunction)fault_DestroyCommandPool,
+          (PFN_vkVoidFunction)dev->next_destroy_pool, },
+        { "vkAllocateCommandBuffers", (PFN_vkVoidFunction)fault_AllocateCommandBuffers,
+          (PFN_vkVoidFunction)dev->next_alloc, },
+        { "vkCreateSemaphore", (PFN_vkVoidFunction)fault_CreateSemaphore,
+          (PFN_vkVoidFunction)dev->next_create_sem, },
+        { "vkDestroySemaphore", (PFN_vkVoidFunction)fault_DestroySemaphore,
+          (PFN_vkVoidFunction)dev->next_destroy_sem, },
+        { "vkDestroyDevice", (PFN_vkVoidFunction)fault_DestroyDevice,
+          (PFN_vkVoidFunction)dev->next_destroy_device, },
+    };
+
+    for (int i = 0; i < DEVICE_HOOK_COUNT; i++) {
+        if (strcmp(pName, hooks[i].name) == 0 && hooks[i].next != NULL) {
+            return hooks[i].hook;
+        }
+    }
+    return NULL;
+}
+
+/* Return intercepted device hooks when supported downstream, else chain down. */
+static PFN_vkVoidFunction VKAPI_CALL fault_GetDeviceProcAddr(VkDevice device, const char *pName)
+{
     struct device_entry dev = { 0 };
-    int known = 0;
+    PFN_vkVoidFunction hook = NULL;
 
     if (pName == NULL) {
         return NULL;
@@ -742,36 +1037,11 @@ static PFN_vkVoidFunction VKAPI_CALL fault_GetDeviceProcAddr(VkDevice device, co
     if (strcmp(pName, "vkGetDeviceProcAddr") == 0) {
         return (PFN_vkVoidFunction)fault_GetDeviceProcAddr;
     }
-    (void)pthread_mutex_lock(&st->mutex);
-    found = find_device(st, dispatch_key(device));
-    if (found != NULL) {
-        dev = *found;
-        known = 1;
-    }
-    (void)pthread_mutex_unlock(&st->mutex);
-    if (known == 0) {
+    if (copy_device(device, &dev) == 0) {
         return NULL;
     }
-    {
-        const struct device_hook hooks[DEVICE_HOOK_COUNT] = {
-            { "vkBeginCommandBuffer", (PFN_vkVoidFunction)fault_BeginCommandBuffer,
-              (PFN_vkVoidFunction)dev.next_begin, },
-            { "vkCmdDispatch", (PFN_vkVoidFunction)fault_CmdDispatch,
-              (PFN_vkVoidFunction)dev.next_dispatch, },
-            { "vkQueueSubmit2", (PFN_vkVoidFunction)fault_QueueSubmit2,
-              (PFN_vkVoidFunction)dev.next_submit2, },
-            { "vkQueueSubmit2KHR", (PFN_vkVoidFunction)fault_QueueSubmit2KHR,
-              (PFN_vkVoidFunction)dev.next_submit2_khr, },
-            { "vkCreateImageView", (PFN_vkVoidFunction)fault_CreateImageView,
-              (PFN_vkVoidFunction)dev.next_create_view, },
-        };
-        for (int i = 0; i < DEVICE_HOOK_COUNT; i++) {
-            if (strcmp(pName, hooks[i].name) == 0 && hooks[i].next != NULL) {
-                return hooks[i].hook;
-            }
-        }
-    }
-    return dev.next_gdpa(device, pName);
+    hook = find_device_hook(&dev, pName);
+    return hook != NULL ? hook : dev.next_gdpa(device, pName);
 }
 
 /* Return intercepted instance hooks or forward to the stored next resolver. */

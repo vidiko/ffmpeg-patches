@@ -262,7 +262,8 @@ jobs:
         # It then runs tests.test_hqdn3d_vulkan_fault (0023), which loads
         # tests/fixtures/vk_fault/vk_fault_layer.c as a Vulkan layer and
         # requires every injected failure to end FFmpeg within 30 seconds with
-        # a nonzero exit.
+        # a nonzero exit, and to leave no command pool or semaphore behind
+        # (0046).
         if: github.event.pull_request.draft != true && env.IN_SCOPE == 'true'
         run: |
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers

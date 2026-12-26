@@ -61,8 +61,12 @@ def git_listing(text: str) -> str:
 
 
 def require_all_counted(text: str, sections: list[FileChange]) -> None:
-    """Refuse added or deleted lines that Git skips because no hunk header covers them."""
+    """Refuse section headers and changed lines that Git skips without an error."""
     lines = text[text.index("\ndiff --git ") :].split("\n")
+    # Git 2.47 skips a header that another header follows; Git 2.98 refuses it.
+    starts = sum(line.startswith("diff --git ") for line in lines)
+    if starts != len(sections):
+        raise ValueError(f"{starts} 'diff --git' lines, but Git reads {len(sections)} sections")
     # A section with a hunk also has one '---' and one '+++' line.
     headers = sum(1 for change in sections if change.added or change.deleted)
     for mark, counted in (

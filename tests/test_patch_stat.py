@@ -7,9 +7,8 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-import unittest
+import unittest.mock
 from pathlib import Path
-from unittest import mock
 
 from scripts import patch_stat, series
 from tests.helpers import run_git
@@ -110,7 +109,6 @@ class SummaryTest(GitCase):
             ("\n line 5\n", "\nline 5\n"),
             ("\n line 5\n", "\n\\x\n line 5\n"),
             ("\n line 7\n", "\n line 7\n\n@@ -20 +20 @@\n-a\n+b\n"),
-            ("diff --git a/a.c b/a.c\n", "diff --git a/a.c b/a.c\n" * 2),
             ("\n--- a/a.c\n", "\njunk\n--- a/a.c\n"),
             ("\n--- a/a.c\n", "\n\n--- a/a.c\n"),
             (
@@ -125,10 +123,24 @@ class SummaryTest(GitCase):
         error = patch_stat.summary_error(text.replace("+++ b/a.c", "+++ b/z.c"))
         self.assertIn("the hunks give 'z.c | 2 +-'", error or "")
 
+    def test_repeated_section_header_is_refused(self) -> None:
+        """A header without a section fails, also with a Git that skips it."""
+        text = self.patch({"a.c": "x\n"})
+        header = "diff --git a/a.c b/a.c\n"
+        self.assertEqual(text.count(header), 1)
+        planted = text.replace(header, header * 2)
+        self.assertIsNotNone(patch_stat.summary_error(planted))
+        with unittest.mock.patch.object(
+            patch_stat, "git_listing", return_value=patch_stat.git_listing(text)
+        ):
+            self.assertIsNone(patch_stat.summary_error(text))
+            error = patch_stat.summary_error(planted)
+        self.assertEqual(error, "2 'diff --git' lines, but Git reads 1 sections")
+
     def test_missing_git_is_an_error_text(self) -> None:
         """Without Git the check reports an error instead of a traceback."""
         text = self.patch({"a.c": "x\n"})
-        with mock.patch.dict(os.environ, {"PATH": str(self.tree)}):
+        with unittest.mock.patch.dict(os.environ, {"PATH": str(self.tree)}):
             self.assertIn("git", patch_stat.summary_error(text) or "")
 
     def test_line_added_by_hand_needs_a_new_hunk_header(self) -> None:

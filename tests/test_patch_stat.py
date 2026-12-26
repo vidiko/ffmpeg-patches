@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts import patch_stat, series
 from tests.helpers import run_git
@@ -109,6 +111,12 @@ class SummaryTest(GitCase):
             ("\n line 5\n", "\n\\x\n line 5\n"),
             ("\n line 7\n", "\n line 7\n\n@@ -20 +20 @@\n-a\n+b\n"),
             ("diff --git a/a.c b/a.c\n", "diff --git a/a.c b/a.c\n" * 2),
+            ("\n--- a/a.c\n", "\njunk\n--- a/a.c\n"),
+            ("\n--- a/a.c\n", "\n\n--- a/a.c\n"),
+            (
+                "\ndiff --git a/a.c b/a.c\n",
+                "\ndiff --git a/b.c b/b.c\nindex 1234567..2345678 100644\ndiff --git a/a.c b/a.c\n",
+            ),
         ):
             with self.subTest(new=new):
                 self.assertEqual(text.count(old), 1)
@@ -116,6 +124,12 @@ class SummaryTest(GitCase):
                 self.assertIn("git apply cannot read the patch", error or "")
         error = patch_stat.summary_error(text.replace("+++ b/a.c", "+++ b/z.c"))
         self.assertIn("the hunks give 'z.c | 2 +-'", error or "")
+
+    def test_missing_git_is_an_error_text(self) -> None:
+        """Without Git the check reports an error instead of a traceback."""
+        text = self.patch({"a.c": "x\n"})
+        with mock.patch.dict(os.environ, {"PATH": str(self.tree)}):
+            self.assertIn("git", patch_stat.summary_error(text) or "")
 
     def test_line_added_by_hand_needs_a_new_hunk_header(self) -> None:
         """A changed hunk with a corrected summary fails until its header counts fit, as in Git."""

@@ -38,22 +38,26 @@ def git_listing(text: str) -> str:
     """Return the line counts and mode lines Git reads from a patch; refuse a corrupt one."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+    listing = ""
     # Below a repository Git would skip the files outside the current directory.
     with tempfile.TemporaryDirectory() as empty:
         env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(empty))
-        result = subprocess.run(  # nosec B603 B607 - fixed git argv; the patch goes to stdin.
-            ["git", "apply", "--numstat", "--summary", "--whitespace=nowarn", "-"],
-            cwd=os.path.realpath(empty),
-            env=env,
-            input=text.encode("utf-8", "replace"),
-            capture_output=True,
-            check=False,
-            timeout=GIT_TIMEOUT,
-        )
-    if result.returncode:
-        reason = result.stderr.decode("utf-8", "replace").strip()
-        raise ValueError(f"git apply cannot read the patch: {reason}")
-    return result.stdout.decode("utf-8", "replace").removesuffix("\n")
+        # Only --check finds sections without a change. Its status is 1 for the missing files.
+        for options, passing in ((["--check"], (0, 1)), (["--numstat", "--summary"], (0,))):
+            result = subprocess.run(  # nosec B603 B607 - fixed git argv; the patch goes to stdin.
+                ["git", "apply", *options, "--whitespace=nowarn", "-"],
+                cwd=os.path.realpath(empty),
+                env=env,
+                input=text.encode("utf-8", "replace"),
+                capture_output=True,
+                check=False,
+                timeout=GIT_TIMEOUT,
+            )
+            if result.returncode not in passing:
+                reason = result.stderr.decode("utf-8", "replace").strip()
+                raise ValueError(f"git apply cannot read the patch: {reason}")
+            listing = result.stdout.decode("utf-8", "replace").removesuffix("\n")
+    return listing
 
 
 def require_all_counted(text: str, sections: list[FileChange]) -> None:
@@ -74,7 +78,9 @@ def read_changes(text: str) -> tuple[list[FileChange], list[str]]:
     """Return the changes per file and the mode lines of a patch.
 
     Refuses renames, binary files and names Git puts in quotes: their summary
-    has another form, and no patch here has one.
+    has another form, and no patch here has one. When a file becomes a link and
+    its old text has the link target as a line, Git counts that line in neither
+    column; the counts here then differ and the patch is refused as well.
     """
     listing = git_listing(text)
     sections: list[FileChange] = []
@@ -172,7 +178,7 @@ def summary_error(text: str) -> str | None:
         return "no file summary between '---' and the first 'diff --git' line"
     try:
         expected = expected_summary(*read_changes(text))
-    except (ValueError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         return str(error)
     lines = found.group(1).split("\n")
     for have, want in zip(lines, expected, strict=False):

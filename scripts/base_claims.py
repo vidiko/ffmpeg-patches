@@ -689,14 +689,22 @@ def _plain_line(line: str, definitions: dict[str, str]) -> str:
     return MARKS.sub("", LINK_USE.sub(shown_text, LINK.sub(r"\1", line)))
 
 
+def _plain_line_records(plain: str) -> list[tuple[int, str | None]]:
+    """Collect the member records of one line whose marks are already removed."""
+    return [
+        claim
+        for sentence in _split_claim_sentences(plain)
+        for claim in _sentence_dependencies(sentence)
+    ]
+
+
 def _dependency_records(text: str) -> list[tuple[int, str | None]]:
     """Collect bounded member records with marks removed, rejecting ambiguous lists."""
     definitions = _link_definitions(text)
     records = [
         claim
         for line in _claim_lines(text)
-        for sentence in _split_claim_sentences(_plain_line(line, definitions))
-        for claim in _sentence_dependencies(sentence)
+        for claim in _plain_line_records(_plain_line(line, definitions))
     ]
     _check_dependency_count(records)
     return records
@@ -770,10 +778,10 @@ def _blank_wrong_members(
     return DEPENDENCY_MEMBER.sub(blanked, text), wrong
 
 
-def _claims_or_none(line: str) -> list[tuple[int, str]] | None:
-    """Return the claims of a line, or None when they are ambiguous."""
+def _claims_or_none(plain: str) -> list[tuple[int, str]] | None:
+    """Return the claims of a line without marks, or None when they are ambiguous."""
     try:
-        return find_dependency_claims(line)
+        return [(number, head) for number, head in _plain_line_records(plain) if head is not None]
     except ValueError:
         return None
 
@@ -788,7 +796,7 @@ def _check_claim_links(targets: list[tuple[str, str]], repository: str | None) -
         unmarked = {MARKS.sub("", key): definitions[key] for key in reversed(definitions)}
         for line in _claim_lines(text):
             blanked, wrong = _blank_wrong_members(MARKS.sub("", line), unmarked, repository)
-            claims = find_dependency_claims(_plain_line(line, definitions)) if wrong else []
+            claims = _claims_or_none(_plain_line(line, definitions)) if wrong else None
             if not claims or _claims_or_none(_plain_line(blanked, unmarked)) == claims:
                 continue
             claimed = {number for number, _ in claims}

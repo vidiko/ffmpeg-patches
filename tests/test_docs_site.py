@@ -163,6 +163,12 @@ class PagesTest(unittest.TestCase):
         workflow = yaml.safe_load(text)
         self.assertEqual(set(workflow["on"]), {"pull_request", "push", "merge_group"})
         self.assertEqual(workflow["on"]["push"], {"branches": ["main"]})
+        self.assertIsNone(workflow["on"]["merge_group"])
+        self.assertEqual(
+            workflow["on"]["pull_request"],
+            {"types": ["opened", "synchronize", "reopened", "ready_for_review"]},
+        )
+        self.assertEqual(workflow["jobs"]["deploy"]["needs"], "build")
         self.assertNotIn("continue-on-error", text)
         build = workflow["jobs"]["build"]
         self.assertEqual(build["name"], "docs (site build and links)")
@@ -173,6 +179,8 @@ class PagesTest(unittest.TestCase):
     def test_theme_loads_nothing_from_outside(self) -> None:
         """The theme fonts stay off and the site adds only its own stylesheet."""
         text = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+        # LINK_CHECK reads this folder; it passes without a page if the build writes elsewhere.
+        self.assertRegex(text, r"(?m)^site_dir: build-docs/ffmpeg-patches$")
         self.assertRegex(text, r"(?m)^  font: false$")
         self.assertRegex(text, r"(?m)^extra_css:\n  - stylesheets/site\.css\n\n")
         self.assertNotIn("extra_javascript", text)

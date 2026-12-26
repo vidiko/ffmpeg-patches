@@ -27,7 +27,7 @@ The checkout in `ffmpeg` now holds one commit per patch. Configure and build it 
 | :--- | :--- |
 | `applied` | The patch is in the tree. |
 | `conflict` | The patch did not apply. The run stops there, unless you gave `--keep-going`. |
-| `upstream` | Its added lines are already in the tree, so FFmpeg has the fix. On the pinned release this is an error. |
+| `upstream` | The patch does not apply because its added lines are already in the tree, so FFmpeg has the fix. On the pinned release this is an error. |
 | `not-tried` | An earlier patch conflicted, so this one was not attempted. |
 
 Your own git configuration does not affect the run.

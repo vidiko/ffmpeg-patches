@@ -52,7 +52,8 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2000-2026 the FFmpeg developers", "2003 Daniel Moreno", "2010 Baptiste Coudurier", "2012 Loren Merritt", "2026 Lusoris"]
 SPDX-License-Identifier = "LGPL-2.1-or-later AND GPL-2.0-or-later"
 
-# Fonts of the documentation site, stored unchanged with their licence texts.
+# Fonts of the documentation site: subsets of the upstream releases, as each
+# vendor.json records, with the unchanged licence texts.
 [[annotations]]
 path = ["docs/assets/fonts/inter/*.woff2", "docs/assets/fonts/inter/LICENSE.txt"]
 precedence = "override"

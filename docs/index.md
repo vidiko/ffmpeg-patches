@@ -11,7 +11,7 @@ hide:
 <div class="vx-hero" markdown>
 <div class="vx-hero__intro" markdown>
 
-# FFmpeg fixes, kept in one place
+# Shared FFmpeg fixes for VMAFx and Pelorus
 
 ffmpeg-patches holds the FFmpeg fixes that two video projects, VMAFx and Pelorus, both need. If you build FFmpeg for either of them, apply these patches first. You can also use them for your own FFmpeg build.
 
@@ -34,6 +34,10 @@ python3 scripts/series.py apply --expect-base ffmpeg
 
 </div>
 </div>
+
+You need `git`, Python 3.11 or newer, and bash or zsh. The last command prints one line for each patch, starting with `applied`. The folder `ffmpeg` then holds the patched source.
+
+Both projects build on these patches today, but there is no version 1.0 yet, so the set can still change between releases.
 
 ## Start here
 

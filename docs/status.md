@@ -20,13 +20,13 @@ The site build counts these from the metadata files, so the numbers match the co
 
 ## What comes next
 
-Open work is planned in [milestones](https://github.com/vidiko/ffmpeg-patches/milestones). Version 1.0 follows once both projects take the series from a release.
+Open work is planned in [milestones](https://github.com/vidiko/ffmpeg-patches/milestones). Both projects already build on a tagged release of the series. Version 1.0 has no date yet.
 
 ## Version numbers
 
 Versions follow [Semantic Versioning](https://semver.org/):
 
-- **`v0.MINOR.PATCH`** while VMAFx and Pelorus adopt the series. MINOR moves when the FFmpeg base moves or a patch is added or dropped. PATCH moves for metadata or tooling.
-- **`v1.0.0`** once both consume it. From then on MAJOR moves with the FFmpeg base, because consumers then rebase their own patches. MINOR moves when a patch is added or dropped, PATCH for metadata or tooling.
+- **`v0.MINOR.PATCH`** is the present scheme. MINOR moves when the FFmpeg base moves or a patch is added or dropped. PATCH moves for metadata or tooling.
+- **From `v1.0.0` on**, MAJOR moves with the FFmpeg base, because consumers then rebase their own patches. MINOR moves when a patch is added or dropped, PATCH for metadata or tooling.
 
 [Use a release](guides/use-a-release.md) shows the files of a release and how to check them.

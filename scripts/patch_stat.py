@@ -17,6 +17,7 @@ WIDTH = 72
 HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 DIFF_RE = re.compile(r"^diff --git a/(.+) b/\1$")
 MODE_RE = re.compile(r"^(new|deleted) file mode (\d+)$")
+MODE_CHANGE_RE = re.compile(r"^(old|new) mode (\d+)$")
 SUMMARY_RE = re.compile(r"\n---\n(.*?)\n\ndiff --git ", re.DOTALL)
 
 
@@ -47,6 +48,11 @@ def read_header(line: str, changes: list[FileChange]) -> None:
     elif changes and (match := MODE_RE.match(line)):
         word = "create" if match.group(1) == "new" else "delete"
         changes[-1].mode = f" {word} mode {match.group(2)} {changes[-1].name}"
+    elif changes and (match := MODE_CHANGE_RE.match(line)):
+        if match.group(1) == "old":
+            changes[-1].mode = f" mode change {match.group(2)} =>"
+        else:
+            changes[-1].mode += f" {match.group(2)} {changes[-1].name}"
 
 
 def read_changes(text: str) -> list[FileChange]:

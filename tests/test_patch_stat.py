@@ -61,6 +61,17 @@ class SummaryTest(GitCase):
         )
         self.assert_same({"one": "z"})
 
+    def test_mode_change_agrees_with_git(self) -> None:
+        """A mode change passes with and without changed lines; a stale one does not."""
+        self.assert_same({"run.sh": "a\n", "b.c": "b\n"})
+        (self.tree / "run.sh").chmod(0o755)
+        text = self.assert_same({"run.sh": "c\n", "b.c": "d\n"})
+        line = "\n mode change 100644 => 100755 run.sh"
+        self.assertEqual(text.count(line), 1)
+        self.assertIn("has 3 lines", patch_stat.summary_error(text.replace(line, "")) or "")
+        (self.tree / "run.sh").chmod(0o644)
+        self.assertIn(" run.sh | 0\n", self.assert_same({}))
+
     def test_graph_is_scaled_like_git(self) -> None:
         """Every mix of small and large changes gives the graph Git draws."""
         for added, deleted in ((1, 400), (400, 1), (57, 0), (58, 3), (300, 299), (0, 90)):
@@ -103,10 +114,10 @@ class SeriesCheckTest(unittest.TestCase):
     """The check of the series, which the push gate and CI run, uses it."""
 
     def test_stale_summary_fails_the_series_check(self) -> None:
-        """One dropped sign in the summary of a real patch is a finding."""
+        """A wrong file name in the summary of a real patch is a finding."""
         source = sorted((series.ROOT / "patches").glob("*.patch"))[0]
         text = source.read_text(encoding="utf-8")
-        planted = text.replace("+--\n", "+-\n", 1)
+        planted = text.replace("\n---\n ", "\n---\n x", 1)
         self.assertNotEqual(planted, text)
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / source.name

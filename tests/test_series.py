@@ -21,7 +21,7 @@ from datetime import date
 from importlib import import_module
 from pathlib import Path
 
-from scripts import release_guard, series
+from scripts import patch_stat, release_guard, series
 from tests.helpers import init_upstream, run_git
 from tests.make_env import make_environment
 
@@ -413,6 +413,27 @@ class ScopeTest(unittest.TestCase):
         self.assertIn(".github/workflows/series.yml", summary)
 
 
+def edit_hunk(path: Path, old: str, new: str) -> None:
+    """Replace lines of a hunk, then correct its line counts and the file summary."""
+    text = path.read_text(encoding="utf-8")
+    before, found, after = text.partition(old)
+    start = before.rindex("\n@@ ") + 1
+    counts = re.match(r"@@ -(\d+),(\d+) \+(\d+),(\d+) @@", before[start:])
+    if not found or counts is None:
+        raise ValueError(f"{path.name}: no hunk with {old!r}")
+    sizes = [int(counts.group(2)), int(counts.group(4))]
+    for lines, sign in ((old, -1), (new, 1)):
+        for line in lines.split("\n"):
+            sizes[0] += sign * (line[0] != "+")
+            sizes[1] += sign * (line[0] != "-")
+    header = f"@@ -{counts.group(1)},{sizes[0]} +{counts.group(3)},{sizes[1]} @@"
+    text = before[:start] + header + before[start + counts.end() :] + new + after
+    summary = "\n".join(patch_stat.expected_summary(patch_stat.read_changes(text)))
+    message, _, rest = text.partition("\n---\n")
+    diff = rest[rest.index("\n\ndiff --git ") :]
+    path.write_text(f"{message}\n---\n{summary}{diff}", encoding="utf-8")
+
+
 class CheckTest(SeriesTestCase):
     def test_valid_series_passes(self) -> None:
         findings = series.check(self.fx.root)
@@ -525,68 +546,40 @@ class CheckTest(SeriesTestCase):
 
     def test_added_spliced_ssize_t_fails(self) -> None:
         """A spliced ssize_t is refused once, citing its first physical line."""
-        path = self.fx.patch(1)
         first_line = "ssize_\\"
-        path.write_text(
-            path.read_text(encoding="utf-8").replace("+int line_5 = 50;", f"+{first_line}\n+t n;"),
-            encoding="utf-8",
-        )
+        edit_hunk(self.fx.patch(1), "+int line_5 = 50;", f"+{first_line}\n+t n;")
         findings = series.check(self.fx.root)
         self.assertEqual(len(findings.errors), 1)
         self.assert_error(findings, f"lib.c: added line {first_line!r}: POSIX type; MSVC lacks it")
 
     def test_added_spliced_ssize_t_across_removed_line_fails(self) -> None:
         """Removed lines do not interrupt a new-file ssize_t continuation."""
-        path = self.fx.patch(1)
         first_line = "ssize_\\"
-        path.write_text(
-            path.read_text(encoding="utf-8").replace(
-                "+int line_5 = 50;", f"+{first_line}\n-int old;\n+t n;"
-            ),
-            encoding="utf-8",
-        )
+        edit_hunk(self.fx.patch(1), "+int line_5 = 50;", f"+{first_line}\n-int old;\n+t n;")
         findings = series.check(self.fx.root)
         self.assertEqual(len(findings.errors), 1)
         self.assert_error(findings, f"lib.c: added line {first_line!r}: POSIX type; MSVC lacks it")
 
     def test_added_spliced_ssize_t_from_context_fails(self) -> None:
         """An added continuation is refused and cited after a context prefix."""
-        path = self.fx.patch(1)
-        path.write_text(
-            path.read_text(encoding="utf-8").replace("+int line_5 = 50;", " ssize_\\\n+t n;"),
-            encoding="utf-8",
-        )
+        edit_hunk(self.fx.patch(1), "+int line_5 = 50;", " ssize_\\\n+t n;")
         findings = series.check(self.fx.root)
         self.assertEqual(len(findings.errors), 1)
         self.assert_error(findings, "lib.c: added line 't n;': POSIX type; MSVC lacks it")
 
     def test_context_spliced_ssize_t_passes(self) -> None:
         """A continuation containing only context lines stays pre-existing."""
-        path = self.fx.patch(1)
-        path.write_text(
-            path.read_text(encoding="utf-8").replace("+int line_5 = 50;", " ssize_\\\n t n;"),
-            encoding="utf-8",
-        )
+        edit_hunk(self.fx.patch(1), "+int line_5 = 50;", " ssize_\\\n t n;")
         self.assertEqual(series.check(self.fx.root).errors, [])
 
     def test_added_spliced_non_ssize_t_across_removed_line_passes(self) -> None:
         """Skipping removed lines still requires the exact ssize_t token."""
-        path = self.fx.patch(1)
-        path.write_text(
-            path.read_text(encoding="utf-8").replace(
-                "+int line_5 = 50;", "+ssize_\\\n-int old;\n+x n;"
-            ),
-            encoding="utf-8",
-        )
+        edit_hunk(self.fx.patch(1), "+int line_5 = 50;", "+ssize_\\\n-int old;\n+x n;")
         self.assertEqual(series.check(self.fx.root).errors, [])
 
     def test_added_spliced_non_ssize_t_passes(self) -> None:
         """Splicing a different identifier does not create an ssize_t finding."""
-        path = self.fx.patch(1)
-        path.write_text(
-            path.read_text(encoding="utf-8").replace("+int line_5 = 50;", "+ssize_\\\n+total n;"),
-            encoding="utf-8",
-        )
+        edit_hunk(self.fx.patch(1), "+int line_5 = 50;", "+ssize_\\\n+total n;")
         self.assertEqual(series.check(self.fx.root).errors, [])
 
     def test_added_ssize_t_in_block_comment_passes(self) -> None:
@@ -622,12 +615,10 @@ class CheckTest(SeriesTestCase):
 
     def test_added_ssize_t_in_multiline_block_comment_passes(self) -> None:
         """An added ssize_t on the second line of a block comment is ignored."""
-        path = self.fx.patch(1)
-        path.write_text(
-            path.read_text(encoding="utf-8").replace(
-                "+int line_5 = 50;", "+/* comment starts\n+ * ssize_t is unavailable */"
-            ),
-            encoding="utf-8",
+        edit_hunk(
+            self.fx.patch(1),
+            "+int line_5 = 50;",
+            "+/* comment starts\n+ * ssize_t is unavailable */",
         )
         self.assertEqual(series.check(self.fx.root).errors, [])
 

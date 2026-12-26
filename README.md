@@ -466,7 +466,8 @@ A tag `vX.Y.Z` publishes a release; `vX.Y.Z-rc.N` publishes a prerelease.
 `release-build.yml` builds and signs these files:
 
 - `ffmpeg-patches-<tag>.tar.gz`: `make dist` output, the series as committed,
-  with `scripts/series.py`; the same commit always gives the same bytes
+  with `scripts/series.py` and the modules it imports; the same commit always
+  gives the same bytes
 - `ffmpeg-patches-<tag>.spdx.json`: SPDX SBOM of the tarball
 - `ffmpeg-patches-<tag>.provenance.sigstore.json`: SLSA build provenance,
   signed by the reusable workflow's identity

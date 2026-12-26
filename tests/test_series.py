@@ -2712,6 +2712,8 @@ DIST_FILES = (
     "series.txt",
     "patches",
     "scripts/series.py",
+    "scripts/forge_settings.py",
+    "scripts/patch_stat.py",
     "upstream-contributions.json",
     "LICENSE",
     "LICENSES",

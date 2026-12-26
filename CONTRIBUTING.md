@@ -97,6 +97,22 @@ files)` job prints the file count and the reason for each choice
 
 Pushes to `main` and release runs always run the full set.
 
+### Documentation site
+
+The site is built from `docs/` and `mkdocs.yml`. `scripts/docs_site.py` fills
+in the pinned release, the patch counts, the patch table and the contribution
+table from the series files, so those are never typed into a page. Build it
+with the tools pinned in `docs/requirements.txt`:
+
+```bash
+python3 -m venv build-docs/venv
+build-docs/venv/bin/pip install --require-hashes -r docs/requirements.txt
+build-docs/venv/bin/mkdocs build --strict
+```
+
+The `docs` workflow builds the site and checks its links on every pull
+request, and publishes it from `main`.
+
 ### Commit Messages
 
 We enforce Conventional Commits:

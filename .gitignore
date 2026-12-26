@@ -8,6 +8,8 @@ __pycache__/
 .venv/
 # Release tarballs from make dist
 /dist/
+# Documentation site from mkdocs build
+/build-docs/
 # Linked worktrees of local agent sessions
 /.claude/worktrees/
 

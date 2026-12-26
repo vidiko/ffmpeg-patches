@@ -787,14 +787,14 @@ class FillAndCheckCommandTest(unittest.TestCase):
         rows = json.loads(self.path.read_text(encoding="utf-8"))["contributions"]
         self.assertEqual(rows[0]["related"][0]["reason"], "same-files")
 
-    def test_readme_scoped_fill_command_parses_offline_with_eligible_rows(self) -> None:
+    def test_documented_scoped_fill_command_parses_offline_with_eligible_rows(self) -> None:
         """The complete dry-run example selects two real open or merged manifest rows."""
         root = Path(__file__).resolve().parent.parent
-        readme = (root / "README.md").read_text(encoding="utf-8")
+        page = (root / "docs/reference/contributions.md").read_text(encoding="utf-8")
         match = re.search(
             r"`((?:python3 scripts/upstream_links[.]py )?fill (?:--dry-run )?"
             r"--pull [0-9]+ --pull [0-9]+)`",
-            readme,
+            page,
         )
         self.assertIsNotNone(match, "missing complete scoped dry-run example")
         args = upstream_links.build_parser().parse_args(
@@ -812,10 +812,10 @@ class FillAndCheckCommandTest(unittest.TestCase):
     def test_docs_distinguish_network_operation_timeout_from_scan_budget(self) -> None:
         """Document the per-operation timeout separately from the elapsed scan bound."""
         root = Path(__file__).resolve().parent.parent
-        readme = (root / "README.md").read_text(encoding="utf-8")
-        self.assertIn("30-second timeout of each blocking network operation", readme)
-        self.assertNotIn("shared 30-second request deadline", readme)
-        self.assertIn("`SCAN_BUDGET_SECONDS` budget is 1800 seconds", readme)
+        page = (root / "docs/reference/contributions.md").read_text(encoding="utf-8")
+        self.assertIn("30-second timeout of each blocking network operation", page)
+        self.assertNotIn("shared 30-second request deadline", page)
+        self.assertIn("`SCAN_BUDGET_SECONDS` budget is 1800 seconds", page)
         self.assertIn("REQUEST_TIMEOUT", upstream_links.__doc__)
 
     def test_protocol_error_exits_two_for_fill_and_check(self) -> None:

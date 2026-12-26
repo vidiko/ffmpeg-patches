@@ -1,0 +1,123 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Documentation site, built and published by .github/workflows/docs.yml.
+# Build it here:  mkdocs build --strict   (tools: docs/requirements.txt)
+site_name: ffmpeg-patches
+site_url: https://vidiko.github.io/ffmpeg-patches/
+site_description: ffmpeg-patches holds the FFmpeg fixes that two video projects, VMAFx and Pelorus, both need.
+repo_url: https://github.com/vidiko/ffmpeg-patches
+repo_name: vidiko/ffmpeg-patches
+edit_uri: edit/main/docs/
+copyright: >-
+  Patches LGPL-2.1-or-later, some with GPL-2.0-or-later or MIT parts; tooling and documentation EUPL-1.2.
+  <a href="https://github.com/vidiko/ffmpeg-patches/blob/main/REUSE.toml">REUSE.toml</a>
+
+docs_dir: docs
+site_dir: build-docs/ffmpeg-patches
+
+exclude_docs: |
+  requirements.in
+  requirements.txt
+  vendor.json
+
+theme:
+  name: material
+  # Colours and fonts come from docs/stylesheets/site.css. `font: false` stops
+  # the theme from loading fonts from an outside host.
+  font: false
+  logo: assets/mark.svg
+  favicon: assets/mark.svg
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.tracking
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+  icon:
+    repo: fontawesome/brands/github
+
+extra_css:
+  - stylesheets/site.css
+
+plugins:
+  - search
+
+# Fills the patch list, the counts and the contribution table from the
+# repository's own records at build time.
+hooks:
+  - scripts/docs_site.py
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+# Any of these is a warning, and the build runs with --strict.
+validation:
+  nav:
+    omitted_files: warn
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    absolute_links: warn
+    unrecognized_links: warn
+
+nav:
+  - Home: index.md
+  - Get started: start.md
+  - Guides:
+      - How the series works: guides/how-it-works.md
+      - Use a release: guides/use-a-release.md
+      - Change a patch: guides/change-a-patch.md
+      - Prepare a pull request for FFmpeg: guides/submit-upstream.md
+      - Graph check: guides/graph-check.md
+      - Vulkan validation runs: guides/vulkan-validation.md
+      - Tone-map parity: guides/tone-map-parity.md
+  - Reference:
+      - Patches: reference/patches.md
+      - Repository layout: reference/repository.md
+      - Checks: reference/checks.md
+      - Upstream contributions: reference/upstream.md
+      - Contribution records: reference/contributions.md
+  - Status and roadmap: status.md
+  - Development:
+      - Contribute: development/index.md
+      - Decisions:
+          - adr/README.md
+          - One shared fix series: adr/0001-shared-fix-series.md
+          - Dolby Vision reshape and tone mapping: adr/0002-dovi-reshape-and-tone-mapping.md
+          - Peak detection follows libplacebo: adr/0003-peak-detection-follows-libplacebo.md
+          - hqdn3d on the GPU: adr/0004-hqdn3d-on-the-gpu.md
+          - Template: adr/0000-template.md
+      - Measurements:
+          - hqdn3d on the GPU, speed and quality: measurements/hqdn3d-gpu.md

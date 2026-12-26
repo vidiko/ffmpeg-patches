@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Builds the documentation site from docs/ and mkdocs.yml, checks its links,
+# and publishes it to GitHub Pages from main. A pull request builds and checks
+# the site without publishing it. The link check stays inside the site, so an
+# outside host that is down cannot fail it.
+name: docs
+
+'on':
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: docs (site build and links)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      LYCHEE_VERSION: 0.24.2
+      LYCHEE_SHA256: 1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a
+      NO_MKDOCS_2_WARNING: '1'
+    steps:
+      - name: Stop on a draft pull request
+        if: github.event.pull_request.draft == true
+        shell: bash
+        env:
+          TITLE: Gate not run on a draft
+          MESSAGE: >-
+            The gate did not run because the pull request is a draft.
+            It runs when the pull request is marked ready for review.
+        run: |
+          echo "::error title=$TITLE::$MESSAGE"
+          echo "$MESSAGE" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event.pull_request.draft != true
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-python
+        if: github.event.pull_request.draft != true
+      - name: Install the site tools from the hashed lock
+        if: github.event.pull_request.draft != true
+        run: python -m pip install --require-hashes -r docs/requirements.txt
+      - name: Install lychee at the pinned version and digest
+        if: github.event.pull_request.draft != true
+        run: |
+          archive="$RUNNER_TEMP/lychee.tar.gz"
+          curl -sSfL --max-time 300 -o "$archive" \
+            "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/lychee-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${LYCHEE_SHA256}  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/bin" --strip-components=1
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build the site
+        if: github.event.pull_request.draft != true
+        run: mkdocs build --strict
+      - name: Check the links between the pages
+        if: github.event.pull_request.draft != true
+        run: |
+          lychee --offline --include-fragments --index-files index.html \
+            --root-dir "$PWD/build-docs" 'build-docs/**/*.html'
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: github.event_name == 'push'
+        with:
+          path: build-docs/ffmpeg-patches
+
+  deploy:
+    name: docs (publish to GitHub Pages)
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish the site
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -194,6 +194,23 @@ class RecordTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot tell whether"):
             upstream_lint_fate_drop.drop_mode([f"run ffprobe -f lavfi color,find_rect=o{unread}"])
 
+    def test_word_after_a_valueless_probe_option_is_a_graph(self) -> None:
+        """After -f lavfi ffprobe reads the word behind -bitexact as its input graph."""
+        unread = "\ue000\ue003DURATION\ue001"
+        for options in ("-bitexact", "-show_frames -bitexact", "-of flat -hide_banner"):
+            with self.subTest(options=options):
+                command = f"run ffprobe -f lavfi {options} color,find_rect=o"
+                self.assertTrue(upstream_lint_fate_drop.drop_mode([f"{command}:drop=1"]))
+                self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
+                with self.assertRaisesRegex(ValueError, "cannot tell whether"):
+                    upstream_lint_fate_drop.drop_mode([command + unread])
+        for command in (
+            f"run ffprobe -f lavfi -show_entries {unread} color",
+            f"run ffprobe -f nut -bitexact {unread}",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
+
     def test_streams_are_judged_apart(self) -> None:
         """Two streams that each run without a gap do not make one gap together."""
         mixed = "".join(
@@ -215,6 +232,27 @@ class RecordTest(unittest.TestCase):
             for index, pts in ((0, 0), (1, 1), (0, 2), (1, 5))
         )
         self.assertEqual(upstream_lint_fate_drop.record_streams(sections), [[0, 2], [1, 5]])
+
+    def test_own_line_media_types_are_judged_apart(self) -> None:
+        """A media type on its own line keeps video and audio apart, inside and outside sections."""
+        rows = (("video", 0), ("video", 1), ("audio", 5))
+        section = "[FRAME]\nmedia_type={0}\npts={1}\n[SIDE_DATA]\nx=1\n[/SIDE_DATA]\n[/FRAME]\n"
+        for form in (section, "media_type={0}\npts={1}\n", "codec_type={0}\npts={1}\n"):
+            with self.subTest(form=form):
+                text = "".join(form.format(*row) for row in rows)
+                self.assertEqual(upstream_lint_fate_drop.record_streams(text), [])
+                single = "".join(form.format("video", pts) for _, pts in rows)
+                self.assertEqual(upstream_lint_fate_drop.record_streams(single), [[0, 1, 5]])
+
+    def test_own_line_stream_index_holds_until_the_next_media_type(self) -> None:
+        """Without sections the index names the pts after it, and not a later subtitle frame."""
+        text = "".join(
+            f"media_type={kind}\nstream_index={index}\npts={pts}\n"
+            for kind, index, pts in (("video", 0, 0), ("audio", 1, 3), ("video", 0, 1))
+        )
+        self.assertEqual(upstream_lint_fate_drop.record_streams(text), [[0, 1], [3]])
+        subtitle = f"{text}media_type=subtitle\npts=9\n"
+        self.assertEqual(upstream_lint_fate_drop.record_streams(subtitle), [[0, 1], [3]])
 
     def test_mixed_records_without_a_stream_are_no_evidence(self) -> None:
         """Records of two media types, or whose pts go back, name no single stream."""
@@ -373,6 +411,38 @@ class FateDropStepTest(unittest.TestCase):
         result = self.step(self.base, head)
         self.assertEqual(result.rc, 0, result.output)
         self.assertIn("no drop-mode FATE reference added or changed", result.output)
+
+    def test_reference_without_a_literal_command_is_named(self) -> None:
+        """A reference whose test has no literal CMD line is named, and the result stays rc 0."""
+        drop = f"framecrc {OBJECT}:discard=1\n"
+        for rule in (
+            f"fate-filter-find_rect-x: CMD := {drop}",
+            f"fate-filter-find_rect-%: CMD = {drop}",
+            f"$(TESTS): CMD = {drop}",
+            f"fate-other: CMD = {drop}fate-other: REF = {REF}x\n",
+        ):
+            with self.subTest(rule=rule):
+                self.write(MAK, METADATA + rule)
+                self.write(f"{REF}x", HEADER)
+                result = self.step(self.base, self.commit("fate/filter-video: add a test"))
+                self.assertEqual(result.rc, 0, result.output)
+                lines = result.output.splitlines()
+                self.assertIn(
+                    "not judged, no literal CMD read: fate-filter-find_rect-x", lines, result.output
+                )
+
+    def test_only_unjudged_references_are_named(self) -> None:
+        """Beside judged tests the step names only the references it did not judge, sorted."""
+        note = "not judged, no literal CMD read: "
+        head = self.pulled(PADDED, probe_ref(0, 1))
+        self.assertNotIn(note, self.step(self.base, head).output)
+        for name in ("z", "a"):
+            self.write(f"{REF}{name}", HEADER)
+        result = self.step(self.base, self.commit("fate/filter-video: add two references"))
+        self.assertEqual(result.rc, 1, result.output)
+        self.assertIn(
+            f"{note}fate-filter-find_rect-a, fate-filter-find_rect-z", result.output.splitlines()
+        )
 
     def test_reference_over_the_record_bound_is_rc_2(self) -> None:
         """A drop-mode reference over the bound, gap after the bound, is an rc 2 limit error."""

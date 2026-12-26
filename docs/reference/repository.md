@@ -8,6 +8,8 @@
 | `patches/NNNN-slug.toml` | Its metadata: status, upstream link, consumers, origin |
 | `upstream-contributions.json` | Upstream pull-request records and states; source of the contributions table |
 | `scripts/series.py` | `check`, `apply`, `export`, the `coverage` and `warnings` gates, the `contributions` table and release `notes` |
+| `docs/`, `mkdocs.yml` | Pages, styles and settings of the documentation site |
+| `scripts/docs_site.py` | Fills the tables of the site from the series' records |
 | `scripts/upstream_drift.py` | Compares `upstream-contributions.json` with the FFmpeg forge |
 | `scripts/upstream_conflicts.py` | Lists your open forge pulls with merge conflicts or no open manifest row |
 | `scripts/upstream_links.py` | Fills linked upstream issues and related pulls, and checks open pulls for overlaps |

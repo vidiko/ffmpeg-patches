@@ -24,7 +24,7 @@ LINK_CHECK = (
     "lychee --offline --include-fragments --index-files index.html "
     "--root-dir \"$PWD/build-docs\" 'build-docs/**/*.html'"
 )
-PATCH = "From: A <a@example.org>\nSubject: [PATCH] avfilter/x: use a*b | c\n\n---\n"
+PATCH = "From: A <a@example.org>\nSubject: [PATCH] avfilter/x: use a*b | c <d> [e] `f`\n\n---\n"
 
 
 def make_series(root: Path, status: str = "unsubmitted") -> None:
@@ -79,9 +79,16 @@ class HookTest(unittest.TestCase):
         self.assertEqual(
             row,
             "| [0001](https://github.com/vidiko/ffmpeg-patches/blob/main/patches/0001-x.patch)"
-            r" | avfilter/x: use a\*b \| c | [submitted](https://example.org/pulls/1)"
+            r" | avfilter/x: use a\*b \| c \<d\> \[e\] \`f\` | [submitted](https://example.org/pulls/1)"
             " | vmafx, pelorus |",
         )
+
+    def test_incomplete_base_stops_the_build(self) -> None:
+        """A base.env without the commit raises instead of giving half a sentence."""
+        make_series(self.root)
+        (self.root / "base.env").write_text(BASE.partition("FFMPEG_COMMIT")[0], encoding="utf-8")
+        with self.assertRaisesRegex(series.SeriesError, "FFMPEG_COMMIT"):
+            docs_site.fill("<!-- series:base -->", self.root)
 
     def test_unknown_marker_stops_the_build(self) -> None:
         """A misspelt marker is an error, not a comment that vanishes from the page."""
@@ -138,7 +145,9 @@ class PagesTest(unittest.TestCase):
         self.assertNotRegex(css, r"@import|url\(\s*['\"]?(?:https?:)?//")
         for page in sorted((ROOT / "docs").rglob("*.md")):
             text = page.read_text(encoding="utf-8")
-            self.assertNotRegex(text, r"<script|!\[[^\]]*\]\(https?:|\bsrc=\"https?:", page.name)
+            self.assertNotRegex(
+                text, r"<script|<link|!\[[^\]]*\]\(https?:|\bsrc=\"https?:", page.name
+            )
 
     def test_site_build_runs_the_hook(self) -> None:
         """mkdocs.yml names the hook, without which the tables stay empty."""
@@ -175,6 +184,10 @@ class PagesTest(unittest.TestCase):
         self.assertNotIn("if", build)
         for step in build["steps"][1:-1]:
             self.assertEqual(step["if"], "github.event.pull_request.draft != true", step)
+        upload = build["steps"][-1]
+        self.assertEqual(upload["if"], "github.event_name == 'push'")
+        self.assertEqual(upload["with"], {"path": "build-docs/ffmpeg-patches"})
+        self.assertIn('echo "${LYCHEE_SHA256}  $archive" | sha256sum -c -', text)
 
     def test_theme_loads_nothing_from_outside(self) -> None:
         """The theme fonts stay off and the site adds only its own stylesheet."""

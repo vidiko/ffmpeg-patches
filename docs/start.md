@@ -2,7 +2,7 @@
 
 This page patches an FFmpeg checkout with the series. The repository ships patches only, so building FFmpeg stays your own step.
 
-You need `git`, a POSIX shell and Python 3.11 or newer. Applying the series needs no Python package.
+You need `git`, bash or zsh and Python 3.11 or newer. Applying the series needs no Python package.
 
 ## Apply the series
 

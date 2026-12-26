@@ -84,7 +84,7 @@ Sponsor on [GitHub Sponsors](https://github.com/sponsors/lusoris), any amount; n
 
 The series is in use before version 1.0. A check applies the patch stacks of both projects on top of it for every pull request.
 
-Not covered yet: `hqdn3d_cuda` is compared with the CPU filter only where an NVIDIA card is present, and the output of the Metal filters is not compared at all. [Status and roadmap](docs/status.md) has the patch counts, the plan and the version rules.
+Not covered yet: `hqdn3d_cuda` is compared with the CPU filter only where an NVIDIA card is present, and the output of the Metal filters is not compared at all. [Status and roadmap](https://vidiko.github.io/ffmpeg-patches/status/) has the patch counts, the plan and the version rules.
 
 [Releases](https://github.com/vidiko/ffmpeg-patches/releases) carry a signed archive, a bill of materials and build provenance.
 
@@ -172,7 +172,7 @@ State read from the FFmpeg forge on 2026-12-23.
 
 </details>
 
-[Upstream contributions](docs/reference/upstream.md) shows the same table on the site.
+The site shows the same table under [Upstream contributions](https://vidiko.github.io/ffmpeg-patches/reference/upstream/).
 
 ### Licence
 

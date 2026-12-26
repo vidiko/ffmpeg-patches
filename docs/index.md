@@ -82,7 +82,7 @@ Both projects build on these patches today, but there is no version 1.0 yet, so 
 
 -   [Status and roadmap](status.md)
 
-    How many fixes FFmpeg has taken, and what comes next.
+    How far each fix is on its way into FFmpeg, and what comes next.
 
 -   [Upstream contributions](reference/upstream.md)
 

@@ -38,7 +38,7 @@ The archives of `v0.7.0`, `v0.8.0-rc.1` and `v0.8.0-rc.2` lack modules that `scr
 
 | File | Content |
 | :--- | :--- |
-| `ffmpeg-patches-<tag>.tar.gz` | The series as committed, with `scripts/series.py` and the modules it imports. The same commit always gives the same bytes. |
+| `ffmpeg-patches-<tag>.tar.gz` | The series as committed, with `scripts/series.py` and, except in the three releases named above, the modules it imports. The same commit always gives the same bytes. |
 | `ffmpeg-patches-<tag>.spdx.json` | SPDX bill of materials of the archive |
 | `ffmpeg-patches-<tag>.provenance.sigstore.json` | SLSA build provenance, signed by the build workflow |
 | `SHA256SUMS`, `SHA256SUMS.sigstore.json` | Checksums and their cosign signature |

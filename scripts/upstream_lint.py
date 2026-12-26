@@ -316,7 +316,7 @@ import subprocess  # nosec B404 - explicit argv, process-group cleanup, bounded 
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -1848,6 +1848,14 @@ def _fate_refs(tree: Path, base: str, head: str) -> Step:
     return Step("fate-refs", int(bool(found)), "\n".join([*found, summary]))
 
 
+def _fate_not_judged(reason: str, targets: Iterable[str]) -> list[str]:
+    """Return one line naming the targets, or none; no name can add a line or an entry."""
+    names = [
+        shlex.quote(target.encode("unicode_escape").decode("ascii")) for target in sorted(targets)
+    ]
+    return [f"not judged, {reason}: {', '.join(names)}"] if names else []
+
+
 def _fate_drop(tree: Path, base: str, head: str) -> Step:
     """Flag changed drop-mode FATE references that never keep a frame after a drop."""
     prefix = "tests/ref/fate/"
@@ -1857,8 +1865,13 @@ def _fate_drop(tree: Path, base: str, head: str) -> Step:
     makefiles = _fate_makefiles(tree, head) if names else {}
     commands = _fate_expanded_commands(_fate_read_files(makefiles), targets)
     drops = _fate_drop_tests(names, commands)
-    unread = ", ".join(sorted(target for target in targets if target not in commands))
-    notes = [f"not judged, no literal CMD read: {unread}"] if unread else []
+    retyped = _changed_paths(tree, base, head, f"{prefix}*", status="T")
+    notes = [
+        *_fate_not_judged("no literal CMD read", set(targets) - set(commands)),
+        *_fate_not_judged(
+            "file type changed", (f"fate-{path.removeprefix(prefix)}" for path in retyped)
+        ),
+    ]
     if not drops:
         text = "no drop-mode FATE reference added or changed"
         return Step("fate-drop", 0, "\n".join([*notes, text]))

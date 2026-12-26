@@ -25,6 +25,15 @@ alone cannot satisfy decoding. Templates are reported without expansion,
 macro argument transforms such as `$(2:%=%_DECODER)` are not expanded,
 multi-file variables are reported unresolved, and audio PCM decoders are not checked.
 
+The fate-refs step fails when a commit adds or empties a tests/ref/fate file whose CMD can
+exit 0 after an error (ffprobe, or ffmpeg to the null muxer). It reads one literal
+`fate-x: CMD = text` line and never expands a variable; it accepts a test program run by
+path with plain arguments, and one command ending in `; test $$? -eq N` (N not 0) or `-ne 0`
+whose first word is a function tests/fate-run.sh defines at the head, or a program path (no
+`!`, grouping or shell builtin such as exec or exit; without fate-run.sh only paths). Any
+other line that can set CMD or a harness variable, or a test with no literal CMD line, is
+reported. A mode change of an already empty reference is skipped.
+
 The regression-test step fails when a commit whose subject or body, outside its
 Signed-off-by lines, says fix, fixes or fixed or names a defect (bug,
 regression, misalignment, crash, overflow, overread, leak, wrong, incorrect,
@@ -299,6 +308,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.process_group import kill_process_group  # noqa: E402
+from scripts.upstream_lint_fate_refs import fate_functions as _fate_functions  # noqa: E402
+from scripts.upstream_lint_fate_refs import findings as _fate_ref_findings  # noqa: E402
 
 PRE_COMMIT = "pre-commit"
 ALLOWED_EXECUTABLES = frozenset({"git", "pre-commit", "bash"})
@@ -928,16 +939,14 @@ def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]
     return findings, reports
 
 
-def _changed_paths(
-    tree: Path, base: str, head: str, *patterns: str, added_or_modified: bool = False
-) -> list[str]:
+def _changed_paths(tree: Path, base: str, head: str, *patterns: str, status: str = "") -> list[str]:
     names = _git(
         tree,
         "diff",
         "--no-ext-diff",
         "--no-textconv",
         "--no-renames",
-        *(["--diff-filter=AM"] if added_or_modified else []),
+        *([f"--diff-filter={status}"] if status else []),
         "--name-only",
         "-z",
         base,
@@ -953,7 +962,7 @@ def _changed_paths(
 
 def _mechanical(tree: Path, base: str, head: str) -> Step:
     """Check added C and header lines against mechanical formatting rules."""
-    names = _changed_paths(tree, base, head, "*.c", "*.h", added_or_modified=True)
+    names = _changed_paths(tree, base, head, "*.c", "*.h", status="AM")
     findings, reports = 0, []
     for name in names:
         patch = _git(tree, *DIFF_COMMON, "-U0", base, head, "--", name)
@@ -1629,7 +1638,7 @@ def _fate_deps(tree: Path, base: str, head: str) -> Step:
     """Check changed FATE files with lazily loaded head filter and macro catalogs."""
     report, sources, macros, rc = FateReport(), None, None, 0
     try:
-        names = _changed_paths(tree, base, head, "tests/fate/*.mak", added_or_modified=True)
+        names = _changed_paths(tree, base, head, "tests/fate/*.mak", status="AM")
         existing = set(
             _git(tree, "ls-tree", "-r", "--name-only", base, "--", "tests/fate").splitlines()
         )
@@ -1655,6 +1664,43 @@ def _fate_deps(tree: Path, base: str, head: str) -> Step:
         rc = 2
         report.lines.append(str(error))
     return _fate_summary(report, rc)
+
+
+def _fate_makefiles(tree: Path, head: str) -> dict[str, str]:
+    """Map every makefile below tests at head to its text; tests/Makefile includes them all."""
+    listing = _git(tree, "ls-tree", "-r", "--name-only", "-z", head, "--", "tests")
+    names = [
+        path
+        for path in listing.split("\0")
+        if path.endswith(".mak") or PurePosixPath(path).name == "Makefile"
+    ]
+    return {name: _git(tree, "show", f"{head}:{name}") for name in names}
+
+
+def _fate_run_functions(tree: Path, head: str) -> frozenset[str]:
+    """Return the functions tests/fate-run.sh defines at head, none when it is absent."""
+    if not _git(tree, "ls-tree", "--name-only", head, "--", "tests/fate-run.sh").strip():
+        return frozenset()
+    return _fate_functions(_git(tree, "show", f"{head}:tests/fate-run.sh"))
+
+
+def _fate_refs(tree: Path, base: str, head: str) -> Step:
+    """Flag added or emptied FATE references whose command can pass after an error."""
+    prefix = "tests/ref/fate/"
+    # T is a changed file type, such as a symlink replaced by an empty file.
+    changed = _changed_paths(tree, base, head, f"{prefix}*", status="AMT")
+    empty = []
+    for path in changed:
+        if _git(tree, "cat-file", "-s", f"{head}:{path}").strip() != "0":
+            continue
+        # A path already empty at base changed only in mode.
+        if _git(tree, "ls-tree", "-l", base, "--", path).split()[3:4] != ["0"]:
+            empty.append(path.removeprefix(prefix))
+    if not empty:
+        return Step("fate-refs", 0, "no empty FATE reference added or changed")
+    found = _fate_ref_findings(empty, _fate_makefiles(tree, head), _fate_run_functions(tree, head))
+    summary = f"{len(empty)} empty reference(s) checked, {len(found)} finding(s)"
+    return Step("fate-refs", int(bool(found)), "\n".join([*found, summary]))
 
 
 def is_test_path(name: str) -> bool:
@@ -3741,6 +3787,7 @@ def _checks(tree: Path, base: str, head: str, waivers: Waivers) -> list[Step]:
             _collect("patcheck", lambda: _patcheck(tree, base, head, scratch)),
             _collect("developer.texi", lambda: _mechanical(tree, base, head)),
             _collect("fate-deps", lambda: _fate_deps(tree, base, head)),
+            _collect("fate-refs", lambda: _fate_refs(tree, base, head)),
             _collect(
                 "regression-test", lambda: _regression_test(tree, base, head, waivers.no_test)
             ),

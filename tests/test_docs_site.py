@@ -114,6 +114,32 @@ class HookTest(unittest.TestCase):
                 with self.subTest(line=line), self.assertRaisesRegex(series.SeriesError, name):
                     docs_site.fill(line, self.root)
 
+    def test_almost_a_marker_stops_the_build(self) -> None:
+        """A marker with a space or without its colon is refused too."""
+        for line in ("<!-- series: patches -->", "<!-- seriespatches -->", "<!-- series -->"):
+            with self.subTest(line=line), self.assertRaisesRegex(series.SeriesError, "unknown"):
+                docs_site.fill(line, self.root)
+
+    def test_patches_keep_the_series_order(self) -> None:
+        """The table follows series.txt, not the file names."""
+        make_series(self.root)
+        for suffix in ("patch", "toml"):
+            source = self.root / f"patches/0001-x.{suffix}"
+            (self.root / f"patches/0000-y.{suffix}").write_bytes(source.read_bytes())
+        (self.root / "series.txt").write_text("0001-x.patch\n0000-y.patch\n", encoding="utf-8")
+        with unittest.mock.patch.object(
+            series, "read_series", return_value=["0001-x.patch", "0000-y.patch"]
+        ):
+            rows = docs_site.fill("<!-- series:patches -->", self.root).splitlines()[-2:]
+        self.assertIn("0001-x.patch", rows[0])
+        self.assertIn("0000-y.patch", rows[1])
+
+    def test_unreadable_contributions_stop_the_build(self) -> None:
+        """A broken record file raises its reason."""
+        (self.root / "upstream-contributions.json").write_text("{", encoding="utf-8")
+        with self.assertRaisesRegex(series.SeriesError, "invalid JSON"):
+            docs_site.fill("<!-- series:contributions -->", self.root)
+
     def test_marker_spacing_does_not_matter(self) -> None:
         """A known marker is filled whatever the space around it."""
         make_series(self.root)
@@ -182,6 +208,7 @@ class PagesTest(unittest.TestCase):
         self.assertEqual(len(gated), 1)
         steps = gated[0].replace("\\\n", " ").strip().split("\n")
         self.assertTrue(all(step.endswith("&&") for step in steps[:-1]), steps)
+        self.assertNotRegex(gated[0], r"\|\||;|#")
         order = ["cosign", "sha256sum", "gh attestation", "tar", "cd", ". ./base.env"]
         found = [next(i for i, step in enumerate(steps) if step.startswith(o)) for o in order]
         self.assertEqual(found, sorted(found))
@@ -236,6 +263,28 @@ class PagesTest(unittest.TestCase):
         self.assertEqual(upload["if"], "github.event_name == 'push'")
         self.assertEqual(upload["with"], {"path": "build-docs/ffmpeg-patches"})
         self.assertIn('echo "${LYCHEE_SHA256}  $archive" | sha256sum -c -', text)
+
+    def test_tools_and_actions_are_pinned(self) -> None:
+        """The workflow takes hashed packages and pinned actions, and keeps no token."""
+        text = (ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8")
+        workflow = yaml.safe_load(text)
+        self.assertEqual(workflow["defaults"], {"run": {"shell": "bash"}})
+        self.assertIn("pip install --require-hashes -r docs/requirements.txt", text)
+        steps = [step for job in workflow["jobs"].values() for step in job["steps"]]
+        used = [step["uses"] for step in steps if "uses" in step]
+        for name in used:
+            self.assertRegex(name, r"^\./|@[0-9a-f]{40}$")
+        checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
+        self.assertEqual([s["with"] for s in checkouts], [{"persist-credentials": False}])
+        self.assertEqual({step["shell"] for step in steps if "shell" in step}, {"bash"})
+
+    def test_broken_links_are_warnings(self) -> None:
+        """The strict build stops on a warning, so no link check may sink below one."""
+        text = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+        checks = text.partition("\nvalidation:\n")[2].partition("\n\n")[0]
+        levels = re.findall(r"(\w+): (\w+)$", checks, re.MULTILINE)
+        self.assertEqual(len(levels), 7)
+        self.assertEqual({level for _, level in levels}, {"warn"})
 
     def test_theme_loads_nothing_from_outside(self) -> None:
         """The theme fonts stay off and the site adds only its own stylesheet."""

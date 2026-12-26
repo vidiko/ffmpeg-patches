@@ -176,7 +176,7 @@ The site shows the same table under [Upstream contributions](https://vidiko.gith
 
 ### Licence
 
-The patches change FFmpeg's sources and keep the licence of the files they change: LGPL-2.1-or-later, with GPL-2.0-or-later for the `hqdn3d` filters and MIT parts in one patch. The tooling and documentation are EUPL-1.2. [`REUSE.toml`](REUSE.toml) records every file.
+The patches change FFmpeg's sources and keep the licence of the files they change: LGPL-2.1-or-later, with GPL-2.0-or-later for the `hqdn3d` filters and MIT parts in one patch. The tooling and documentation are EUPL-1.2, and the fonts of the documentation site are OFL-1.1. [`REUSE.toml`](REUSE.toml) records every file.
 
 ## The name
 

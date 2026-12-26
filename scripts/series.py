@@ -979,6 +979,7 @@ def merge_fields_fit(entry: dict) -> bool:
 
 
 def check_entry(entry: dict, findings: Findings) -> None:
+    """Check the values of one contribution record."""
     where = f"{CONTRIBUTIONS}: {entry['number']}"
     url = entry["url"]
     if not url.startswith("https://") or not url.endswith(f"/pulls/{entry['number']}"):
@@ -989,6 +990,9 @@ def check_entry(entry: dict, findings: Findings) -> None:
     for key in CONTRIBUTION_KEYS[1:]:
         if "|" in entry[key] or "\n" in entry[key]:
             findings.error(where, f"{key!r} holds a '|' or a line break")
+    for key in ("url", "base", "in_release"):
+        if re.search(r"[\s<>()\[\]`]", entry[key]):
+            findings.error(where, f"{key!r} holds a space, bracket or backtick")
     if entry["state"] not in FORGE_STATES.values():
         findings.error(where, f"state must be one of {', '.join(FORGE_STATES.values())}")
     elif not merge_fields_fit(entry):

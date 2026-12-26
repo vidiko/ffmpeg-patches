@@ -23,8 +23,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import series  # noqa: E402
 
 REPOSITORY = "https://github.com/vidiko/ffmpeg-patches"
-# Any one-line comment of the shape word:word, so a misspelt marker is refused.
-MARKER = re.compile(r"^[ \t]*<!--[ \t]*([A-Za-z]+:[^\s>]+?)[ \t]*-->[ \t]*$", re.MULTILINE)
+# Any one-line comment of the shape word:word or starting with "series", so a
+# misspelt marker is refused.
+MARKER = re.compile(
+    r"^[ \t]*<!--[ \t]*([A-Za-z]+:[^\s>]+?|series[^>\n]*?)[ \t]*-->[ \t]*$", re.MULTILINE
+)
 STATUS_TEXT = {
     "unsubmitted": "not sent to FFmpeg yet",
     "submitted": "open as an FFmpeg pull request",

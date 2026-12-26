@@ -211,6 +211,33 @@ class RecordTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
 
+    def test_no_form_of_a_probe_flag_takes_no_value(self) -> None:
+        """After -f lavfi the word behind -nobitexact is the input graph; -noise takes a value."""
+        unread = "\ue000\ue003DURATION\ue001"
+        for option in ("-nobitexact", "-noprivate", "-nofind_stream_info", "-noshow_data"):
+            with self.subTest(option=option):
+                command = f"run ffprobe -f lavfi {option} color,find_rect=o"
+                self.assertTrue(upstream_lint_fate_drop.drop_mode([f"{command}:drop=1"]))
+                with self.assertRaisesRegex(ValueError, "cannot tell whether"):
+                    upstream_lint_fate_drop.drop_mode([command + unread])
+        for option in ("-noise", "-no", "-nonobitexact", "nobitexact"):
+            with self.subTest(option=option):
+                command = f"run ffprobe -f lavfi {option} {unread}"
+                if option.startswith("-"):
+                    self.assertFalse(upstream_lint_fate_drop.drop_mode([command]))
+                else:
+                    with self.assertRaisesRegex(ValueError, "cannot tell whether"):
+                        upstream_lint_fate_drop.drop_mode([command])
+
+    def test_section_line_ends_the_held_stream(self) -> None:
+        """A record without an index does not take the stream of the section before it."""
+        text = (
+            "[FRAME]\nmedia_type=video\nstream_index=0\npts=0\n[/FRAME]\n"
+            "[FRAME]\nmedia_type=video\nstream_index=0\npts=1\n[/FRAME]\n"
+            "[FRAME]\npts=5\n[/FRAME]\n"
+        )
+        self.assertEqual(upstream_lint_fate_drop.record_streams(text), [[0, 1]])
+
     def test_streams_are_judged_apart(self) -> None:
         """Two streams that each run without a gap do not make one gap together."""
         mixed = "".join(

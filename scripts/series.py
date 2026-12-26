@@ -295,7 +295,8 @@ def check_patch_name(name: str, position: int, findings: Findings) -> None:
 
 def check_patch_form(path: Path, findings: Findings) -> None:
     """Require `git format-patch` form: zero From line, headers, sign-off, diff."""
-    text = path.read_text(encoding="utf-8", errors="replace")
+    # A lone carriage return is part of a line; read_text() would end the line there.
+    text = path.read_bytes().decode("utf-8", "replace").replace("\r\n", "\n")
     lines = text.splitlines()
     name = path.name
     if not lines or not FROM_LINE.match(lines[0]):

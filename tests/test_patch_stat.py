@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -87,13 +88,36 @@ class SummaryTest(GitCase):
         text = self.patch({"a.c": numbered(9).replace("line 4", "new 4"), "b.c": "y\n"})
         section = "\ndiff --git a/b.c b/b.c\n"
         self.assertEqual(text.count(section), 1)
-        for extra in ("+more", "-less", " same", "-- "):
+        for extra in ("+more", "-less", " same", "-- ", "@@ -1 +1", "junk"):
             for planted in (text.replace(section, f"\n{extra}{section}"), f"{text}\n{extra}\n"):
                 with self.subTest(extra=extra, at_end=planted.startswith(text)):
                     error = patch_stat.summary_error(planted)
                     self.assertEqual(error, f"line after the counted end of a hunk: {extra}")
         error = patch_stat.summary_error(text.replace("\n line 5\n", "\nline 5\n"))
         self.assertEqual(error, "line without a hunk mark: line 5")
+        planted = text.replace("\n+++ b/a.c\n", "\n+++ b/a.c\n+junk\n")
+        error = patch_stat.summary_error(planted)
+        self.assertEqual(error, "no summary check for this form: +junk")
+
+    def test_line_added_by_hand_needs_a_new_hunk_header(self) -> None:
+        """A changed hunk with a corrected summary fails until its header counts fit, as in Git."""
+        self.patch({"a.c": numbered(9)})
+        text = self.patch({"a.c": numbered(9).replace("line 4", "new 4")})
+        header = "@@ -2,7 +2,7 @@"
+        self.assertEqual(text.count(header), 1)
+        one = "1 insertion(+), 1 deletion(-)"
+        for edited, graph, total, fitting, reason in (
+            ("+new 4\n+more\n", "3 ++-", "2 insertions(+), 1 deletion(-)", "7 +2,8", "above the"),
+            ("+new 4\n-less\n", "3 +--", "1 insertion(+), 2 deletions(-)", "8 +2,7", "above the"),
+            ("", "1 -", "1 deletion(-)", "7 +2,6", "ends inside a hunk"),
+        ):
+            with self.subTest(edited=edited):
+                planted = text.replace("+new 4\n", edited)
+                planted = planted.replace("2 +-", graph).replace(one, total)
+                self.assertIn(reason, patch_stat.summary_error(planted) or "")
+                self.assertIsNone(
+                    patch_stat.summary_error(planted.replace(header, f"@@ -2,{fitting} @@"))
+                )
 
     def test_graph_is_scaled_like_git(self) -> None:
         """Every mix of small and large changes gives the graph Git draws."""
@@ -137,6 +161,22 @@ class SummaryTest(GitCase):
 
 class SeriesCheckTest(unittest.TestCase):
     """The check of the series, which the push gate and CI run, uses it."""
+
+    def test_carriage_return_inside_a_line_passes(self) -> None:
+        """A lone CR does not end a line, and a CRLF checkout reads like an LF one."""
+        source = sorted((series.ROOT / "patches").glob("*.patch"))[0]
+        text = source.read_text(encoding="utf-8")
+        line = next(line for line in text.split("\n") if re.match(r"\+\w|\+ +\w", line))
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / source.name
+            for content in (
+                text.replace(line, f"{line[:2]}\r{line[2:]}", 1),
+                text.replace("\n", "\r\n"),
+            ):
+                path.write_bytes(content.encode())
+                findings = series.Findings()
+                series.check_patch_form(path, findings)
+                self.assertEqual(findings.errors, [])
 
     def test_stale_summary_fails_the_series_check(self) -> None:
         """A wrong file name in the summary of a real patch is a finding."""

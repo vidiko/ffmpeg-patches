@@ -18,6 +18,9 @@ HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 DIFF_RE = re.compile(r"^diff --git a/(.+) b/\1$")
 MODE_RE = re.compile(r"^(new|deleted) file mode (\d+)$")
 MODE_CHANGE_RE = re.compile(r"^(old|new) mode (\d+)$")
+PLAIN_RE = re.compile(
+    r"^(?:index [0-9a-f]+\.\.|--- (?:a/|/dev/null)|\+\+\+ (?:b/|/dev/null)|\\ |$)"
+)
 SUMMARY_RE = re.compile(r"\n---\n(.*?)\n\ndiff --git ", re.DOTALL)
 
 
@@ -37,16 +40,14 @@ def hunk_size(match: re.Match[str]) -> tuple[int, int]:
 
 
 def read_header(line: str, changes: list[FileChange]) -> None:
-    """Take the file name and mode line; refuse renames, binary files and quoted names.
+    """Take the file name and mode line; refuse a line of any other form.
 
-    Git writes those in other forms, and no patch here has one. A file that
+    That covers renames, binary files and quoted names; no patch here has one. A file that
     becomes a link has two sections, a deletion and a creation, but one summary.
     """
     if match := DIFF_RE.match(line):
         if not changes or changes[-1].name != match.group(1):
             changes.append(FileChange(match.group(1)))
-    elif line.startswith("diff --git ") or (changes and line == "GIT binary patch"):
-        raise ValueError(f"no summary check for this form: {line}")
     elif changes and (match := MODE_RE.match(line)):
         if changes[-1].mode:
             before = changes[-1].mode.split()[2]
@@ -59,6 +60,8 @@ def read_header(line: str, changes: list[FileChange]) -> None:
             changes[-1].mode = f" mode change {match.group(2)} =>"
         else:
             changes[-1].mode += f" {match.group(2)} {changes[-1].name}"
+    elif line.startswith("diff --git ") or (changes and not PLAIN_RE.match(line)):
+        raise ValueError(f"no summary check for this form: {line}")
 
 
 def count_line(line: str, change: FileChange) -> tuple[int, int]:
@@ -81,14 +84,18 @@ def read_changes(text: str) -> list[FileChange]:
             old_lines, new_lines = count_line(line, changes[-1])
             old -= old_lines
             new -= new_lines
+            if old < 0 or new < 0:
+                raise ValueError(f"line above the counts of its hunk header: {line}")
         elif changes and (match := HUNK_RE.match(line)):
             old, new = hunk_size(match)
             in_hunks = True
-        elif in_hunks and line.startswith(("+", "-", " ")):
+        elif in_hunks and line and not line.startswith(("\\", "diff --git ")):
             raise ValueError(f"line after the counted end of a hunk: {line}")
         else:
             in_hunks = in_hunks and not line.startswith("diff --git ")
             read_header(line, changes)
+    if old > 0 or new > 0:
+        raise ValueError("the patch ends inside a hunk")
     return changes
 
 

@@ -838,6 +838,16 @@ static int count_pool_sem(void)
     return call_num;
 }
 
+/* Fill the size bytes of an output handle, so that a caller that uses it fails. */
+static void poison_handle(void *handle, size_t size)
+{
+    unsigned char *bytes = handle;
+
+    for (size_t i = 0; i < size; i++) {
+        bytes[i] = POISON_BYTE;
+    }
+}
+
 /* Count vkCreateCommandPool calls and inject at pool, or count a created pool. */
 static VkResult VKAPI_CALL fault_CreateCommandPool(VkDevice device,
                                                    const VkCommandPoolCreateInfo *pCreateInfo,
@@ -854,7 +864,7 @@ static VkResult VKAPI_CALL fault_CreateCommandPool(VkDevice device,
     }
     call_num = count_call(&st->pool_calls, &st->cfg.pool);
     if (call_num != 0) {
-        (void)memset(pCommandPool, POISON_BYTE, sizeof(*pCommandPool));
+        poison_handle((void *)pCommandPool, sizeof(*pCommandPool));
         log_injected("vkCreateCommandPool", call_num);
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
@@ -897,7 +907,7 @@ static VkResult VKAPI_CALL fault_CreateSemaphore(VkDevice device,
     }
     call_num = count_pool_sem();
     if (call_num != 0) {
-        (void)memset(pSemaphore, POISON_BYTE, sizeof(*pSemaphore));
+        poison_handle((void *)pSemaphore, sizeof(*pSemaphore));
         log_injected("vkCreateSemaphore", call_num);
         return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }

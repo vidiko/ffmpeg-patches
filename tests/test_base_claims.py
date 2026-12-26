@@ -2261,11 +2261,22 @@ class BaseClaimsTest(unittest.TestCase):
             f'Depends on [pull request #12]({repo}/pulls/34/files "t") (head aaaaaaa)',
             f"Depends on PR [12]({repo}/pulls/34) (head aaaaaaa)",
             "Depends on [#12](../pulls/34) (head aaaaaaa)",
+            "Depends on PR __[12](../pulls/34)__ (head aaaaaaa)",
+            "Depends on #12 (head aaaaaaa). Depends on [#12](../pulls/34) (head aaaaaaa).",
             f"Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: {repo}/pulls/34",
             f"Depends on [#12][] (head aaaaaaa)\n\n[#12]: {repo}/pulls/34",
             f"Depends on [#12] (head aaaaaaa)\n\n[#12]: <{repo}/pulls/34>",
         ):
             self.assert_link_case(text, "links to #34", f"{repo}/pulls/1")
+
+    def test_dependency_link_over_two_members_is_refused(self) -> None:
+        """One link opens one pull, so a second member inside its text is refused."""
+        repo = "https://code.ffmpeg.org/FFmpeg/FFmpeg"
+        for text in (
+            "Depends on [#12 (head aaaaaaa) and #13 (head bbbbbbb)](../pulls/12)",
+            "Depends on [**#12** (head aaaaaaa) and PR `13` (head bbbbbbb)](../pulls/12)",
+        ):
+            self.assert_link_case(text, "#13 links to #12", f"{repo}/pulls/1")
 
     def test_dependency_link_to_another_repository_is_refused(self) -> None:
         """The same number in another repository is another pull than the one that is read."""
@@ -2287,11 +2298,20 @@ class BaseClaimsTest(unittest.TestCase):
             f"Depends on #12 (head [aaaaaaa]({repo}/commit/aaaaaaa))",
             f"Depends on #12 (head aaaaaaa), see [#14]({repo}/pulls/34) for benchmarks.",
             f"Depends on #12 (head aaaaaaa).\n[#12]({repo}/pulls/34) is unrelated.",
+            "Depends on #12 (head aaaaaaa). [#12](../pulls/34) is unrelated.",
+            "[#12](../pulls/34) is unrelated. Depends on #12 (head aaaaaaa).",
+            "Depends on #12 (head aaaaaaa). See [#12] too.\n\n[#12]: ../pulls/34",
         ):
             self.assert_link_case(text, None, f"{repo}/pulls/1")
         foreign = "Depends on [#12](https://example.org/pulls/12) (head aaaaaaa)"
         for html_url in (None, "stub/pulls/1"):
             self.assert_link_case(foreign, None, html_url)
+
+    def test_linked_head_of_digits_is_no_member(self) -> None:
+        """A linked head that looks like a number is not compared with the pull number."""
+        text = "Depends on #12 (head [1234567](../pulls/12/commits/1234567))"
+        self.assertEqual(base_claims.find_dependency_claims(text), [(12, "1234567")])
+        base_claims._check_claim_links([("body", text)], None)
 
 
 if __name__ == "__main__":

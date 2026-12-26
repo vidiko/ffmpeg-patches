@@ -3128,19 +3128,19 @@ class MakeTargetsTest(unittest.TestCase):
         self.assertIn(
             "IN_SCOPE",
             length_conditions[0],
-            "CI lengths condition changed; update the three texts in Makefile and README.md",
+            "CI lengths condition changed; update Makefile and docs/reference/checks.md",
         )
-        readme = (series.ROOT / "README.md").read_text(encoding="utf-8")
+        checks = (series.ROOT / "docs/reference/checks.md").read_text(encoding="utf-8")
         paragraphs = [
             paragraph.split("\n\n", 1)[0]
-            for paragraph in readme.split("\n- ")
+            for paragraph in checks.split("\n- ")
             if paragraph.startswith("a function-length gate (HISS-04):")
         ]
         self.assertEqual(len(paragraphs), 1, "Expected the applied-tree length-gate paragraph")
         self.assertIn("make lengths FFMPEG_TREE=<applied tree>", paragraphs[0])
         texts = {
             "Makefile": (series.ROOT / "Makefile").read_text(encoding="utf-8"),
-            "README.md length-gate paragraph": paragraphs[0],
+            "docs/reference/checks.md length-gate paragraph": paragraphs[0],
         }
         for path, text in texts.items():
             with self.subTest(path=path):

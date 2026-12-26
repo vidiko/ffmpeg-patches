@@ -72,6 +72,29 @@ class SummaryTest(GitCase):
         (self.tree / "run.sh").chmod(0o644)
         self.assertIn(" run.sh | 0\n", self.assert_same({}))
 
+    def test_type_change_agrees_with_git(self) -> None:
+        """Git writes two sections for a file that becomes a link, but one summary line."""
+        self.assert_same({"a": "target\n", "b": "x\n"})
+        (self.tree / "a").unlink()
+        (self.tree / "a").symlink_to("target")
+        text = self.assert_same({"b": "y\n"})
+        self.assertEqual(text.count("\ndiff --git a/a b/a\n"), 2)
+        self.assertIn("\n mode change 100644 => 120000 a\n", text)
+
+    def test_lines_outside_the_hunk_counts_are_refused(self) -> None:
+        """A line after the counted end, or one with no hunk mark, cannot pass unread."""
+        self.patch({"a.c": numbered(9), "b.c": "x\n"})
+        text = self.patch({"a.c": numbered(9).replace("line 4", "new 4"), "b.c": "y\n"})
+        section = "\ndiff --git a/b.c b/b.c\n"
+        self.assertEqual(text.count(section), 1)
+        for extra in ("+more", "-less", " same", "-- "):
+            for planted in (text.replace(section, f"\n{extra}{section}"), f"{text}\n{extra}\n"):
+                with self.subTest(extra=extra, at_end=planted.startswith(text)):
+                    error = patch_stat.summary_error(planted)
+                    self.assertEqual(error, f"line after the counted end of a hunk: {extra}")
+        error = patch_stat.summary_error(text.replace("\n line 5\n", "\nline 5\n"))
+        self.assertEqual(error, "line without a hunk mark: line 5")
+
     def test_graph_is_scaled_like_git(self) -> None:
         """Every mix of small and large changes gives the graph Git draws."""
         for added, deleted in ((1, 400), (400, 1), (57, 0), (58, 3), (300, 299), (0, 90)):
@@ -101,12 +124,14 @@ class SummaryTest(GitCase):
                 self.assertIn(reason, error or "")
 
     def test_no_summary_and_other_forms_are_refused(self) -> None:
-        """A patch without a summary, with a rename or a binary cannot pass unread."""
+        """A patch without a summary, with a rename, a binary or a quoted name cannot pass."""
         self.patch({"a.c": numbered(30), "0.c": "x\n"})
         text = self.patch({"a.c": None, "b.c": numbered(30), "0.c": "y\n"})
         self.assertIn("form: diff --git a/a.c b/b.c", patch_stat.summary_error(text) or "")
         text = self.patch({"c.bin": "\0\0"})
         self.assertIn("form: GIT binary patch", patch_stat.summary_error(text) or "")
+        text = self.patch({"\u00fc.c": "x\n"})
+        self.assertIn('form: diff --git "a/', patch_stat.summary_error(text) or "")
         self.assertIn("no file summary", patch_stat.summary_error("no patch") or "")
 
 

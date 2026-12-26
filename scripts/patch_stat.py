@@ -37,17 +37,23 @@ def hunk_size(match: re.Match[str]) -> tuple[int, int]:
 
 
 def read_header(line: str, changes: list[FileChange]) -> None:
-    """Take the file name and mode line; refuse renames and binary files.
+    """Take the file name and mode line; refuse renames, binary files and quoted names.
 
-    Git summarises those in other forms, and no patch here has one.
+    Git writes those in other forms, and no patch here has one. A file that
+    becomes a link has two sections, a deletion and a creation, but one summary.
     """
     if match := DIFF_RE.match(line):
-        changes.append(FileChange(match.group(1)))
+        if not changes or changes[-1].name != match.group(1):
+            changes.append(FileChange(match.group(1)))
     elif line.startswith("diff --git ") or (changes and line == "GIT binary patch"):
         raise ValueError(f"no summary check for this form: {line}")
     elif changes and (match := MODE_RE.match(line)):
-        word = "create" if match.group(1) == "new" else "delete"
-        changes[-1].mode = f" {word} mode {match.group(2)} {changes[-1].name}"
+        if changes[-1].mode:
+            before = changes[-1].mode.split()[2]
+            changes[-1].mode = f" mode change {before} => {match.group(2)} {changes[-1].name}"
+        else:
+            word = "create" if match.group(1) == "new" else "delete"
+            changes[-1].mode = f" {word} mode {match.group(2)} {changes[-1].name}"
     elif changes and (match := MODE_CHANGE_RE.match(line)):
         if match.group(1) == "old":
             changes[-1].mode = f" mode change {match.group(2)} =>"
@@ -55,20 +61,33 @@ def read_header(line: str, changes: list[FileChange]) -> None:
             changes[-1].mode += f" {match.group(2)} {changes[-1].name}"
 
 
+def count_line(line: str, change: FileChange) -> tuple[int, int]:
+    """Count one hunk line; return how many old and new lines it stands for."""
+    mark = line[:1]
+    if mark not in ("+", "-", " ", "\\", ""):
+        raise ValueError(f"line without a hunk mark: {line}")
+    change.added += mark == "+"
+    change.deleted += mark == "-"
+    return mark not in ("+", "\\"), mark not in ("-", "\\")
+
+
 def read_changes(text: str) -> list[FileChange]:
-    """Count the changed lines per file, bounded by the hunk headers."""
+    """Count the changed lines per file; refuse lines that the hunk headers do not cover."""
     changes: list[FileChange] = []
     old = new = 0
+    in_hunks = False
     for line in text.split("\n"):
         if old > 0 or new > 0:
-            mark = line[:1]
-            old -= mark not in ("+", "\\")
-            new -= mark not in ("-", "\\")
-            changes[-1].added += mark == "+"
-            changes[-1].deleted += mark == "-"
+            old_lines, new_lines = count_line(line, changes[-1])
+            old -= old_lines
+            new -= new_lines
         elif changes and (match := HUNK_RE.match(line)):
             old, new = hunk_size(match)
+            in_hunks = True
+        elif in_hunks and line.startswith(("+", "-", " ")):
+            raise ValueError(f"line after the counted end of a hunk: {line}")
         else:
+            in_hunks = in_hunks and not line.startswith("diff --git ")
             read_header(line, changes)
     return changes
 

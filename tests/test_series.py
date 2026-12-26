@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import subprocess  # nosec B404 - fixed git and make argv in temporary test trees; result types for mocks.
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -3024,6 +3025,29 @@ class MakeTargetsTest(unittest.TestCase):
             if not any(n == e or n.startswith(e + "/") or e.startswith(n + "/") for e in DIST_FILES)
         ]
         self.assertEqual(strays, [])
+
+    def test_unpacked_dist_starts_apply(self) -> None:
+        """Reach the base check of apply from the archive alone: no imported module is missing."""
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        with tarfile.open(fileobj=io.BytesIO(self.dist("v9.9.9"))) as tar:
+            tar.extractall(root, filter="data")
+        tree = root / "not-the-base"
+        tree.mkdir()
+        run_git(tree, "init", "-q")
+        run_git(tree, "commit", "-q", "--allow-empty", "-m", "not the pinned base")
+        result = subprocess.run(  # nosec B603 - fixed argv, archive built from this repository.
+            [sys.executable, "-B", "scripts/series.py", "apply", "--expect-base", str(tree)],
+            cwd=root / "ffmpeg-patches-v9.9.9",
+            env=make_environment("FFMPEG_TREE", "PYTHONPATH"),
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("base.env pins", result.stderr)
 
     def test_apply_refuses_an_empty_tree_and_passes_the_tree_on(self) -> None:
         """Verify apply refuses an empty tree and passes the tree on."""

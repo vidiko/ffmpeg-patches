@@ -2235,6 +2235,96 @@ class BaseClaimsTest(unittest.TestCase):
                     continue
                 self.assert_scope_ok_case(claims, numbers, sentence)
 
+    def assert_link_case(self, text: str, refused: str | None, html_url: str | None) -> None:
+        """Check one linked claim in both CLI modes against an expected refusal text."""
+        body = self.write_fixture("body.md", text)
+        pull = self.write_fixture(
+            "pull.json", json.dumps({"merge_base": MERGE_BASE, "html_url": html_url})
+        )
+        dependency = self.dependency_json({"head": {"sha": "a" * 40}})
+        for mode in (["--list-dependencies"], ["--dependency-json", f"12={dependency}"]):
+            with self.subTest(text=text, mode=mode[0]):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc, err = self.run_cli("--pull-json", str(pull), *mode, str(body))
+                if refused is None:
+                    self.assertEqual((rc, err), (0, ""))
+                else:
+                    self.assertEqual(rc, 2, err)
+                    self.assertIn(refused, err)
+
+    def test_dependency_link_to_another_pull_is_refused(self) -> None:
+        """A claim whose link opens another pull than its number is refused, not guessed."""
+        repo = "https://code.ffmpeg.org/FFmpeg/FFmpeg"
+        for text in (
+            f"Depends on [#12]({repo}/pulls/34) (head aaaaaaa)",
+            f"Depends on [**#12**]({repo}/pulls/34) (head aaaaaaa)",
+            f'Depends on [pull request #12]({repo}/pulls/34/files "t") (head aaaaaaa)',
+            f"Depends on PR [12]({repo}/pulls/34) (head aaaaaaa)",
+            "Depends on [#12](../pulls/34) (head aaaaaaa)",
+            "Depends on PR __[12](../pulls/34)__ (head aaaaaaa)",
+            "Depends on #12 (head aaaaaaa). Depends on [#12](../pulls/34) (head aaaaaaa).",
+            f"Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: {repo}/pulls/34",
+            f"Depends on [#12][] (head aaaaaaa)\n\n[#12]: {repo}/pulls/34",
+            f"Depends on [#12] (head aaaaaaa)\n\n[#12]: <{repo}/pulls/34>",
+        ):
+            self.assert_link_case(text, "links to #34", f"{repo}/pulls/1")
+
+    def test_dependency_link_over_two_members_is_refused(self) -> None:
+        """One link opens one pull, so a second pull with its own head in it is refused."""
+        repo = "https://code.ffmpeg.org/FFmpeg/FFmpeg"
+        for text in (
+            "Depends on [#12 (head aaaaaaa) and #13 (head bbbbbbb)](../pulls/12)",
+            "Depends on [**#12** (head aaaaaaa) and PR `13` (head bbbbbbb)](../pulls/12)",
+        ):
+            self.assert_link_case(text, "#13 links to #12", f"{repo}/pulls/1")
+
+    def test_dependency_link_after_a_right_link_is_refused(self) -> None:
+        """Each link on a line is compared with the member it surrounds."""
+        text = "Depends on [#12](../pulls/12) (head aaaaaaa) and [#13](../pulls/34) (head bbbbbbb)"
+        self.assert_link_case(text, "#13 links to #34", None)
+
+    def test_dependency_link_behind_marked_line_start_is_refused(self) -> None:
+        """A marked quote or fence sign at the line start does not hide a wrong link."""
+        claim = "depends on [#12](../pulls/34) (head aaaaaaa)"
+        for start in ("`>=5.0` is needed; ", "**>** ", "**~~~** "):
+            self.assert_link_case(start + claim, "#12 links to #34", None)
+        self.assert_link_case("> " + claim, None, None)
+
+    def test_dependency_link_to_another_repository_is_refused(self) -> None:
+        """The same number in another repository is another pull than the one that is read."""
+        repo = "https://code.ffmpeg.org/FFmpeg/FFmpeg"
+        text = "Depends on [#12](https://code.ffmpeg.org/other/FFmpeg/pulls/12) (head aaaaaaa)"
+        self.assert_link_case(text, "in another repository", f"{repo}/pulls/1")
+
+    def test_dependency_link_to_the_named_pull_is_read(self) -> None:
+        """Links to the named pull, to no pull, or outside the claim stay accepted."""
+        repo = "https://code.ffmpeg.org/FFmpeg/FFmpeg"
+        for text in (
+            f"Depends on [#12]({repo}/pulls/12) (head aaaaaaa)",
+            f"Depends on [#12]({repo}/pulls/12/files#diff-34) (head aaaaaaa)",
+            f"Depends on [#12]({repo.upper().replace('HTTPS', 'https')}/pulls/12) (head aaaaaaa)",
+            f"Depends on [#12]({repo}/issues/12) (head aaaaaaa)",
+            "Depends on [#12](../pulls/12) (head aaaaaaa)",
+            f"Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: {repo}/pulls/12",
+            "Depends on [#12][dep] (head aaaaaaa)",
+            f"Depends on #12 (head [aaaaaaa]({repo}/commit/aaaaaaa))",
+            f"Depends on #12 (head aaaaaaa), see [#14]({repo}/pulls/34) for benchmarks.",
+            f"Depends on #12 (head aaaaaaa).\n[#12]({repo}/pulls/34) is unrelated.",
+            "Depends on #12 (head aaaaaaa). [#12](../pulls/34) is unrelated.",
+            "[#12](../pulls/34) is unrelated. Depends on #12 (head aaaaaaa).",
+            "Depends on #12 (head aaaaaaa). See [#12] too.\n\n[#12]: ../pulls/34",
+        ):
+            self.assert_link_case(text, None, f"{repo}/pulls/1")
+        foreign = "Depends on [#12](https://example.org/pulls/12) (head aaaaaaa)"
+        for html_url in (None, "stub/pulls/1"):
+            self.assert_link_case(foreign, None, html_url)
+
+    def test_linked_head_of_digits_is_no_member(self) -> None:
+        """A linked head that looks like a number is not compared with the pull number."""
+        text = "Depends on #12 (head [1234567](../pulls/12/commits/1234567))"
+        self.assertEqual(base_claims.find_dependency_claims(text), [(12, "1234567")])
+        base_claims._check_claim_links([("body", text)], None)
+
 
 if __name__ == "__main__":
     unittest.main()

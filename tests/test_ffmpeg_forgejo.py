@@ -195,6 +195,7 @@ class Stub:
     pull_status: answer GET /pulls/1 with this HTTP status instead of a pull.
     paginate_large_comments: paginate comment rows normally even when there are more than 1000.
     on_pull: optional callback run on GET /pulls/1 before building the reply.
+    on_dependency: optional callback run with the number before a dependency pull reply.
     pull_author: login of the pull author (default: the token login).
     pull_state: state of the pull ("open" by default); a PATCH with state closed
         sets it unless ignore_close.
@@ -225,6 +226,7 @@ class Stub:
         self.dependency_pulls: dict[int, tuple[int, dict]] = {}
         self.pull_body = ""
         self.on_pull = None
+        self.on_dependency = None
         self.fail_status = bool(kwargs.get("fail_status", False))
         self.pull_status = pull_status
         self.reviewers = reviewers or [[]]
@@ -423,6 +425,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return True
         number = url.path.rsplit("/pulls/", 1)[-1]
         if number.isdecimal() and int(number) in stub.dependency_pulls:
+            if stub.on_dependency is not None:
+                stub.on_dependency(int(number))
             self.reply(*stub.dependency_pulls[int(number)])
             return True
         return False
@@ -2402,6 +2406,60 @@ class TestClaimHeadTest(ForgejoTest):
                 self.assertEqual(proc.returncode, 76, proc.stderr)
                 self.assertIn(message, proc.stderr)
                 self.assertIn(("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/12", ""), stub.requests)
+                self.assertEqual(self.posts(stub), [])
+
+    def dependency_move_stub(self) -> Stub:
+        """Return a stub where pull 12 gets a new head while pull 13 is being read."""
+
+        stub = Stub([LIVE], {LIVE: [[label("success")]]})
+        stub.dependency_pulls[12] = (200, {"head": {"sha": A}})
+        stub.dependency_pulls[13] = (200, {"head": {"sha": B}})
+
+        def move(number: int) -> None:
+            """Move the head of pull 12 once pull 13 is read."""
+            if number == 13:
+                stub.dependency_pulls[12] = (200, {"head": {"sha": "d" * 40}})
+
+        stub.on_dependency = move
+        return stub
+
+    def test_comment_dependency_moving_during_another_read_exits_80(self) -> None:
+        """A dependency that moves while a later one is read refuses the comment."""
+
+        stub = self.dependency_move_stub()
+        stub.pull_body = "Depends on #12 (head aaaaaaa) and #13 (head bbbbbbb).\n"
+        proc = self.comment(stub, "--tested-head", LIVE, "--evidence", self.evidence(LIVE))
+        self.assertEqual(proc.returncode, 80, proc.stderr)
+        self.assertIn(f"#12 moved from {A} to {'d' * 40}", proc.stderr)
+        self.assertEqual(self.posts(stub), [])
+
+    def test_edit_body_dependency_moving_during_another_read_exits_80(self) -> None:
+        """A dependency that moves while a later one is read refuses the body PATCH."""
+
+        body = "Depends on #12 (head aaaaaaa) and #13 (head bbbbbbb).\n"
+        (self.tmp / "body.md").write_text(body, encoding="utf-8")
+        stub = self.dependency_move_stub()
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertEqual(proc.returncode, 80, proc.stderr)
+        self.assertIn(f"#12 moved from {A} to {'d' * 40}", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_comment_live_body_change_during_dependency_read_exits_76(self) -> None:
+        """A live PR body replaced after the base check read it refuses the comment."""
+
+        for changed in ("Depends on #12 (head bbbbbbb).\n", "Other text.\n"):
+            with self.subTest(changed=changed):
+                stub = Stub([LIVE])
+                stub.pull_body = "Depends on #12 (head aaaaaaa).\n"
+                stub.dependency_pulls[12] = (200, {"head": {"sha": A}})
+                stub.on_dependency = lambda _, stub=stub, changed=changed: setattr(
+                    stub, "pull_body", changed
+                )
+                proc = self.comment(stub, "--tested-head", LIVE, "--evidence", self.evidence(LIVE))
+                self.assertEqual(proc.returncode, 76, proc.stderr)
+                self.assertIn("live PR body changed", proc.stderr)
                 self.assertEqual(self.posts(stub), [])
 
     def test_comment_live_body_with_many_headless_members_is_posted(self) -> None:

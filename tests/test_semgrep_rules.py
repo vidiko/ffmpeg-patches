@@ -776,6 +776,39 @@ def case_flagged_list_target(self):
     self.assertEqual(value, 1)  # read
 
 
+def case_flagged_starred_targets(self):
+    \"\"\"Flagged: a star collects the rest of the unpacked values.\"\"\"
+    try:
+        value, *other = parse(\"1\")
+        *rest, last = parse(\"2\")
+        [first, *more] = parse(\"3\")
+        one, (two, *three) = parse(\"4\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+    self.assertEqual(other, 1)  # read
+    self.assertEqual(rest, 1)  # read
+    self.assertEqual(last, 1)  # read
+    self.assertEqual(first, 1)  # read
+    self.assertEqual(more, 1)  # read
+    self.assertEqual(three, 1)  # read
+
+
+def case_flagged_nested_list_targets(self):
+    \"\"\"Flagged: the name sits in a list or tuple inside another target.\"\"\"
+    try:
+        [value, [deep, other]] = parse(\"1\")
+        first, [second, third] = parse(\"2\")
+        [one, (two, three)] = parse(\"3\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+    self.assertEqual(deep, 1)  # read
+    self.assertEqual(other, 1)  # read
+    self.assertEqual(second, 1)  # read
+    self.assertEqual(two, 1)  # read
+
+
 def case_flagged_chained_targets(self):
     \"\"\"Flagged: one statement assigns the same value to several names.\"\"\"
     try:

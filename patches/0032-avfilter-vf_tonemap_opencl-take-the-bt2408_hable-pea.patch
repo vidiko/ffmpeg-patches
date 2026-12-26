@@ -35,7 +35,7 @@ index 01419839d1292b1c66cac7ce5bee2f0bf47ca3b1..937f398c53e755d611ad38eb2c966fbd
  colorspace @code{ipt-c2}) directly and applies the RPU reshape in the kernel.
  
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 3c345a43635dca8478a48b1550fcd09e7cfe02e9..ed863742167f2352a8e1c0974fc9e59bade3c163 100644
+index a1667507d239701313374673e636a55e24df9300..803fbdb9c7ae3873f01cf65cc064e3054e17016b 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -551,7 +551,7 @@ OBJS-$(CONFIG_TMIDEQUALIZER_FILTER)          += vf_tmidequalizer.o

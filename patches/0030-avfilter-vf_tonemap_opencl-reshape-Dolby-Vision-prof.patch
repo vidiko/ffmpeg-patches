@@ -69,7 +69,7 @@ index e2d04c4a97bda291978f5b23b4a9d017c27ffabf..01419839d1292b1c66cac7ce5bee2f0b
  
  @section unsharp_opencl
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index a07046fce7b823747cb559b9127205db099e800a..3c345a43635dca8478a48b1550fcd09e7cfe02e9 100644
+index a07046fce7b823747cb559b9127205db099e800a..a1667507d239701313374673e636a55e24df9300 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -551,8 +551,10 @@ OBJS-$(CONFIG_TMIDEQUALIZER_FILTER)          += vf_tmidequalizer.o
@@ -84,14 +84,14 @@ index a07046fce7b823747cb559b9127205db099e800a..3c345a43635dca8478a48b1550fcd09e
  OBJS-$(CONFIG_TONEMAP_VAAPI_FILTER)          += vf_tonemap_vaapi.o vaapi_vpp.o bt2408_hable.o
  OBJS-$(CONFIG_TONEMAP_VULKAN_FILTER)         += vf_tonemap_vulkan.o vulkan.o vulkan_filter.o bt2408_hable.o tonemap_peak.o
  OBJS-$(CONFIG_TPAD_FILTER)                   += vf_tpad.o
-@@ -701,6 +703,7 @@ TOOLS     = graph2dot
- TESTPROGS = bt2408_hable drawutils filtfmts formats integral zscale_light_levels
- 
- TESTPROGS-$(CONFIG_DRAWVG_FILTER) += drawvg
+@@ -711,6 +713,7 @@ TOOLS-$(CONFIG_LIBZMQ) += zmqsend
+ TESTPROGS-$(CONFIG_HQDN3D_CUDA_FILTER) += hqdn3d_vulkan
+ TESTPROGS-$(CONFIG_HQDN3D_OPENCL_FILTER) += hqdn3d_vulkan
+ TESTPROGS-$(CONFIG_HQDN3D_VIDEOTOOLBOX_FILTER) += hqdn3d_vulkan
 +TESTPROGS-$(CONFIG_TONEMAP_OPENCL_FILTER) += tonemap_opencl
- ifeq ($(CONFIG_HQDN3D_FILTER),yes)
- TESTPROGS-$(CONFIG_HQDN3D_VULKAN_FILTER) += hqdn3d_vulkan
- endif
+ TESTPROGS-yes := $(sort $(TESTPROGS-yes))
+ 
+ clean::
 diff --git a/libavfilter/opencl/bt2408_hable.cl b/libavfilter/opencl/bt2408_hable.cl
 index 26b93afa99990a91653c835446a84b6895427537..ced0a49ddf572639355fc94fe7b1bef349f3112b 100644
 --- a/libavfilter/opencl/bt2408_hable.cl

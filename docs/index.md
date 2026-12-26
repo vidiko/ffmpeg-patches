@@ -13,7 +13,7 @@ hide:
 
 # FFmpeg fixes, kept in one place
 
-ffmpeg-patches is an ordered set of FFmpeg fixes for one pinned FFmpeg release. The VMAFx and Pelorus projects apply it first and add only their own features on top. Fixes are written to go into FFmpeg itself.
+ffmpeg-patches holds the FFmpeg fixes that two video projects, VMAFx and Pelorus, both need. If you build FFmpeg for either of them, apply these patches first. You can also use them for your own FFmpeg build.
 
 [Get started](start.md){ .md-button .md-button--primary }
 [See the patches](reference/patches.md){ .md-button }

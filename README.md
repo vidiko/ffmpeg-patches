@@ -1,64 +1,33 @@
-<!-- markdownlint-disable MD013 MD023 MD033 MD036 MD041 -->
-<!-- A centred header needs inline HTML, a banner image, indented headings and
-     badge lines past 80 columns, so those five rules are off for this file.
-     Same directive style as docs/adr/0000-template.md. -->
-<div align="center">
+<!-- markdownlint-disable MD013 MD033 MD041 -->
+<!-- The banner needs inline HTML before the title, and paragraphs are not wrapped. -->
+<img src="docs/assets/ffmpeg-patches-readme-banner.svg" alt="ffmpeg-patches" height="120" />
 
-  <img src="docs/assets/ffmpeg-patches-readme-banner.svg" alt="ffmpeg-patches — shared FFmpeg patch series for VMAFx and Pelorus" height="120" />
+# ffmpeg-patches
 
-  <!-- Badge block: one group, fixed order. -->
-  <!-- 1 release/version -->
-  [![Release](https://img.shields.io/badge/Release-Releases-3b82f6?style=for-the-badge&labelColor=111a35)](https://github.com/vidiko/ffmpeg-patches/releases)
-  <!-- 3 security/scorecard -->
-  [![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF-Scorecard-06b6d4?style=for-the-badge&labelColor=111a35)](https://scorecard.dev/viewer/?uri=github.com/vidiko/ffmpeg-patches)
-  [![CodeRabbit](https://img.shields.io/badge/Reviews-CodeRabbit-8b5cf6?style=for-the-badge&logo=coderabbit&logoColor=white&labelColor=111a35)](https://coderabbit.ai)
-  <!-- 4 standards -->
-  [![HISS-21](https://img.shields.io/badge/Standards-HISS--21-06b6d4?style=for-the-badge&logo=nasa&labelColor=111a35)](AGENTS.md)
-  [![Power of 10](https://img.shields.io/badge/NASA_JPL-Power_of_10-3b82f6?style=for-the-badge&logo=nasa&labelColor=111a35)](CONTRIBUTING.md#modernized-nasa-jpl-power-of-10-rules)
-  [![Conventional Commits](https://img.shields.io/badge/Commits-Conventional-8b5cf6?style=for-the-badge&logo=conventionalcommits&logoColor=white&labelColor=111a35)](CONTRIBUTING.md)
-  <!-- 5 licence -->
-  [![License](https://img.shields.io/badge/License-EUPL--1.2_·_LGPL--2.1--or--later-3b82f6?style=for-the-badge&labelColor=111a35)](#licence)
-  <!-- 6 support -->
-  [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub-8b5cf6?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=111a35)](https://github.com/sponsors/lusoris)
+ffmpeg-patches holds the FFmpeg fixes that two video projects, VMAFx and Pelorus, both need.
 
-  **Shared FFmpeg fixes for the VMAFx and Pelorus projects**
+[![Release](https://img.shields.io/github/v/release/vidiko/ffmpeg-patches?style=for-the-badge&labelColor=111a35)](https://github.com/vidiko/ffmpeg-patches/releases)
+[![Checks](https://img.shields.io/github/actions/workflow/status/vidiko/ffmpeg-patches/series.yml?branch=main&label=Checks&style=for-the-badge&labelColor=111a35)](https://github.com/vidiko/ffmpeg-patches/actions/workflows/series.yml)
+[![Licence](https://img.shields.io/badge/Licence-LGPL_and_others-3b82f6?style=for-the-badge&labelColor=111a35)](#licence)
 
-  *Consumers [`apply`](scripts/series.py) this series first and carry only their own feature patches*
+If you build FFmpeg for [VMAFx](https://github.com/vidiko/vmafx) or [Pelorus](https://github.com/vidiko/pelorus), apply these patches first. You can also use them for your own FFmpeg build. Each fix is kept here once, and a small file next to every patch records where it stands with FFmpeg itself.
 
-</div>
-
-ffmpeg-patches is an ordered set of FFmpeg fixes for one pinned FFmpeg release. It is for the two projects that build on it, [VMAFx](https://github.com/vidiko/vmafx) and [Pelorus](https://github.com/vidiko/pelorus), and for anyone who wants the same fixes in their own FFmpeg build.
-
-**[Documentation](https://vidiko.github.io/ffmpeg-patches/)** · [Get started](https://vidiko.github.io/ffmpeg-patches/start/) · [Patches](https://vidiko.github.io/ffmpeg-patches/reference/patches/) · [Status](https://vidiko.github.io/ffmpeg-patches/status/)
-
----
-
-## Why this project
-
-A fix carried by one project is missing from the other. A fix carried by both is maintained twice. Here each fix lives once, with its state in FFmpeg recorded beside it ([ADR-0001](docs/adr/0001-shared-fix-series.md)).
-
-The name says what the repository holds: FFmpeg patches. It is pronounced "eff-eff-em-peg patches". The repository moved from the VMAFx GitHub organisation to vidiko on 2026-11-20 with its name unchanged; links to github.com/VMAFx/ffmpeg-patches redirect.
-
-## Get started
-
-You need `git`, a POSIX shell and Python 3.11 or newer. The repository ships patches only; building FFmpeg stays your own step.
+You need `git` and Python 3.11 or newer:
 
 ```bash
-git clone https://github.com/vidiko/ffmpeg-patches
-cd ffmpeg-patches
+git clone https://github.com/vidiko/ffmpeg-patches && cd ffmpeg-patches
 . ./base.env
 git clone --branch "$FFMPEG_TAG" --depth 1 "$FFMPEG_REMOTE" ffmpeg
-test "$(git -C ffmpeg rev-parse HEAD)" = "$FFMPEG_COMMIT"
 python3 scripts/series.py apply --expect-base ffmpeg
 ```
 
-`apply` prints one result per patch: `applied`, `conflict`, `upstream` or `not-tried`. The [start page](docs/start.md) explains them.
+The last command prints one line for each patch, starting with `applied`. The folder `ffmpeg` then holds the patched source, ready for you to build. The commands are for bash or zsh.
 
-To pin a signed archive instead of a clone, see [Use a release](docs/guides/use-a-release.md).
+Both projects build on these patches today, but there is no version 1.0 yet, so the set can still change between releases.
 
-## Architecture
+**[Documentation](https://vidiko.github.io/ffmpeg-patches/)** · [Get started](https://vidiko.github.io/ffmpeg-patches/start/) · [Patches](https://vidiko.github.io/ffmpeg-patches/reference/patches/) · [Use a signed release](docs/guides/use-a-release.md)
 
-### How it works
+## How it works
 
 ```mermaid
 %%{init: {'theme': 'base', 'themeVariables': {'fontSize': '15px', 'primaryColor': '#111a35', 'primaryTextColor': '#e2e8f0', 'primaryBorderColor': '#3b82f6', 'lineColor': '#64748b', 'edgeLabelBackground': '#111a35', 'tertiaryColor': '#0b1020'}}}%%
@@ -102,6 +71,8 @@ classDef send fill:#2a1d0b,stroke:#f59e0b,stroke-width:2px,color:#e2e8f0
 [CONTRIBUTING.md](CONTRIBUTING.md) holds the development workflow, the coding standards and the local checks. [Contribute](docs/development/index.md) links the workflow runs.
 
 ## Support ffmpeg-patches
+
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub-8b5cf6?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=111a35)](https://github.com/sponsors/lusoris)
 
 **What support funds.**
 - Cloud test time on an NVIDIA device for the hqdn3d_cuda parity test, which hosted runners cannot run.
@@ -205,11 +176,19 @@ State read from the FFmpeg forge on 2026-12-23.
 
 ### Licence
 
-The patches change FFmpeg's sources and keep the licence of the files they
-change: LGPL-2.1-or-later, and GPL-2.0-or-later for the `hqdn3d` filters. The
-tooling and documentation are EUPL-1.2. `REUSE.toml` records every file.
+The patches change FFmpeg's sources and keep the licence of the files they change: LGPL-2.1-or-later, with GPL-2.0-or-later for the `hqdn3d` filters and MIT parts in one patch. The tooling and documentation are EUPL-1.2. [`REUSE.toml`](REUSE.toml) records every file.
+
+## The name
+
+The name says what the repository holds: FFmpeg patches. It is pronounced "eff-eff-em-peg patches". The repository moved from the VMAFx GitHub organisation to vidiko on 2026-11-20 with its name unchanged; links to github.com/VMAFx/ffmpeg-patches redirect.
 
 ## Standards & Governance
+
+[![OpenSSF Scorecard](https://img.shields.io/badge/OpenSSF-Scorecard-06b6d4?style=for-the-badge&labelColor=111a35)](https://scorecard.dev/viewer/?uri=github.com/vidiko/ffmpeg-patches)
+[![CodeRabbit](https://img.shields.io/badge/Reviews-CodeRabbit-8b5cf6?style=for-the-badge&logo=coderabbit&logoColor=white&labelColor=111a35)](https://coderabbit.ai)
+[![HISS-21](https://img.shields.io/badge/Standards-HISS--21-06b6d4?style=for-the-badge&logo=nasa&labelColor=111a35)](AGENTS.md)
+[![Power of 10](https://img.shields.io/badge/NASA_JPL-Power_of_10-3b82f6?style=for-the-badge&logo=nasa&labelColor=111a35)](CONTRIBUTING.md#modernized-nasa-jpl-power-of-10-rules)
+[![Conventional Commits](https://img.shields.io/badge/Commits-Conventional-8b5cf6?style=for-the-badge&logo=conventionalcommits&logoColor=white&labelColor=111a35)](CONTRIBUTING.md)
 
 <!-- praetor:readme-governance:start -->
 Praetor manages this repository's declared governance policy. This managed

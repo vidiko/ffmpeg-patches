@@ -8,15 +8,17 @@ Set `version` to a tag from the [release page](https://github.com/vidiko/ffmpeg-
 
 ```bash
 version=v0.0.0  # replace with the tag you want
+owner=vidiko    # for v0.7.0 and older: owner=VMAFx
 gh release download "$version" --repo vidiko/ffmpeg-patches
 cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/vidiko/ffmpeg-patches/.github/workflows/release-build.yml@refs/tags/$version" \
+  --certificate-identity "https://github.com/$owner/ffmpeg-patches/.github/workflows/release-build.yml@refs/tags/$version" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 sha256sum --check SHA256SUMS
-gh attestation verify "ffmpeg-patches-$version.tar.gz" --repo vidiko/ffmpeg-patches
+gh attestation verify "ffmpeg-patches-$version.tar.gz" --repo "$owner/ffmpeg-patches" \
+  --bundle "ffmpeg-patches-$version.provenance.sigstore.json"
 ```
 
-The release page shows the same commands with the tag filled in.
+`owner` is the GitHub organisation that signed the release. The repository moved to `vidiko` after `v0.7.0`, and a signature keeps the name it was made under.
 
 ## Apply the archive
 

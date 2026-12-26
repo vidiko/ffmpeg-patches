@@ -20,6 +20,10 @@ import docs_site  # noqa: E402
 import series  # noqa: E402
 
 BASE = "FFMPEG_REMOTE=https://example.org/f.git\nFFMPEG_TAG=n1.0\nFFMPEG_COMMIT=" + "a" * 40 + "\n"
+LINK_CHECK = (
+    "lychee --offline --include-fragments --index-files index.html "
+    "--root-dir \"$PWD/build-docs\" 'build-docs/**/*.html'"
+)
 PATCH = "From: A <a@example.org>\nSubject: [PATCH] avfilter/x: use a*b | c\n\n---\n"
 
 
@@ -150,11 +154,28 @@ class PagesTest(unittest.TestCase):
         self.assertIn("draft == true", steps[0]["if"])
         self.assertTrue(runs[0].strip().endswith("exit 1"))
         self.assertIn("mkdocs build --strict", runs)
-        links = [run for run in runs if run.startswith("lychee ")]
-        self.assertEqual(len(links), 1)
-        self.assertIn("--include-fragments", links[0])
-        self.assertIn("'build-docs/**/*.html'", links[0])
-        self.assertNotIn("|", links[0])
+        links = [" ".join(run.replace("\\\n", " ").split()) for run in runs if "lychee --" in run]
+        self.assertEqual(links, [LINK_CHECK])
+
+    def test_no_check_can_be_skipped_or_ignored(self) -> None:
+        """Every event reaches the build job, and none of its steps may fail quietly."""
+        text = (ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8")
+        workflow = yaml.safe_load(text)
+        self.assertEqual(set(workflow["on"]), {"pull_request", "push", "merge_group"})
+        self.assertEqual(workflow["on"]["push"], {"branches": ["main"]})
+        self.assertNotIn("continue-on-error", text)
+        build = workflow["jobs"]["build"]
+        self.assertEqual(build["name"], "docs (site build and links)")
+        self.assertNotIn("if", build)
+        for step in build["steps"][1:-1]:
+            self.assertEqual(step["if"], "github.event.pull_request.draft != true", step)
+
+    def test_theme_loads_nothing_from_outside(self) -> None:
+        """The theme fonts stay off and the site adds only its own stylesheet."""
+        text = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^  font: false$")
+        self.assertRegex(text, r"(?m)^extra_css:\n  - stylesheets/site\.css\n\n")
+        self.assertNotIn("extra_javascript", text)
 
     def test_only_a_push_to_main_publishes(self) -> None:
         """The deploy job alone may write, and only for main."""

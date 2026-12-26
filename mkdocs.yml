@@ -5,7 +5,7 @@
 # Build it here:  mkdocs build --strict   (tools: docs/requirements.txt)
 site_name: ffmpeg-patches
 site_url: https://vidiko.github.io/ffmpeg-patches/
-site_description: Shared FFmpeg fixes for the VMAFx and Pelorus projects, applied in order onto one pinned FFmpeg release.
+site_description: ffmpeg-patches holds the FFmpeg fixes that two video projects, VMAFx and Pelorus, both need.
 repo_url: https://github.com/vidiko/ffmpeg-patches
 repo_name: vidiko/ffmpeg-patches
 edit_uri: edit/main/docs/

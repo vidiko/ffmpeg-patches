@@ -199,7 +199,8 @@ jobs:
         # as system headers so that only the generator is judged. The Vulkan
         # loader finds the exported entry point of the fault layer with dlsym;
         # .config/cppcheck/vulkan-layer.cfg names it as an entry point, so
-        # cppcheck knows its caller. The fault layer reads secure_getenv and
+        # cppcheck knows its caller; it also names clCreateBuffer, which the
+        # preloaded OpenCL fault library defines. The fault layer reads secure_getenv and
         # strnlen, which glibc declares under _GNU_SOURCE; the flag comes from
         # the command line because clang-tidy rejects a reserved identifier
         # defined in the source.
@@ -282,6 +283,8 @@ jobs:
         # another device or when a device case is skipped instead of run.
         # The in-graph reset cases run libavfilter/tests/hqdn3d_vulkan on
         # the same devices; the step before runs fate-filter-hqdn3d-vulkan.
+        # libavfilter/tests/tonemap_opencl (0030) sends frames with changing
+        # properties through one tonemap_opencl filter.
         if: >-
           github.event.pull_request.draft != true && env.IN_SCOPE == 'true' &&
           (needs.scope.result != 'success' || needs.scope.outputs.parity == 'true')
@@ -313,6 +316,12 @@ jobs:
           probe vulkan=vk:0 llvmpipe
           probe opencl=ocl:0.0 rusticl
           export HQDN3D_RESET_TOOL="$PWD/build/libavfilter/tests/hqdn3d_vulkan"
+          if ! make -C build libavfilter/tests/tonemap_opencl; then
+            echo "::error::libavfilter/tests/tonemap_opencl does not build"
+            exit 1
+          fi
+          # The test finds the program on PATH; last, so it hides no other command.
+          export PATH="$PATH:$PWD/build/libavfilter/tests"
           python3 -m unittest -v -k matches_cpu -k temporal_only -k graph_rebuild \
             -k in_graph_resize -k unsupported_format -k planted -k MismatchRule \
             tests.test_hqdn3d_vulkan tests.test_hqdn3d_opencl 2>&1 | tee parity.log

@@ -2,31 +2,31 @@
 
 A release is a fixed state of the series with checksums and signatures. Pin its tag and the SHA-256 of its archive in your build.
 
-## Download and check
+## Download, check and apply
 
-Set `version` to a tag from the [release page](https://github.com/vidiko/ffmpeg-patches/releases). You need the GitHub command line tool `gh` and [cosign](https://docs.sigstore.dev/cosign/).
+You need the GitHub command line tool `gh` and [cosign](https://docs.sigstore.dev/cosign/). Set `version` to a tag from the [release page](https://github.com/vidiko/ffmpeg-patches/releases):
 
 ```bash
-version=v0.0.0  # replace with the tag you want
-owner=vidiko    # for v0.7.0 and older: owner=VMAFx
-gh release download "$version" --repo vidiko/ffmpeg-patches
-cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity "https://github.com/$owner/ffmpeg-patches/.github/workflows/release-build.yml@refs/tags/$version" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
-sha256sum --check SHA256SUMS
-gh attestation verify "ffmpeg-patches-$version.tar.gz" --repo "$owner/ffmpeg-patches" \
-  --bundle "ffmpeg-patches-$version.provenance.sigstore.json"
+version=v0.0.0
+owner=vidiko
 ```
 
-`owner` is the GitHub organisation that signed the release. The repository moved to `vidiko` after `v0.7.0`, and a signature keeps the name it was made under.
+`owner` is the GitHub organisation that signed the release. The repository moved to `vidiko` after `v0.7.0`, and a signature keeps the name it was made under, so use `owner=VMAFx` for `v0.7.0` and older.
 
-## Apply the archive
+Then run this as one command. It stops at the first step that fails, so nothing from an archive that fails a check is unpacked or run:
 
 ```bash
-tar -xzf "ffmpeg-patches-$version.tar.gz"
-cd "ffmpeg-patches-$version"
-. ./base.env
-git clone --branch "$FFMPEG_TAG" --depth 1 "$FFMPEG_REMOTE" ffmpeg
+gh release download "$version" --repo vidiko/ffmpeg-patches &&
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/$owner/ffmpeg-patches/.github/workflows/release-build.yml@refs/tags/$version" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS &&
+sha256sum --check SHA256SUMS &&
+gh attestation verify "ffmpeg-patches-$version.tar.gz" --repo "$owner/ffmpeg-patches" \
+  --bundle "ffmpeg-patches-$version.provenance.sigstore.json" &&
+tar -xzf "ffmpeg-patches-$version.tar.gz" &&
+cd "ffmpeg-patches-$version" &&
+. ./base.env &&
+git clone --branch "$FFMPEG_TAG" --depth 1 "$FFMPEG_REMOTE" ffmpeg &&
 python3 scripts/series.py apply --expect-base ffmpeg
 ```
 

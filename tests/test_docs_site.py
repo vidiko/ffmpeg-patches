@@ -24,6 +24,7 @@ LINK_CHECK = (
     "lychee --offline --include-fragments --index-files index.html "
     "--root-dir \"$PWD/build-docs\" 'build-docs/**/*.html'"
 )
+SITE = "https://vidiko.github.io/ffmpeg-patches/"
 PATCH = "From: A <a@example.org>\nSubject: [PATCH] avfilter/x: use a*b | c <d> [e] `f`\n\n---\n"
 
 
@@ -83,6 +84,22 @@ class HookTest(unittest.TestCase):
             " | vmafx, pelorus |",
         )
 
+    def test_contribution_title_stays_text(self) -> None:
+        """A title from the records cannot add HTML, a link or emphasis to a page."""
+        data = series.read_contributions(ROOT, series.Findings())
+        entry = dict(data["contributions"][0])
+        for title, shown in (
+            ("x <svg onload=alert(1)>", r"| x \<svg onload=alert(1)\> |"),
+            ("[a](javascript:b)", r"| \[a\](javascript:b) |"),
+            ("*a* `b` _c_ d_e", r"| \*a\* \`b\` \_c\_ d_e |"),
+            ("a\\<b>", r"| a\\\<b\> |"),
+        ):
+            entry["title"] = title
+            row = series.contributions_table({**data, "contributions": [entry]})
+            with self.subTest(title=title):
+                self.assertIn(shown, row)
+                self.assertIn(f"[{entry['number']}]({entry['url']})", row)
+
     def test_incomplete_base_stops_the_build(self) -> None:
         """A base.env without the commit raises instead of giving half a sentence."""
         make_series(self.root)
@@ -138,6 +155,37 @@ class PagesTest(unittest.TestCase):
         """The site shows the table that README.md carries."""
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(docs_site.contributions_text(ROOT).strip(), readme)
+
+    def test_readme_links_work_outside_the_repository(self) -> None:
+        """README.md is in the release archive without docs/, so it links the site."""
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"\]\(docs/[^)]*\.md[^)]*\)", readme), [])
+        links = re.findall(rf"\]\({re.escape(SITE)}([^)#]*)\)", readme)
+        self.assertGreater(len(links), 10)
+        for link in links:
+            page = ROOT / "docs" / link
+            found = (page / "index.md", page / "README.md", page.with_suffix(".md"))
+            with self.subTest(link=link):
+                self.assertTrue(any(name.is_file() for name in found))
+
+    def test_filled_pages_are_linked_on_the_site(self) -> None:
+        """A page the build fills shows no table on the forge, so other pages link the site."""
+        page = (ROOT / "docs/reference/contributions.md").read_text(encoding="utf-8")
+        self.assertIn(f"]({SITE}reference/upstream/)", page)
+        self.assertNotIn("](upstream.md)", page)
+
+    def test_release_commands_stop_at_the_first_failure(self) -> None:
+        """Nothing of a release is unpacked or read after a check that failed."""
+        page = (ROOT / "docs/guides/use-a-release.md").read_text(encoding="utf-8")
+        blocks = re.findall(r"```bash\n(.*?)```", page, re.DOTALL)
+        gated = [block for block in blocks if "gh release download" in block]
+        self.assertEqual(len(gated), 1)
+        steps = gated[0].replace("\\\n", " ").strip().split("\n")
+        self.assertTrue(all(step.endswith("&&") for step in steps[:-1]), steps)
+        order = ["cosign", "sha256sum", "gh attestation", "tar", "cd", ". ./base.env"]
+        found = [next(i for i, step in enumerate(steps) if step.startswith(o)) for o in order]
+        self.assertEqual(found, sorted(found))
+        self.assertEqual([b for b in blocks if "tar -xzf" in b or ". ./base.env" in b], gated)
 
     def test_pages_load_nothing_from_outside(self) -> None:
         """Neither the stylesheet nor a page names an outside font, script or image."""

@@ -25,7 +25,7 @@ The last command prints one line for each patch, starting with `applied`. The fo
 
 Both projects build on these patches today, but there is no version 1.0 yet, so the set can still change between releases.
 
-**[Documentation](https://vidiko.github.io/ffmpeg-patches/)** · [Get started](https://vidiko.github.io/ffmpeg-patches/start/) · [Patches](https://vidiko.github.io/ffmpeg-patches/reference/patches/) · [Use a signed release](docs/guides/use-a-release.md)
+**[Documentation](https://vidiko.github.io/ffmpeg-patches/)** · [Get started](https://vidiko.github.io/ffmpeg-patches/start/) · [Patches](https://vidiko.github.io/ffmpeg-patches/reference/patches/) · [Use a signed release](https://vidiko.github.io/ffmpeg-patches/guides/use-a-release/)
 
 ## How it works
 
@@ -51,24 +51,24 @@ classDef send fill:#2a1d0b,stroke:#f59e0b,stroke-width:2px,color:#e2e8f0
 - Each patch in [`patches/`](patches/) has a `.toml` file beside it with its state: `unsubmitted`, `submitted`, `merged` or `rejected`.
 - A patch leaves the series once FFmpeg has merged the fix and a release with it is pinned here. A declined or withdrawn fix stays only while the pinned release needs it.
 
-[How the series works](docs/guides/how-it-works.md) has the details, and [Repository layout](docs/reference/repository.md) lists the main files.
+[How the series works](https://vidiko.github.io/ffmpeg-patches/guides/how-it-works/) has the details, and [Repository layout](https://vidiko.github.io/ffmpeg-patches/reference/repository/) lists the main files.
 
 ## Guides and reference
 
 | Task | Page |
 | :--- | :--- |
-| Change or add a patch | [Change a patch](docs/guides/change-a-patch.md) |
-| Send a fix to FFmpeg | [Prepare a pull request for FFmpeg](docs/guides/submit-upstream.md) |
-| Find conversions FFmpeg inserted on its own | [Graph check](docs/guides/graph-check.md) |
-| Run FFmpeg under Vulkan validation | [Vulkan validation runs](docs/guides/vulkan-validation.md) |
-| Compare GPU tone mapping | [Tone-map parity](docs/guides/tone-map-parity.md) |
-| See what CI checks | [Checks](docs/reference/checks.md) |
-| Keep the pull request records | [Contribution records](docs/reference/contributions.md) |
-| Read past decisions | [Decision records](docs/adr/README.md) |
+| Change or add a patch | [Change a patch](https://vidiko.github.io/ffmpeg-patches/guides/change-a-patch/) |
+| Send a fix to FFmpeg | [Prepare a pull request for FFmpeg](https://vidiko.github.io/ffmpeg-patches/guides/submit-upstream/) |
+| Find conversions FFmpeg inserted on its own | [Graph check](https://vidiko.github.io/ffmpeg-patches/guides/graph-check/) |
+| Run FFmpeg under Vulkan validation | [Vulkan validation runs](https://vidiko.github.io/ffmpeg-patches/guides/vulkan-validation/) |
+| Compare GPU tone mapping | [Tone-map parity](https://vidiko.github.io/ffmpeg-patches/guides/tone-map-parity/) |
+| See what CI checks | [Checks](https://vidiko.github.io/ffmpeg-patches/reference/checks/) |
+| Keep the pull request records | [Contribution records](https://vidiko.github.io/ffmpeg-patches/reference/contributions/) |
+| Read past decisions | [Decision records](https://vidiko.github.io/ffmpeg-patches/adr/) |
 
 ## Contribute
 
-[CONTRIBUTING.md](CONTRIBUTING.md) holds the development workflow, the coding standards and the local checks. [Contribute](docs/development/index.md) links the workflow runs.
+[CONTRIBUTING.md](CONTRIBUTING.md) holds the development workflow, the coding standards and the local checks. [Contribute](https://vidiko.github.io/ffmpeg-patches/development/) links the workflow runs.
 
 ## Support ffmpeg-patches
 
@@ -105,13 +105,13 @@ Pull requests on the FFmpeg forge that came out of this series and its consumers
 | [24970](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24970) | `master` | merged 2026-12-05 (`b4379bc26349`), in no release yet | avutil/vulkan: don't release frames to VK_QUEUE_FAMILY_IGNORED | 0001 |
 | [24973](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24973) | `master` | open | avfilter/vf_libvmaf: fix error paths (frame leak, frame count, uninitialized score, CUDA context) | 0041 |
 | [24974](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24974) | `master` | merged 2026-10-20 (`2a8c6d30b934`), in n9.1 | avcodec/av1dec: remove the coding bias from exported chroma grain params | none |
-| [24975](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24975) | `release/9.0` | merged 2026-10-12 (`7e93014c5bbb`), in n9.0.3 | [release/9.0] hwcontext_vulkan: only originate host image layout transitions from copyable layouts | none |
+| [24975](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24975) | `release/9.0` | merged 2026-10-12 (`7e93014c5bbb`), in n9.0.3 | \[release/9.0\] hwcontext_vulkan: only originate host image layout transitions from copyable layouts | none |
 | [24977](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24977) | `master` | open | avcodec/vaapi_encode_h265: enable cu_qp_delta for ROI in CQP mode | none |
 | [24978](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24978) | `master` | open | avfilter/vf_libvmaf: add max pool method, reject unknown ones | none |
 | [24993](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24993) | `master` | closed | avcodec/nvenc: keep hevc_nvenc user data SEI within the picture limit | none |
 | [24994](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/24994) | `master` | merged 2026-10-24 (`96b7f8281a5f`), in no release yet | avcodec/nvenc: drop hevc_nvenc SEI above a fixed size | 0003 |
 | [25053](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25053) | `master` | open | hwcontext_vulkan: import a frame again when the CUDA context changes | 0007 |
-| [25060](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25060) | `release/9.0` | merged 2026-10-14 (`669f5ab083c7`), in n9.0.3 | [release/9.0] vulkan: de-phase queue rotation and pin video pools to a single queue | none |
+| [25060](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25060) | `release/9.0` | merged 2026-10-14 (`669f5ab083c7`), in n9.0.3 | \[release/9.0\] vulkan: de-phase queue rotation and pin video pools to a single queue | none |
 | [25109](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25109) | `master` | open | avutil/hwcontext_vaapi: accept GR1616 for P010/P012 DRM import | 0004 |
 | [25110](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25110) | `master` | closed | avutil/hwcontext_vulkan: wait on the CPU before RADV DRM mapping | 0006 |
 | [25111](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25111) | `master` | closed | Fix GCC 14 and 16 warnings in libavcodec, libavfilter, libavformat and tests | 0002 |

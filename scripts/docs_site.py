@@ -33,11 +33,6 @@ STATUS_TEXT = {
 }
 
 
-def cell(text: str) -> str:
-    """TEXT with the characters escaped that Markdown would read in a table cell."""
-    return re.sub(r"([\\|*_<>\[\]`])", r"\\\1", text)
-
-
 def read_names(root: Path) -> list[str]:
     """The listed patch names in series order."""
     findings = series.Findings()
@@ -84,7 +79,7 @@ def patch_row(root: Path, number: int, name: str) -> str:
     state = f"[{meta['status']}]({upstream})" if upstream else meta["status"]
     consumers = ", ".join(meta.get("consumers", []))
     link = f"[{number:04d}]({REPOSITORY}/blob/main/patches/{name})"
-    return f"| {link} | {cell(series.patch_subject(path))} | {state} | {consumers} |"
+    return f"| {link} | {series.table_text(series.patch_subject(path))} | {state} | {consumers} |"
 
 
 def patches_text(root: Path) -> str:

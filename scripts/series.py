@@ -1116,6 +1116,11 @@ def contribution_state(entry: dict) -> str:
     return f"merged {entry['merged_at'][:10]} (`{entry['merged_commit'][:12]}`), {release}"
 
 
+def table_text(text: str) -> str:
+    """TEXT with the characters escaped that Markdown would read in a table cell."""
+    return re.sub(r"([\\|*<>\[\]`]|(?<![^\W_])_|_(?![^\W_]))", r"\\\1", text)
+
+
 def contributions_table(data: dict) -> str:
     """One README row per pull request, listing all patch numbers and the read day."""
     lines = [
@@ -1126,7 +1131,7 @@ def contributions_table(data: dict) -> str:
         patches = ", ".join(patch[:4] for patch in contribution_patches(entry)) or "none"
         lines.append(
             f"| [{entry['number']}]({entry['url']}) | `{entry['base']}` "
-            f"| {contribution_state(entry)} | {entry['title']} | {patches} |"
+            f"| {contribution_state(entry)} | {table_text(entry['title'])} | {patches} |"
         )
     lines += ["", f"State read from the FFmpeg forge on {data['checked']}."]
     return "\n".join(lines)

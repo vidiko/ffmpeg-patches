@@ -82,7 +82,7 @@ classDef send fill:#2a1d0b,stroke:#f59e0b,stroke-width:2px,color:#e2e8f0
 - Each patch in [`patches/`](patches/) has a `.toml` file beside it with its state: `unsubmitted`, `submitted`, `merged` or `rejected`.
 - A patch leaves the series once FFmpeg has merged the fix and a release with it is pinned here. A declined or withdrawn fix stays only while the pinned release needs it.
 
-[How the series works](docs/guides/how-it-works.md) has the details, and [Repository layout](docs/reference/repository.md) lists every file.
+[How the series works](docs/guides/how-it-works.md) has the details, and [Repository layout](docs/reference/repository.md) lists the main files.
 
 ## Guides and reference
 
@@ -205,8 +205,9 @@ State read from the FFmpeg forge on 2026-12-23.
 
 ### Licence
 
-The patches change FFmpeg's sources and keep FFmpeg's LGPL-2.1-or-later. The
-tooling and documentation are EUPL-1.2. `REUSE.toml` records both.
+The patches change FFmpeg's sources and keep the licence of the files they
+change: LGPL-2.1-or-later, and GPL-2.0-or-later for the `hqdn3d` filters. The
+tooling and documentation are EUPL-1.2. `REUSE.toml` records every file.
 
 ## Standards & Governance
 

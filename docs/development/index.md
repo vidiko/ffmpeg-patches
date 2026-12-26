@@ -24,3 +24,5 @@
 | [Upstream conflicts](https://github.com/vidiko/ffmpeg-patches/actions/workflows/upstream-conflicts.yml) | Open FFmpeg pull requests that no longer merge |
 | [Release](https://github.com/vidiko/ffmpeg-patches/actions/workflows/release.yml) | Gate, build and signatures of a release |
 | [Scanners](https://github.com/vidiko/ffmpeg-patches/actions/workflows/scanners.yml) | Secrets, dependencies, code and workflow scans |
+| [Docs](https://github.com/vidiko/ffmpeg-patches/actions/workflows/docs.yml) | Build, links and publication of this site |
+| [REUSE](https://github.com/vidiko/ffmpeg-patches/actions/workflows/reuse.yml) | Licence information of every file |

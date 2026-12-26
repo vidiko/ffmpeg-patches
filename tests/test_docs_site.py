@@ -81,8 +81,17 @@ class HookTest(unittest.TestCase):
 
     def test_unknown_marker_stops_the_build(self) -> None:
         """A misspelt marker is an error, not a comment that vanishes from the page."""
-        with self.assertRaisesRegex(series.SeriesError, "series:patchs"):
-            docs_site.fill("<!-- series:patchs -->", self.root)
+        for name in ("series:patchs", "series:Patches", "series:patch_table", "serie:patches"):
+            for line in (f"<!-- {name} -->", f"<!--{name}-->", f"  <!-- {name}--> "):
+                with self.subTest(line=line), self.assertRaisesRegex(series.SeriesError, name):
+                    docs_site.fill(line, self.root)
+
+    def test_marker_spacing_does_not_matter(self) -> None:
+        """A known marker is filled whatever the space around it."""
+        make_series(self.root)
+        for line in ("<!--series:base-->", "  <!-- series:base --> "):
+            with self.subTest(line=line):
+                self.assertIn("`n1.0`", docs_site.fill(line, self.root))
 
     def test_text_without_a_marker_is_unchanged(self) -> None:
         """Other comments and a marker inside a line stay as they are."""
@@ -126,6 +135,26 @@ class PagesTest(unittest.TestCase):
         for page in sorted((ROOT / "docs").rglob("*.md")):
             text = page.read_text(encoding="utf-8")
             self.assertNotRegex(text, r"<script|!\[[^\]]*\]\(https?:|\bsrc=\"https?:", page.name)
+
+    def test_site_build_runs_the_hook(self) -> None:
+        """mkdocs.yml names the hook, without which the tables stay empty."""
+        text = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^hooks:\n  - scripts/docs_site\.py$")
+
+    def test_a_pull_request_builds_and_checks_the_site(self) -> None:
+        """The build is strict, the links are checked and a draft does not pass."""
+        workflow = yaml.safe_load((ROOT / ".github/workflows/docs.yml").read_text(encoding="utf-8"))
+        self.assertIn("pull_request", workflow["on"])
+        steps = workflow["jobs"]["build"]["steps"]
+        runs = [step.get("run", "") for step in steps]
+        self.assertIn("draft == true", steps[0]["if"])
+        self.assertTrue(runs[0].strip().endswith("exit 1"))
+        self.assertIn("mkdocs build --strict", runs)
+        links = [run for run in runs if run.startswith("lychee ")]
+        self.assertEqual(len(links), 1)
+        self.assertIn("--include-fragments", links[0])
+        self.assertIn("'build-docs/**/*.html'", links[0])
+        self.assertNotIn("|", links[0])
 
     def test_only_a_push_to_main_publishes(self) -> None:
         """The deploy job alone may write, and only for main."""

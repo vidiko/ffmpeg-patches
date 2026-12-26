@@ -9,7 +9,8 @@ per pull request, for other pages to read. Its `patch` field is a string of
 patch filenames separated by a comma and a space, or an empty string when
 the series carries none. Every named patch must link to that pull request
 and match its state.
-The table lists all their series numbers and is generated from that file:
+The [contribution table](upstream.md) lists the series numbers of those patches
+and is generated from that file:
 edit the file, then run `python3 scripts/series.py contributions --write`.
 The pre-commit hook also regenerates and stages `README.md` whenever
 `upstream-contributions.json` is staged.

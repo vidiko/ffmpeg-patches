@@ -30,6 +30,8 @@ python3 scripts/series.py apply --expect-base ffmpeg
 
 You can also apply the patches without the script: run `git am --3way` on each file in the order of `series.txt`.
 
+The archives of `v0.7.0`, `v0.8.0-rc.1` and `v0.8.0-rc.2` lack modules that `scripts/series.py` imports, so the script stops there with `ModuleNotFoundError`. For those releases use `git am`, or clone the repository at the tag.
+
 ## Files of a release
 
 | File | Content |

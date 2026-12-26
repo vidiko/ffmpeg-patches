@@ -20,7 +20,7 @@ The site build counts these from the metadata files, so the numbers match the co
 
 ## What comes next
 
-Open work is planned in [milestones](https://github.com/vidiko/ffmpeg-patches/milestones). The next larger step is version 1.0, once both projects take the series from a release.
+Open work is planned in [milestones](https://github.com/vidiko/ffmpeg-patches/milestones). Version 1.0 follows once both projects take the series from a release.
 
 ## Version numbers
 

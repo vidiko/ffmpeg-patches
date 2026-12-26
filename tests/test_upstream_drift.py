@@ -83,7 +83,9 @@ class Fixture:
                 f"From {'0' * 40} Mon Sep 17 00:00:00 2001\n"
                 "From: Dev <dev@invalid>\nDate: Mon, 2 Nov 2026 00:00:00 +0000\n"
                 "Subject: [PATCH] lib: change\n\nSigned-off-by: Dev <dev@invalid>\n"
-                "---\ndiff --git a/lib.c b/lib.c\n",
+                "---\n lib.c | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\n"
+                "diff --git a/lib.c b/lib.c\n--- a/lib.c\n+++ b/lib.c\n"
+                "@@ -1 +1 @@\n-old\n+new\n",
                 encoding="utf-8",
             )
             (self.root / "patches" / name).with_suffix(".toml").write_text(

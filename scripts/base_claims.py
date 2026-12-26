@@ -12,9 +12,13 @@ whose head is named instead of checking claims, after the same input and
 optional pull-head validation.
 Dependency lists pair each reference with its own head; an ambiguous lone
 trailing head is rejected. Only members that name a head count toward the limit.
+A linked reference with a head is rejected when its link opens another pull than
+the number it shows, or the same number outside the repository of the pull JSON.
 Known limits: a head on another line than its reference, a head after a plain "at",
 a head with other words between marker and hex, and a pull of another repository
-(owner/repo#N) are not read.
+(owner/repo#N) are not read; nor is a link with brackets in its text or target.
+Without html_url in the pull JSON, or for a link such as ../pulls/N, only the
+number of a link is compared, not its repository.
 """
 
 from __future__ import annotations
@@ -60,6 +64,11 @@ SENTENCE_BREAK = re.compile(r"[.!?]\s|;")
 CLAUSE_BREAK = re.compile(r"[;,|()]|\.\s")
 # Code, bold and link marks around a reference or a head; the marked text stays.
 LINK = re.compile(r"\[([^\[\]]*)\](?:\([^()\s]*(?:\s+\"[^\"]*\")?\)|\[[^\[\]\s]*\])")
+# A link in use: its text, then an inline target, a definition label, or nothing (a shortcut).
+LINK_USE = re.compile(r"\[([^\[\]]*)\](?:\(<?([^()\s<>]*)>?(?:\s+\"[^\"]*\")?\)|\[([^\[\]]*)\])?")
+LINK_DEFINITION = re.compile(r" {0,3}\[([^\[\]]+)\]:\s*<?([^\s<>]+)")
+PULL_TARGET = re.compile(r"(?:(.*)/)?(?:pulls?|issues)/([0-9]{1,18})(?![0-9])")
+LINK_NUMBER = re.compile(r"(?<![0-9A-Za-z])[0-9]{1,7}(?![0-9A-Za-z])")
 MARKS = re.compile(r"[`*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HISTORY_WORDS = re.compile(r"\b(previous|prior|earlier|former|old)\b", re.IGNORECASE)
@@ -654,12 +663,39 @@ def _check_dependency_count(records: list[tuple[int, str | None]]) -> None:
         raise ValueError(f"more than {MAX_DEPENDENCIES} dependency PRs with a named head")
 
 
+def _link_label(label: str) -> str:
+    """Normalize a link label the way CommonMark matches it to its definition."""
+    return " ".join(label.split()).casefold()
+
+
+def _link_definitions(text: str) -> dict[str, str]:
+    """Return the target of each link label the claim lines define; the first one wins."""
+    definitions: dict[str, str] = {}
+    for line in _claim_lines(text):
+        definition = LINK_DEFINITION.match(line)
+        if definition is not None:
+            definitions.setdefault(_link_label(definition.group(1)), definition.group(2))
+    return definitions
+
+
+def _plain_line(line: str, definitions: dict[str, str]) -> str:
+    """Drop code, bold and link marks from a line; a bare label is a link when defined."""
+
+    def shown_text(link: re.Match[str]) -> str:
+        """Return the visible text of a defined reference link, or the match unchanged."""
+        label = link.group(3) or link.group(1)
+        return link.group(1) if _link_label(label) in definitions else link.group(0)
+
+    return MARKS.sub("", LINK_USE.sub(shown_text, LINK.sub(r"\1", line)))
+
+
 def _dependency_records(text: str) -> list[tuple[int, str | None]]:
     """Collect bounded member records with marks removed, rejecting ambiguous lists."""
+    definitions = _link_definitions(text)
     records = [
         claim
         for line in _claim_lines(text)
-        for sentence in _split_claim_sentences(MARKS.sub("", LINK.sub(r"\1", line)))
+        for sentence in _split_claim_sentences(_plain_line(line, definitions))
         for claim in _sentence_dependencies(sentence)
     ]
     _check_dependency_count(records)
@@ -669,6 +705,52 @@ def _dependency_records(text: str) -> list[tuple[int, str | None]]:
 def find_dependency_claims(text: str) -> list[tuple[int, str]]:
     """Return members' own nonhistorical heads; raise ValueError on ambiguity or excess."""
     return [(number, head) for number, head in _dependency_records(text) if head is not None]
+
+
+def _link_targets(text: str) -> Iterator[tuple[str, str, str]]:
+    """Yield each claim line with the text and the target of every link used on it."""
+    definitions = _link_definitions(text)
+    for line in _claim_lines(text):
+        for link in LINK_USE.finditer(line):
+            shown, inline, label = link.groups()
+            target = definitions.get(_link_label(label or shown), "") if inline is None else inline
+            yield line, shown, target
+
+
+def _pull_repository(payload: dict[str, object]) -> str | None:
+    """Return //host/owner/repo from the html_url of the pull JSON, or None without one."""
+    url = payload.get("html_url")
+    match = PULL_TARGET.match(url) if isinstance(url, str) else None
+    scheme, separator, repository = (match.group(1) or "" if match else "").partition("//")
+    return f"//{repository}".casefold() if separator and scheme in ("http:", "https:") else None
+
+
+def _is_foreign(prefix: str, repository: str | None) -> bool:
+    """Report whether an absolute link prefix names another repository than ours."""
+    if repository is None:
+        return False
+    prefix = re.sub(r"^https?:(?=//)", "", prefix, flags=re.IGNORECASE).casefold()
+    if prefix.startswith("//"):
+        return prefix != repository
+    return prefix.startswith("/") and prefix != "/" + repository[2:].partition("/")[2]
+
+
+def _check_claim_links(targets: list[tuple[str, str]], repository: str | None) -> None:
+    """Raise ValueError when a claimed number links to a pull other than the one read for it."""
+    for label, text in targets:
+        definitions = _link_definitions(text)
+        for line, shown, target in _link_targets(text):
+            pull = PULL_TARGET.match(re.split(r"[?#]", target, maxsplit=1)[0])
+            if pull is None:
+                continue
+            numbers = {int(number) for number in LINK_NUMBER.findall(shown)}
+            opened, foreign = int(pull.group(2)), _is_foreign(pull.group(1) or "", repository)
+            if opened in numbers and not foreign:
+                continue
+            for number, _ in find_dependency_claims(_plain_line(line, definitions)):
+                if number in numbers:
+                    place = " in another repository" if foreign else ""
+                    raise ValueError(f"{label}: #{number} links to #{opened}{place}: {target}")
 
 
 def stale_claims(text: str, merge_base: str) -> list[str]:
@@ -715,16 +797,18 @@ def _check_pull_head(payload: dict[str, object], expected_head: str | None) -> s
 
 def _load_targets(
     args: argparse.Namespace,
-) -> tuple[str | None, object, list[tuple[str, str]]]:
-    """Read head mismatch, merge base and labelled texts from parsed CLI arguments."""
+) -> tuple[str | None, object, list[tuple[str, str]], str | None]:
+    """Read head mismatch, merge base, labelled texts and repository from CLI arguments."""
     _validate_options(args)
     targets: list[tuple[str, str]] = []
     merge_base: object = args.merge_base
+    repository: str | None = None
     if args.pull_json is not None:
         payload = _read_pull_payload(args.pull_json)
         mismatch = _check_pull_head(payload, args.head)
         if mismatch is not None:
-            return mismatch, None, []
+            return mismatch, None, [], None
+        repository = _pull_repository(payload)
         merge_base = payload.get("merge_base")
         if args.live_body:
             body = payload.get("body")
@@ -735,7 +819,7 @@ def _load_targets(
         (args.label if args.label is not None else path, Path(path).read_text(encoding="utf-8"))
         for path in args.files
     )
-    return None, merge_base, targets
+    return None, merge_base, targets, repository
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -844,11 +928,12 @@ def main(argv: list[str] | None = None) -> int:
     """Check claims or list bounded dependency members, refusing ambiguous heads with rc 2."""
     args = _build_parser().parse_args(argv)
     try:
-        mismatch, merge_base, targets = _load_targets(args)
+        mismatch, merge_base, targets, repository = _load_targets(args)
         if mismatch is not None:
             print(mismatch, file=sys.stderr)
             return 3
         numbers = _claimed_numbers(targets)
+        _check_claim_links(targets, repository)
         heads = _load_dependencies(args.dependency_json)
         if args.list_dependencies:
             for number in numbers:

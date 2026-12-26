@@ -29,8 +29,9 @@
 #                          comment on an issue or PR; test claims must match the live PR head;
 #                          exits 78 when the body equals an own existing comment after whitespace normalization
 #                          with --tested-head, exits 80 for stale base or dependency-head claims in the comment or live PR body
-#                          the comment posts the body file as read once at start; a head change seen by the base check exits 76
+#                          the comment posts the body file as read once at start; a change of the head or the live PR body during the base check exits 76
 #                          the base check compares the full live head read by the last tested-head check
+#                          the base check reads every named dependency twice (also for edit-body); a head that moved in between exits 80
 #   ffmpeg-forgejo reply   (--tested-head <sha> --evidence <file> | --no-test-claims) <number> <review-id> <comment-id> <body-file>
 #                          answer a review comment inside its thread (same path, line and range); test claims must match the live PR head;
 #                          exits 78 when the body equals an own comment in that review, 1 unless the reply reads back at the same anchor
@@ -271,7 +272,25 @@ if not count:
 PY
 }
 
-# require_tested_head NUMBER TESTED [EVIDENCE]: check the live PR head and any evidence; set tested_live_head to the full live head.
+# pull_head: print the full lowercase head id of the pull JSON on stdin; fail without one.
+pull_head() {
+  python3 -c 'import json,re,sys
+try:
+    sha = json.load(sys.stdin)["head"]["sha"]
+except (KeyError, TypeError):
+    raise SystemExit(1)
+if not isinstance(sha, str) or re.fullmatch(r"[0-9a-fA-F]{40}", sha) is None:
+    raise SystemExit(1)
+print(sha.lower())' 2>/dev/null
+}
+
+# pull_body_digest: print a digest of the body field of the pull JSON on stdin.
+pull_body_digest() {
+  python3 -c 'import hashlib,json,sys
+print(hashlib.sha256(json.dumps(json.load(sys.stdin).get("body")).encode()).hexdigest())'
+}
+
+# require_tested_head NUMBER TESTED [EVIDENCE]: check the live PR head and any evidence; set tested_live_head to the full live head and tested_pull to the pull JSON.
 require_tested_head() {
   local number="$1" tested="$2" evidence="${3:-}" response status body live rc
   if response="$(pull_status "$number")"; then rc=0; else rc=$?; fi
@@ -292,41 +311,52 @@ require_tested_head() {
     exit 1
   fi
   body="${response#*$'\n'}"
-  if ! live="$(python3 -c 'import json,re,sys
-try:
-    sha = json.load(sys.stdin)["head"]["sha"]
-except (KeyError, TypeError):
-    raise SystemExit(1)
-if not isinstance(sha, str) or re.fullmatch(r"[0-9a-fA-F]{40}", sha) is None:
-    raise SystemExit(1)
-print(sha)' \
-    <<<"$body" 2>/dev/null)"; then
+  if ! live="$(pull_head <<<"$body")"; then
     printf 'ffmpeg-forgejo: cannot read the head of #%s (HTTP %s); tested head %s not checked.\n' \
       "$number" "$status" "$tested" >&2
     exit 1
   fi
-  live="${live,,}"
   if [[ "$live" != "$tested"* ]]; then
     printf 'ffmpeg-forgejo: tested head %s does not match live head %s.\n' \
       "$tested" "$live" >&2
     exit 76
   fi
   tested_live_head="$live"
+  tested_pull="$body"
   [ -z "$evidence" ] || require_claim_evidence "$evidence" "$live"
 }
 
-# fetch_dependency_head NUMBER: append a private pull file and checker args in the caller's cleanup scope.
-fetch_dependency_head() {
-  local dependency="$1" response status file
+# read_dependency_pull NUMBER: print the JSON of a dependency pull, or die.
+read_dependency_pull() {
+  local dependency="$1" response status
   [[ "$dependency" =~ ^[1-9][0-9]*$ ]] || die "base check: invalid dependency pull number: $dependency"
   response="$(pull_status "$dependency")" || die "base check: cannot read dependency pull #$dependency"
   status="${response%%$'\n'*}"
   [ "$status" = 200 ] || die "base check: cannot read dependency pull #$dependency (HTTP $status)"
+  printf '%s\n' "${response#*$'\n'}"
+}
+
+# fetch_dependency_head NUMBER: append a private pull file and checker args in the caller's cleanup scope.
+fetch_dependency_head() {
+  local dependency="$1" pull file
+  pull="$(read_dependency_pull "$dependency")" || exit 1
   file="$(mktemp)" || die "base check: cannot create dependency pull file"
   dependency_files+=("$file")
   chmod 600 "$file" || die "base check: cannot protect dependency pull file"
-  printf '%s\n' "${response#*$'\n'}" >"$file" || die "base check: cannot write dependency pull file"
+  printf '%s\n' "$pull" >"$file" || die "base check: cannot write dependency pull file"
   args+=(--dependency-json "$dependency=$file")
+}
+
+# require_unmoved_dependency NUMBER FILE: read a dependency again; exit 80 when its head left the one in FILE.
+require_unmoved_dependency() {
+  local dependency="$1" file="$2" pull checked now
+  pull="$(read_dependency_pull "$dependency")" || exit 1
+  checked="$(pull_head <"$file")" || die "base check: invalid head of dependency pull #$dependency"
+  now="$(pull_head <<<"$pull")" || die "base check: invalid head of dependency pull #$dependency"
+  [ "$now" != "$checked" ] || return 0
+  printf 'ffmpeg-forgejo: base check: dependency pull #%s moved from %s to %s during the check; update the text and retry.\n' \
+    "$dependency" "$checked" "$now" >&2
+  exit 80
 }
 
 # check_base_and_dependencies SELF BODY BODY-FILE ARGS...: check claims with bounded fetches and 120-second checker deadlines; clean private files; stale claims return 80.
@@ -334,6 +364,7 @@ check_base_and_dependencies() (
   local self="$1" body="$2" body_file="$3" dependencies dependency rc
   shift 3
   local -a args=("$@") numbers=() dependency_files=()
+  local i
   trap '/bin/rm -f -- "${dependency_files[@]}"' EXIT
   if dependencies="$(timeout 120 python3 -I "${self%/*}/base_claims.py" "${args[@]}" --list-dependencies "$body_file" <<<"$body")"; then
     rc=0
@@ -350,15 +381,19 @@ check_base_and_dependencies() (
     done
   fi
   if timeout 120 python3 -I "${self%/*}/base_claims.py" "${args[@]}" "$body_file" <<<"$body"; then
-    return 0
+    rc=0
   else
     rc=$?
   fi
   [ "$rc" -ne 1 ] || exit 80
-  return "$rc"
+  [ "$rc" -eq 0 ] || return "$rc"
+  # An equal second read of every head proves that all checked heads were live together.
+  for ((i = 0; i < ${#numbers[@]}; i++)); do
+    require_unmoved_dependency "${numbers[i]}" "${dependency_files[i]}"
+  done
 )
 
-# require_current_base NUMBER LIVE BODY-FILE HEAD LABEL: exit 80 for stale base or dependency-head claims in BODY-FILE (and live PR body when LIVE is 1); return 3 when the same pull read shows a head other than HEAD.
+# require_current_base NUMBER LIVE BODY-FILE HEAD LABEL: exit 80 for stale base or dependency-head claims in BODY-FILE (and live PR body when LIVE is 1); return 3 when the same pull read shows a head other than HEAD; set checked_pull to the pull JSON.
 require_current_base() {
   local number="$1" live="$2" body_file="$3" head="$4" label="$5" response status body self rc
   local -a args=(--pull-json - --head "$head" --label "$label")
@@ -367,6 +402,7 @@ require_current_base() {
   status="${response%%$'\n'*}"
   [ "$status" = 200 ] || die "base check: cannot read pull #$number (HTTP $status)"
   if [[ "$response" == *$'\n'* ]]; then body="${response#*$'\n'}"; else body=""; fi
+  checked_pull="$body"
   self="$(python3 -I -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve())' "${BASH_SOURCE[0]}")" \
     || die "base check: cannot resolve helper path: ${BASH_SOURCE[0]}"
   [ "$live" != 1 ] || args+=(--live-body)
@@ -1720,13 +1756,19 @@ print(" ".join(users + teams))' "$BOT_REVIEWER")"
         "$tested_head" >&2
       exit 76
     fi
-    # The dependency reads take time, so read the head once more just before the POST.
+    # The dependency reads take time, so read the head and the text once more just before the POST.
     if [ "$claim_mode" = "tested-head" ]; then
       checked_head="$tested_live_head"
       require_tested_head "$1" "$tested_head" "$evidence_file"
       if [ "$tested_live_head" != "$checked_head" ]; then
         printf 'ffmpeg-forgejo: live head %s differs from head %s the base check used; test it and retry.\n' \
           "$tested_live_head" "$checked_head" >&2
+        exit 76
+      fi
+      checked_text="$(pull_body_digest <<<"$checked_pull")" || die "base check: cannot read the live PR body"
+      live_text="$(pull_body_digest <<<"$tested_pull")" || die "base check: cannot read the live PR body"
+      if [ "$live_text" != "$checked_text" ]; then
+        printf 'ffmpeg-forgejo: the live PR body changed after the base check read it; retry.\n' >&2
         exit 76
       fi
     fi

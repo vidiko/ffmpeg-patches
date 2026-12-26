@@ -650,6 +650,16 @@ rules:
             - pattern: (..., $N, ...) = $V
             - pattern: (..., (..., $N, ...), ...) = $V
             - pattern: "[..., $N, ...] = $V"
+            - pattern: (..., *$N, ...) = $V
+            - pattern: "[..., *$N, ...] = $V"
+            # One level of nesting is covered; a deeper target is a known limit.
+            - pattern: (..., [..., $N, ...], ...) = $V
+            - pattern: "[..., (..., $N, ...), ...] = $V"
+            - pattern: "[..., [..., $N, ...], ...] = $V"
+            - pattern: (..., (..., *$N, ...), ...) = $V
+            - pattern: (..., [..., *$N, ...], ...) = $V
+            - pattern: "[..., (..., *$N, ...), ...] = $V"
+            - pattern: "[..., [..., *$N, ...], ...] = $V"
             - pattern: $A = $N = $V
             - pattern: $N = $A = $V
       - metavariable-regex:

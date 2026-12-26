@@ -24,6 +24,7 @@ number of a link is compared, not its repository.
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import re
 import sys
@@ -68,7 +69,6 @@ LINK = re.compile(r"\[([^\[\]]*)\](?:\([^()\s]*(?:\s+\"[^\"]*\")?\)|\[[^\[\]\s]*
 LINK_USE = re.compile(r"\[([^\[\]]*)\](?:\(<?([^()\s<>]*)>?(?:\s+\"[^\"]*\")?\)|\[([^\[\]]*)\])?")
 LINK_DEFINITION = re.compile(r" {0,3}\[([^\[\]]+)\]:\s*<?([^\s<>]+)")
 PULL_TARGET = re.compile(r"(?:(.*)/)?(?:pulls?|issues)/([0-9]{1,18})(?![0-9])")
-LINK_NUMBER = re.compile(r"(?<![0-9A-Za-z])[0-9]{1,7}(?![0-9A-Za-z])")
 MARKS = re.compile(r"[`*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HISTORY_WORDS = re.compile(r"\b(previous|prior|earlier|former|old)\b", re.IGNORECASE)
@@ -707,14 +707,23 @@ def find_dependency_claims(text: str) -> list[tuple[int, str]]:
     return [(number, head) for number, head in _dependency_records(text) if head is not None]
 
 
-def _link_targets(text: str) -> Iterator[tuple[str, str, str]]:
-    """Yield each claim line with the text and the target of every link used on it."""
-    definitions = _link_definitions(text)
-    for line in _claim_lines(text):
-        for link in LINK_USE.finditer(line):
-            shown, inline, label = link.groups()
-            target = definitions.get(_link_label(label or shown), "") if inline is None else inline
-            yield line, shown, target
+def _show_pull_links(
+    line: str, definitions: dict[str, str]
+) -> tuple[str, list[tuple[int, int, str]]]:
+    """Replace each link to a pull by its text; also return the text spans and targets."""
+    pieces: list[str] = []
+    spans: list[tuple[int, int, str]] = []
+    cursor = length = 0
+    for link in LINK_USE.finditer(line):
+        shown, inline, label = link.groups()
+        target = definitions.get(_link_label(label or shown), "") if inline is None else inline
+        if PULL_TARGET.match(re.split(r"[?#]", target, maxsplit=1)[0]) is None:
+            continue
+        pieces += [line[cursor : link.start()], shown]
+        length += link.start() - cursor + len(shown)
+        spans.append((length - len(shown), length, target))
+        cursor = link.end()
+    return "".join([*pieces, line[cursor:]]), spans
 
 
 def _pull_repository(payload: dict[str, object]) -> str | None:
@@ -735,22 +744,56 @@ def _is_foreign(prefix: str, repository: str | None) -> bool:
     return prefix.startswith("/") and prefix != "/" + repository[2:].partition("/")[2]
 
 
+def _blank_wrong_members(
+    line: str, definitions: dict[str, str], repository: str | None
+) -> tuple[str, list[tuple[int, str]]]:
+    """Write #0 for each member its link does not open; also return those numbers and why."""
+    text, spans = _show_pull_links(line, definitions)
+    starts = [start for start, _, _ in spans]
+    wrong: list[tuple[int, str]] = []
+
+    def blanked(member: re.Match[str]) -> str:
+        """Return the member unchanged, or numbered 0 when its link opens another pull."""
+        index = bisect.bisect_right(starts, member.start(1)) - 1
+        if index < 0 or member.start(1) >= spans[index][1]:
+            return member.group(0)
+        number, target = int(member.group(1)), spans[index][2]
+        pull = PULL_TARGET.match(re.split(r"[?#]", target, maxsplit=1)[0])
+        opened = int(pull.group(2)) if pull else 0
+        foreign = pull is not None and _is_foreign(pull.group(1) or "", repository)
+        if number == opened and not foreign:
+            return member.group(0)
+        place = " in another repository" if foreign else ""
+        wrong.append((number, f"#{number} links to #{opened}{place}: {target}"))
+        return member.group(0).removesuffix(member.group(1)) + "0"
+
+    return DEPENDENCY_MEMBER.sub(blanked, text), wrong
+
+
+def _claims_or_none(line: str) -> list[tuple[int, str]] | None:
+    """Return the claims of a line, or None when they are ambiguous."""
+    try:
+        return find_dependency_claims(line)
+    except ValueError:
+        return None
+
+
 def _check_claim_links(targets: list[tuple[str, str]], repository: str | None) -> None:
-    """Raise ValueError when a claimed number links to a pull other than the one read for it."""
+    """Raise ValueError when a claimed number links to a pull other than the one read for it.
+
+    Links count only when blanking their wrong members changes the claims read from the line.
+    """
     for label, text in targets:
         definitions = _link_definitions(text)
-        for line, shown, target in _link_targets(text):
-            pull = PULL_TARGET.match(re.split(r"[?#]", target, maxsplit=1)[0])
-            if pull is None:
+        unmarked = {MARKS.sub("", key): definitions[key] for key in reversed(definitions)}
+        for line in _claim_lines(text):
+            blanked, wrong = _blank_wrong_members(MARKS.sub("", line), unmarked, repository)
+            claims = find_dependency_claims(_plain_line(line, definitions)) if wrong else []
+            if not claims or _claims_or_none(_plain_line(blanked, unmarked)) == claims:
                 continue
-            numbers = {int(number) for number in LINK_NUMBER.findall(shown)}
-            opened, foreign = int(pull.group(2)), _is_foreign(pull.group(1) or "", repository)
-            if opened in numbers and not foreign:
-                continue
-            for number, _ in find_dependency_claims(_plain_line(line, definitions)):
-                if number in numbers:
-                    place = " in another repository" if foreign else ""
-                    raise ValueError(f"{label}: #{number} links to #{opened}{place}: {target}")
+            claimed = {number for number, _ in claims}
+            reasons = [reason for number, reason in wrong if number in claimed]
+            raise ValueError(f"{label}: " + "; ".join(dict.fromkeys(reasons or [wrong[0][1]])))
 
 
 def stale_claims(text: str, merge_base: str) -> list[str]:

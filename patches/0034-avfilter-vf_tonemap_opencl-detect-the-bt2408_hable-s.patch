@@ -71,7 +71,7 @@ index 956908f671a192acb5f27b3bac57eec55ba83868..5ac60fad5fcab3618be75476eaa66246
  
  @item format
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 84c19c60364975af27004d51cb54da570ca894a2..c28d1054c7bf10079525f44850619377765b1136 100644
+index 56994e10ab2926c6bb1a4aa25709c8033fea757d..e530e9fccf395b0714345c165a462042c3bfeb4f 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -554,7 +554,8 @@ OBJS-$(CONFIG_TONEMAP_OPENCL_FILTER)         += vf_tonemap_opencl.o opencl.o bt2

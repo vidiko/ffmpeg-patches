@@ -1,2 +1,3 @@
 tests/fixtures/dv5/dv5gen.c
+tests/fixtures/ocl_fault/ocl_fault.c
 tests/fixtures/vk_fault/vk_fault_layer.c

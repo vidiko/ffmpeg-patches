@@ -123,6 +123,16 @@ DIFF_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 PATCH_NAME = re.compile(r"^(\d{4})-([A-Za-z0-9._-]+)\.patch$")
 FROM_LINE = re.compile(r"^From [0-9a-f]{40} Mon Sep 17 00:00:00 2001$")
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
+# Wordings that name a head: "master_form records its head, <id>", "its head <id>", "(head <id>)".
+# A merged head stays; the lookahead skips a date such as 20261219.
+NOTES_HEAD = re.compile(
+    r"(?:\bmaster_form records (?:[a-z]+ ){0,4}head[,:]? "
+    r"|(?<!merged )its head(?: is|[,:])? |\(head:? )"
+    r"\b(?!20\d{6}\b)([0-9a-f]{7,40})\b",
+    re.IGNORECASE,
+)
+# Any id, except the revision a release patch was made from, which stays true.
+NOTES_ID = re.compile(r"(?<!source revision )\b[0-9a-f]{7,40}\b", re.IGNORECASE)
 FUNCTION_NAME = re.compile(
     r"[A-Za-z_][A-Za-z0-9_]*"
     r"(?: ?\( ?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)"
@@ -655,8 +665,22 @@ def check_metadata(path: Path, findings: Findings, today: date | None = None) ->
         findings.warn(name, "merged upstream: drop it once the pinned base contains it")
     check_master_metadata(data, name, findings)
     check_covered_by(data, name, findings)
+    check_notes_head(data, name, findings)
     check_exceptions_metadata(data, name, findings, today)
     check_revisit_triggers(data, path, findings)
+
+
+def check_notes_head(data: dict, name: str, findings: Findings) -> None:
+    """Notes may not repeat the pull request head, which moves with every rebase."""
+    notes = " ".join(str(data.get("notes", "")).split())
+    form = data.get("master_form")
+    recorded = str(form.get("head", "")) if isinstance(form, dict) else ""
+    heads = {match[1] for match in NOTES_HEAD.finditer(notes)}
+    heads.update(i for i in NOTES_ID.findall(notes) if recorded.startswith(i.lower()))
+    for head in sorted(heads):
+        findings.error(
+            name, f"notes repeat a pull request head, {head}; master_form alone records it"
+        )
 
 
 def check_covered_by(data: dict, name: str, findings: Findings) -> None:
@@ -2215,7 +2239,9 @@ def scope_reasons(
     reasons: dict[str, list[str]] = {"ffmpeg": [], "parity": [], "macos": []}
     for path in changed:
         gpu_test = path == "tests/helpers.py" or bool(
-            re.fullmatch(r"tests/test_(?:hqdn3d|tonemap)_.*\.py", path)
+            re.fullmatch(
+                r"tests/(?:test_(?:hqdn3d|tonemap)_.*\.py|fixtures/(?:ocl|vk)_fault/.*)", path
+            )
         )
         if (
             path in ffmpeg

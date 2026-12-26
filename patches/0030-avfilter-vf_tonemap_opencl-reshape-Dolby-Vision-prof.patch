@@ -22,16 +22,26 @@ differs by a mean CIEDE2000 of 0.40 (p99 1.57) on four frames of a
 ranges is bit-identical to before. init and filter_frame are split
 into helpers; neither grows.
 
+Rebuild the program when transfer, primaries, matrix, range, chroma
+location or the Dolby Vision mode change. When creating the queue or a
+buffer fails, release what was created, so the next frame starts over.
+An unsupported input transfer, matrix or primaries value returns ENOSYS
+in any frame. Before, only the first frame was checked.
+Add a test program that compares each changed frame with a new filter.
+
 Signed-off-by: lusoris <lusoris@proton.me>
 ---
  doc/filters.texi                   |   7 +
- libavfilter/Makefile               |   4 +-
- libavfilter/opencl/bt2408_hable.cl |  58 +++-
- libavfilter/opencl/dovi_reshape.cl | 139 ++++++++++
+ libavfilter/Makefile               |   5 +-
+ libavfilter/opencl/bt2408_hable.cl |  58 ++-
+ libavfilter/opencl/dovi_reshape.cl | 139 +++++++
  libavfilter/opencl_source.h        |   1 +
- libavfilter/vf_tonemap_opencl.c    | 420 +++++++++++++++++++----------
- 6 files changed, 481 insertions(+), 148 deletions(-)
+ libavfilter/tests/.gitignore       |   1 +
+ libavfilter/tests/tonemap_opencl.c | 407 ++++++++++++++++++++
+ libavfilter/vf_tonemap_opencl.c    | 575 +++++++++++++++++++----------
+ 8 files changed, 988 insertions(+), 205 deletions(-)
  create mode 100644 libavfilter/opencl/dovi_reshape.cl
+ create mode 100644 libavfilter/tests/tonemap_opencl.c
 
 diff --git a/doc/filters.texi b/doc/filters.texi
 index e2d04c4a97bda291978f5b23b4a9d017c27ffabf..01419839d1292b1c66cac7ce5bee2f0bf47ca3b1 100644
@@ -59,7 +69,7 @@ index e2d04c4a97bda291978f5b23b4a9d017c27ffabf..01419839d1292b1c66cac7ce5bee2f0b
  
  @section unsharp_opencl
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index a07046fce7b823747cb559b9127205db099e800a..0688a508669c90d70e524de3883a24eb7d0f8350 100644
+index a07046fce7b823747cb559b9127205db099e800a..3c345a43635dca8478a48b1550fcd09e7cfe02e9 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -551,8 +551,10 @@ OBJS-$(CONFIG_TMIDEQUALIZER_FILTER)          += vf_tmidequalizer.o
@@ -74,6 +84,14 @@ index a07046fce7b823747cb559b9127205db099e800a..0688a508669c90d70e524de3883a24eb
  OBJS-$(CONFIG_TONEMAP_VAAPI_FILTER)          += vf_tonemap_vaapi.o vaapi_vpp.o bt2408_hable.o
  OBJS-$(CONFIG_TONEMAP_VULKAN_FILTER)         += vf_tonemap_vulkan.o vulkan.o vulkan_filter.o bt2408_hable.o tonemap_peak.o
  OBJS-$(CONFIG_TPAD_FILTER)                   += vf_tpad.o
+@@ -701,6 +703,7 @@ TOOLS     = graph2dot
+ TESTPROGS = bt2408_hable drawutils filtfmts formats integral zscale_light_levels
+ 
+ TESTPROGS-$(CONFIG_DRAWVG_FILTER) += drawvg
++TESTPROGS-$(CONFIG_TONEMAP_OPENCL_FILTER) += tonemap_opencl
+ ifeq ($(CONFIG_HQDN3D_FILTER),yes)
+ TESTPROGS-$(CONFIG_HQDN3D_VULKAN_FILTER) += hqdn3d_vulkan
+ endif
 diff --git a/libavfilter/opencl/bt2408_hable.cl b/libavfilter/opencl/bt2408_hable.cl
 index 26b93afa99990a91653c835446a84b6895427537..ced0a49ddf572639355fc94fe7b1bef349f3112b 100644
 --- a/libavfilter/opencl/bt2408_hable.cl
@@ -318,11 +336,441 @@ index 65546425d65f6c3ffc71e9ffe7ad88c5a8e72453..186303eeed8bec14485e2698fe7837d8
  extern const char *ff_source_hqdn3d_cl;
  extern const char *ff_source_neighbor_cl;
  extern const char *ff_source_nlmeans_cl;
+diff --git a/libavfilter/tests/.gitignore b/libavfilter/tests/.gitignore
+index 9899b1bf50c7faf4f4a9353ae0d5ca2bfa47b88c..d83d388e058b270a6bb3aacacdb7c142ab8ee0e2 100644
+--- a/libavfilter/tests/.gitignore
++++ b/libavfilter/tests/.gitignore
+@@ -12,3 +12,4 @@
+ /formats
+ /hqdn3d_vulkan
+ /integral
++/tonemap_opencl
+diff --git a/libavfilter/tests/tonemap_opencl.c b/libavfilter/tests/tonemap_opencl.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..d331b0d769e11962c023353cae7d1016b0ac8f8e
+--- /dev/null
++++ b/libavfilter/tests/tonemap_opencl.c
+@@ -0,0 +1,407 @@
++/*
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/* Change frame properties inside one tonemap_opencl graph; every output must
++ * equal the output of a new graph for the same frame. */
++
++#include <stdio.h>
++#include <string.h>
++
++#include "libavutil/avutil.h"
++#include "libavutil/buffer.h"
++#include "libavutil/dovi_meta.h"
++#include "libavutil/error.h"
++#include "libavutil/frame.h"
++#include "libavutil/hwcontext.h"
++#include "libavutil/log.h"
++#include "libavutil/macros.h"
++#include "libavutil/mem.h"
++
++#include "libavfilter/avfilter.h"
++#include "libavfilter/buffersink.h"
++#include "libavfilter/buffersrc.h"
++
++#define SIZE 64
++
++typedef struct FrameKind {
++    const char *name;
++    enum AVColorSpace space;
++    enum AVColorTransferCharacteristic trc;
++    enum AVColorRange range;
++    enum AVChromaLocation loc;
++} FrameKind;
++
++static const FrameKind kinds[] = {
++    { "hdr10-left",    AVCOL_SPC_BT2020_NCL, AVCOL_TRC_SMPTE2084,
++      AVCOL_RANGE_MPEG, AVCHROMA_LOC_LEFT },
++    { "hdr10-topleft", AVCOL_SPC_BT2020_NCL, AVCOL_TRC_SMPTE2084,
++      AVCOL_RANGE_MPEG, AVCHROMA_LOC_TOPLEFT },
++    { "dovi-left",     AVCOL_SPC_IPT_C2,     AVCOL_TRC_SMPTE2084,
++      AVCOL_RANGE_JPEG, AVCHROMA_LOC_LEFT },
++    { "dovi-topleft",  AVCOL_SPC_IPT_C2,     AVCOL_TRC_SMPTE2084,
++      AVCOL_RANGE_JPEG, AVCHROMA_LOC_TOPLEFT },
++    { "hdr10-full",    AVCOL_SPC_BT2020_NCL, AVCOL_TRC_SMPTE2084,
++      AVCOL_RANGE_JPEG, AVCHROMA_LOC_LEFT },
++    { "hlg-left",      AVCOL_SPC_BT2020_NCL, AVCOL_TRC_ARIB_STD_B67,
++      AVCOL_RANGE_MPEG, AVCHROMA_LOC_LEFT },
++};
++
++static const FrameKind bad_kind = {
++    "bt601-matrix", AVCOL_SPC_SMPTE170M, AVCOL_TRC_SMPTE2084,
++    AVCOL_RANGE_MPEG, AVCHROMA_LOC_LEFT
++};
++
++/* Indices into kinds; every step changes at least one property. */
++static const int sequence[] = { 0, 1, 2, 3, 0, 4, 0, 5, 2, 0 };
++
++typedef struct Graph {
++    AVFilterGraph *graph;
++    AVFilterContext *src, *sink;
++} Graph;
++
++/* Fill an identity reshape with profile 5 style matrices. */
++static void fill_dovi(AVDOVIMetadata *md)
++{
++    static const int ycc[9] = { 8192, 799, 1681, 8192, -933, 1091, 8192, 267, -5545 };
++    static const int lms[9] = { 17081, -349, -349, -349, 17081, -349, -349, -349, 17081 };
++    AVDOVIRpuDataHeader *hdr = av_dovi_get_header(md);
++    AVDOVIDataMapping *map   = av_dovi_get_mapping(md);
++    AVDOVIColorMetadata *col = av_dovi_get_color(md);
++
++    hdr->disable_residual_flag = 1;
++    hdr->bl_bit_depth    = 10;
++    hdr->coef_log2_denom = 23;
++    for (int c = 0; c < 3; c++) {
++        AVDOVIReshapingCurve *curve = &map->curves[c];
++        curve->num_pivots      = 2;
++        curve->pivots[1]       = 1023;
++        curve->mapping_idc[0]  = AV_DOVI_MAPPING_POLYNOMIAL;
++        curve->poly_order[0]   = 1;
++        curve->poly_coef[0][1] = 1 << 23;
++    }
++    for (int i = 0; i < 9; i++) {
++        col->ycc_to_rgb_matrix[i] = av_make_q(ycc[i], 1 << 13);
++        col->rgb_to_lms_matrix[i] = av_make_q(lms[i], 1 << 14);
++    }
++    col->ycc_to_rgb_offset[0] = av_make_q(0, 1);
++    col->ycc_to_rgb_offset[1] = av_make_q(1, 2);
++    col->ycc_to_rgb_offset[2] = av_make_q(1, 2);
++    col->source_min_pq = 62;
++    col->source_max_pq = 3079;
++}
++
++static int add_dovi(AVFrame *f)
++{
++    size_t size;
++    AVDOVIMetadata *md = av_dovi_metadata_alloc(&size);
++    AVBufferRef *buf;
++
++    if (!md)
++        return AVERROR(ENOMEM);
++    buf = av_buffer_create((uint8_t *)md, size, NULL, NULL, 0);
++    if (!buf) {
++        av_free(md);
++        return AVERROR(ENOMEM);
++    }
++    fill_dovi(md);
++    if (!av_frame_new_side_data_from_buf(f, AV_FRAME_DATA_DOVI_METADATA, buf)) {
++        av_buffer_unref(&buf);
++        return AVERROR(ENOMEM);
++    }
++    return 0;
++}
++
++/* Fill a P010 frame with the same mid range noise on every call. */
++static void fill_noise(AVFrame *f)
++{
++    uint32_t state = 0x12345678;
++
++    for (int p = 0; p < 2; p++)
++        for (int y = 0; y < SIZE >> p; y++) {
++            uint16_t *dst = (uint16_t *)(f->data[p] + y * f->linesize[p]);
++            for (int x = 0; x < SIZE; x++) {
++                state  = state * 1664525u + 1013904223u;
++                dst[x] = (384 + (state >> 24)) << 6;
++            }
++        }
++}
++
++static int create_frame(AVBufferRef *frames, const FrameKind *kind, AVFrame **out)
++{
++    AVFrame *sw = av_frame_alloc(), *hw = av_frame_alloc();
++    int err = AVERROR(ENOMEM);
++
++    if (!sw || !hw)
++        goto end;
++    sw->format = AV_PIX_FMT_P010;
++    sw->width  = sw->height = SIZE;
++    err = av_frame_get_buffer(sw, 0);
++    if (err < 0)
++        goto end;
++    fill_noise(sw);
++    err = av_hwframe_get_buffer(frames, hw, 0);
++    if (err < 0)
++        goto end;
++    err = av_hwframe_transfer_data(hw, sw, 0);
++    if (err < 0)
++        goto end;
++    hw->colorspace      = kind->space;
++    hw->color_trc       = kind->trc;
++    hw->color_primaries = AVCOL_PRI_BT2020;
++    hw->color_range     = kind->range;
++    hw->chroma_location = kind->loc;
++    if (kind->space == AVCOL_SPC_IPT_C2)
++        err = add_dovi(hw);
++
++end:
++    av_frame_free(&sw);
++    if (err < 0)
++        av_frame_free(&hw);
++    *out = hw;
++    return err;
++}
++
++static int create_source(Graph *g, AVBufferRef *frames)
++{
++    AVBufferSrcParameters *par = av_buffersrc_parameters_alloc();
++    int err;
++
++    g->src = avfilter_graph_alloc_filter(g->graph, avfilter_get_by_name("buffer"), "in");
++    if (!g->src || !par) {
++        av_free(par);
++        return AVERROR(ENOMEM);
++    }
++    par->format        = AV_PIX_FMT_OPENCL;
++    par->width         = SIZE;
++    par->height        = SIZE;
++    par->time_base     = (AVRational){ 1, 25 };
++    par->color_space   = AVCOL_SPC_BT2020_NCL;
++    par->color_range   = AVCOL_RANGE_MPEG;
++    par->hw_frames_ctx = frames;
++    err = av_buffersrc_parameters_set(g->src, par);
++    av_free(par);
++    return err < 0 ? err : avfilter_init_dict(g->src, NULL);
++}
++
++static int open_graph(Graph *g, AVBufferRef *frames)
++{
++    AVFilterContext *tonemap;
++    int err;
++
++    g->graph = avfilter_graph_alloc();
++    if (!g->graph)
++        return AVERROR(ENOMEM);
++    err = create_source(g, frames);
++    if (err < 0)
++        return err;
++    err = avfilter_graph_create_filter(&tonemap, avfilter_get_by_name("tonemap_opencl"), "tonemap",
++                                       "tonemap=bt2408_hable:peak=10:t=bt709:m=bt709:p=bt709:"
++                                       "r=tv:format=nv12", NULL, g->graph);
++    if (err < 0)
++        return err;
++    err = avfilter_graph_create_filter(&g->sink, avfilter_get_by_name("buffersink"), "out",
++                                       NULL, NULL, g->graph);
++    if (err < 0)
++        return err;
++    err = avfilter_link(g->src, 0, tonemap, 0);
++    if (err < 0)
++        return err;
++    err = avfilter_link(tonemap, 0, g->sink, 0);
++    if (err < 0)
++        return err;
++    return avfilter_graph_config(g->graph, NULL);
++}
++
++/* Filter one frame of the given kind and download the result. */
++static int run_frame(Graph *g, AVBufferRef *frames, const FrameKind *kind, AVFrame **out)
++{
++    AVFrame *in = NULL, *hw = av_frame_alloc(), *sw = av_frame_alloc();
++    int err = AVERROR(ENOMEM);
++
++    if (!hw || !sw)
++        goto end;
++    err = create_frame(frames, kind, &in);
++    if (err < 0)
++        goto end;
++    err = av_buffersrc_add_frame(g->src, in);
++    if (err < 0)
++        goto end;
++    err = av_buffersink_get_frame(g->sink, hw);
++    if (err < 0)
++        goto end;
++    err = av_hwframe_transfer_data(sw, hw, 0);
++
++end:
++    av_frame_free(&in);
++    av_frame_free(&hw);
++    if (err < 0)
++        av_frame_free(&sw);
++    *out = sw;
++    return err;
++}
++
++static int run_fresh(AVBufferRef *frames, const FrameKind *kind, AVFrame **out)
++{
++    Graph g = { 0 };
++    int err = open_graph(&g, frames);
++
++    *out = NULL;
++    if (err >= 0)
++        err = run_frame(&g, frames, kind, out);
++    avfilter_graph_free(&g.graph);
++    return err;
++}
++
++static int same_frame(const AVFrame *a, const AVFrame *b)
++{
++    if (a->format != AV_PIX_FMT_NV12 || b->format != AV_PIX_FMT_NV12)
++        return 0;
++    for (int p = 0; p < 2; p++)
++        for (int y = 0; y < SIZE >> p; y++)
++            if (memcmp(a->data[p] + y * a->linesize[p],
++                       b->data[p] + y * b->linesize[p], SIZE))
++                return 0;
++    return 1;
++}
++
++/* A graph whose first frame fails must filter the next one like a new graph.
++ * Runs first, so that a fault injected from outside finds the same calls. */
++static int run_retry(AVBufferRef *frames, int *failures)
++{
++    Graph g = { 0 };
++    AVFrame *ref = NULL, *out = NULL;
++    int first, same, err = run_fresh(frames, &kinds[0], &ref);
++
++    if (err >= 0)
++        err = open_graph(&g, frames);
++    if (err >= 0) {
++        first = run_frame(&g, frames, &kinds[0], &out);
++        av_frame_free(&out);
++        same  = run_frame(&g, frames, &kinds[0], &out) >= 0 && same_frame(ref, out);
++        printf("retry: first %s, next %s\n", first < 0 ? "failed" : "ok", same ? "same" : "DIFF");
++        *failures += !same;
++    }
++    av_frame_free(&ref);
++    av_frame_free(&out);
++    avfilter_graph_free(&g.graph);
++    return err;
++}
++
++/* Compare one graph over the whole sequence with a new graph per frame. The
++ * new graphs must differ from step to step, or the comparison shows nothing. */
++static int run_sequence(AVBufferRef *frames, int *failures)
++{
++    Graph g = { 0 };
++    AVFrame *last = NULL, *ref = NULL, *out = NULL;
++    int err = open_graph(&g, frames);
++
++    for (int i = 0; err >= 0 && i < FF_ARRAY_ELEMS(sequence); i++) {
++        const FrameKind *kind = &kinds[sequence[i]];
++        int same, distinct;
++
++        err = run_fresh(frames, kind, &ref);
++        if (err < 0)
++            break;
++        err = run_frame(&g, frames, kind, &out);
++        if (err < 0) {
++            printf("%d %s failed: %s\n", i, kind->name, av_err2str(err));
++            break;
++        }
++        same     = same_frame(ref, out);
++        distinct = !last || !same_frame(ref, last);
++        *failures += !same + !distinct;
++        printf("%d %s %s%s\n", i, kind->name, same ? "same" : "DIFF",
++               distinct ? "" : " INDISTINCT");
++        av_frame_free(&last);
++        av_frame_free(&out);
++        last = ref;
++        ref  = NULL;
++    }
++    av_frame_free(&last);
++    av_frame_free(&ref);
++    avfilter_graph_free(&g.graph);
++    return err;
++}
++
++/* Require ENOSYS for an unsupported matrix after good_frames supported ones. */
++static int run_refusal(AVBufferRef *frames, int good_frames, int *failures)
++{
++    Graph g = { 0 };
++    AVFrame *out = NULL;
++    int err = open_graph(&g, frames);
++
++    for (int i = 0; err >= 0 && i < good_frames; i++) {
++        err = run_frame(&g, frames, &kinds[0], &out);
++        av_frame_free(&out);
++    }
++    if (err >= 0) {
++        int refused = run_frame(&g, frames, &bad_kind, &out);
++        printf("%s after %d frames: %s\n", bad_kind.name, good_frames,
++               refused == AVERROR(ENOSYS) ? "refused" : "NOT REFUSED");
++        *failures += refused != AVERROR(ENOSYS);
++        av_frame_free(&out);
++    }
++    avfilter_graph_free(&g.graph);
++    return err;
++}
++
++static int create_frames_context(AVBufferRef *device, AVBufferRef **out)
++{
++    AVBufferRef *frames = av_hwframe_ctx_alloc(device);
++    AVHWFramesContext *hwfc;
++    int err;
++
++    if (!frames)
++        return AVERROR(ENOMEM);
++    hwfc            = (AVHWFramesContext *)frames->data;
++    hwfc->format    = AV_PIX_FMT_OPENCL;
++    hwfc->sw_format = AV_PIX_FMT_P010;
++    hwfc->width     = SIZE;
++    hwfc->height    = SIZE;
++    err = av_hwframe_ctx_init(frames);
++    if (err < 0)
++        av_buffer_unref(&frames);
++    *out = frames;
++    return err;
++}
++
++int main(int argc, char **argv)
++{
++    AVBufferRef *device = NULL, *frames = NULL;
++    int err, failures = 0;
++
++    av_log_set_level(AV_LOG_ERROR);
++    setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
++    err = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_OPENCL,
++                                 argc > 1 ? argv[1] : NULL, NULL, 0);
++    if (err >= 0)
++        err = create_frames_context(device, &frames);
++    if (err >= 0)
++        err = run_retry(frames, &failures);
++    if (err >= 0)
++        err = run_sequence(frames, &failures);
++    if (err >= 0)
++        err = run_refusal(frames, 1, &failures);
++    if (err >= 0)
++        err = run_refusal(frames, 0, &failures);
++    if (err < 0)
++        fprintf(stderr, "Test failed: %s\n", av_err2str(err));
++    av_buffer_unref(&frames);
++    av_buffer_unref(&device);
++    return err < 0 || failures > 0;
++}
 diff --git a/libavfilter/vf_tonemap_opencl.c b/libavfilter/vf_tonemap_opencl.c
-index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a23900405921d9ddde2 100644
+index dfc86769c520a84bff76e8b97a0ae2f911262873..6b4175ec2b025273d7a5aa423d39fab371ea7487 100644
 --- a/libavfilter/vf_tonemap_opencl.c
 +++ b/libavfilter/vf_tonemap_opencl.c
-@@ -25,6 +25,7 @@
+@@ -17,7 +17,6 @@
+  */
+ #include <float.h>
+ 
+-#include "libavutil/avassert.h"
+ #include "libavutil/common.h"
+ #include "libavutil/imgutils.h"
+ #include "libavutil/opt.h"
+@@ -25,6 +24,7 @@
  
  #include "avfilter.h"
  #include "bt2408_hable.h"
@@ -330,7 +778,32 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
  #include "filters.h"
  #include "formats.h"
  #include "opencl.h"
-@@ -76,6 +77,10 @@ typedef struct TonemapOpenCLContext {
+@@ -51,6 +51,16 @@ enum TonemapAlgorithm {
+     TONEMAP_MAX,
+ };
+ 
++/* Frame properties that are compiled into the OpenCL program. */
++typedef struct ProgramKey {
++    int trc_in, trc_out;
++    int colorspace_in, colorspace_out;
++    int primaries_in, primaries_out;
++    int range_in, range_out;
++    int chroma_loc;
++    int dovi_mode;
++} ProgramKey;
++
+ typedef struct TonemapOpenCLContext {
+     OpenCLFilterContext ocf;
+ 
+@@ -69,6 +79,7 @@ typedef struct TonemapOpenCLContext {
+     double                target_peak;
+     double                scene_threshold;
+     int                   initialised;
++    ProgramKey            program_key;
+     cl_kernel             kernel;
+     cl_command_queue      command_queue;
+     cl_mem                util_mem;
+@@ -76,6 +87,10 @@ typedef struct TonemapOpenCLContext {
      double                bt2408_peak;
      enum AVColorPrimaries bt2408_prim;
      cl_mem                bt2408_mem;
@@ -341,7 +814,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
  } TonemapOpenCLContext;
  
  static const char *const linearize_funcs[] = {
-@@ -118,11 +123,92 @@ static int get_rgb2rgb_matrix(enum AVColorPrimaries in, enum AVColorPrimaries ou
+@@ -118,11 +133,106 @@ static int get_rgb2rgb_matrix(enum AVColorPrimaries in, enum AVColorPrimaries ou
      return 0;
  }
  
@@ -384,13 +857,27 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
 +    return 0;
 +}
 +
++static double get_tone_param(const TonemapOpenCLContext *ctx)
++{
++    if (isnan(ctx->param)) {
++        switch (ctx->tonemap) {
++        case TONEMAP_GAMMA:  return 1.8f;
++        case TONEMAP_MOBIUS: return 0.3f;
++        default:             return 1.0f;
++        }
++    }
++    if (ctx->tonemap == TONEMAP_REINHARD)
++        return (1.0f - ctx->param) / ctx->param;
++    return ctx->param;
++}
++
 +static int build_opencl_header(AVFilterContext *avctx, AVBPrint *header)
 +{
 +    TonemapOpenCLContext *ctx = avctx->priv;
 +    int rgb2rgb_passthrough = 1, err;
 +    double rgb2rgb[3][3];
 +
-+    av_bprintf(header, "__constant const float tone_param = %.4ff;\n", ctx->param);
++    av_bprintf(header, "__constant const float tone_param = %.4ff;\n", get_tone_param(ctx));
 +    av_bprintf(header, "__constant const float desat_param = %.4ff;\n", ctx->desat_param);
 +    av_bprintf(header, "__constant const float target_peak = %.4ff;\n", ctx->target_peak);
 +    av_bprintf(header, "__constant const float sdr_avg = %.4ff;\n", sdr_avg);
@@ -435,63 +922,125 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
  static int create_opencl_objects(AVFilterContext *avctx)
  {
      unsigned util_init[2 * DETECTION_FRAMES + 7] = { 0 };
-@@ -162,21 +248,24 @@ static int create_opencl_objects(AVFilterContext *avctx)
+@@ -137,14 +247,6 @@ static int create_opencl_objects(AVFilterContext *avctx)
          return AVERROR(EIO);
      }
  
-+    if (ctx->dovi_mode) {
-+        ctx->dovi_mem = clCreateBuffer(ctx->ocf.hwctx->context, CL_MEM_READ_ONLY,
-+                                       sizeof(FFDoviReshape), NULL, &cle);
-+        if (!ctx->dovi_mem || cle != CL_SUCCESS) {
-+            av_log(avctx, AV_LOG_ERROR, "Failed to create dovi reshape buffer: %d.\n", cle);
-+            return AVERROR(EIO);
-+        }
+-    ctx->kernel = clCreateKernel(ctx->ocf.program,
+-                                 ctx->tonemap == TONEMAP_BT2408_HABLE ?
+-                                 "tonemap_bt2408" : "tonemap", &cle);
+-    if (!ctx->kernel || cle != CL_SUCCESS) {
+-        av_log(avctx, AV_LOG_ERROR, "Failed to create kernel: %d.\n", cle);
+-        return AVERROR(EIO);
+-    }
+-
+     ctx->bt2408_mem = clCreateBuffer(ctx->ocf.hwctx->context, CL_MEM_READ_ONLY,
+                                      sizeof(ctx->bt2408), NULL, &cle);
+     if (!ctx->bt2408_mem || cle != CL_SUCCESS) {
+@@ -162,41 +264,64 @@ static int create_opencl_objects(AVFilterContext *avctx)
+         return AVERROR(EIO);
+     }
+ 
++    ctx->dovi_mem = clCreateBuffer(ctx->ocf.hwctx->context, CL_MEM_READ_ONLY,
++                                   sizeof(FFDoviReshape), NULL, &cle);
++    if (!ctx->dovi_mem || cle != CL_SUCCESS) {
++        av_log(avctx, AV_LOG_ERROR, "Failed to create dovi reshape buffer: %d.\n", cle);
++        return AVERROR(EIO);
 +    }
 +
      return 0;
  }
  
- static int tonemap_opencl_init(AVFilterContext *avctx)
+-static int tonemap_opencl_init(AVFilterContext *avctx)
++static void release_objects(AVFilterContext *avctx)
  {
      TonemapOpenCLContext *ctx = avctx->priv;
 -    int rgb2rgb_passthrough = 1;
 -    double rgb2rgb[3][3], rgb2yuv[3][3], yuv2rgb[3][3];
 -    const AVLumaCoefficients *luma_src, *luma_dst;
--    cl_int cle;
+     cl_int cle;
 -    int err;
-     AVBPrint header;
-     const char *opencl_sources[OPENCL_SOURCE_NB];
--
--    av_bprint_init(&header, 1024, AV_BPRINT_SIZE_AUTOMATIC);
-+    int err;
+-    AVBPrint header;
+-    const char *opencl_sources[OPENCL_SOURCE_NB];
  
-     switch(ctx->tonemap) {
-     case TONEMAP_GAMMA:
-@@ -196,7 +285,6 @@ static int tonemap_opencl_init(AVFilterContext *avctx)
-     if (isnan(ctx->param))
-         ctx->param = 1.0f;
+-    av_bprint_init(&header, 1024, AV_BPRINT_SIZE_AUTOMATIC);
++    CL_RELEASE_MEMORY(ctx->util_mem);
++    CL_RELEASE_MEMORY(ctx->bt2408_mem);
++    CL_RELEASE_MEMORY(ctx->dovi_mem);
++    CL_RELEASE_QUEUE(ctx->command_queue);
++}
+ 
+-    switch(ctx->tonemap) {
+-    case TONEMAP_GAMMA:
+-        if (isnan(ctx->param))
+-            ctx->param = 1.8f;
+-        break;
+-    case TONEMAP_REINHARD:
+-        if (!isnan(ctx->param))
+-            ctx->param = (1.0f - ctx->param) / ctx->param;
+-        break;
+-    case TONEMAP_MOBIUS:
+-        if (isnan(ctx->param))
+-            ctx->param = 0.3f;
+-        break;
++static void release_program(AVFilterContext *avctx)
++{
++    TonemapOpenCLContext *ctx = avctx->priv;
++    cl_int cle;
++
++    CL_RELEASE_KERNEL(ctx->kernel);
++    if (ctx->ocf.program) {
++        cle = clReleaseProgram(ctx->ocf.program);
++        if (cle != CL_SUCCESS)
++            av_log(avctx, AV_LOG_ERROR, "Failed to release program: %d.\n", cle);
++        ctx->ocf.program = NULL;
+     }
++}
+ 
+-    if (isnan(ctx->param))
+-        ctx->param = 1.0f;
++static int create_kernels(AVFilterContext *avctx)
++{
++    TonemapOpenCLContext *ctx = avctx->priv;
++    cl_int cle;
++
++    ctx->kernel = clCreateKernel(ctx->ocf.program,
++                                 ctx->tonemap == TONEMAP_BT2408_HABLE ?
++                                 "tonemap_bt2408" : "tonemap", &cle);
++    if (!ctx->kernel || cle != CL_SUCCESS) {
++        av_log(avctx, AV_LOG_ERROR, "Failed to create kernel: %d.\n", cle);
++        return AVERROR(EIO);
++    }
++
++    return 0;
++}
++
++static int tonemap_opencl_init(AVFilterContext *avctx)
++{
++    TonemapOpenCLContext *ctx = avctx->priv;
++    AVBPrint header;
++    const char *opencl_sources[OPENCL_SOURCE_NB];
++    int err;
  
 -    // SDR peak is 1.0f
      ctx->target_peak = 1.0f;
      av_log(ctx, AV_LOG_DEBUG, "tone mapping transfer from %s to %s\n",
             av_color_transfer_name(ctx->trc_in),
-@@ -210,114 +298,40 @@ static int tonemap_opencl_init(AVFilterContext *avctx)
+@@ -210,114 +335,34 @@ static int tonemap_opencl_init(AVFilterContext *avctx)
      av_log(ctx, AV_LOG_DEBUG, "mapping range from %s to %s\n",
             av_color_range_name(ctx->range_in),
             av_color_range_name(ctx->range_out));
 -    // checking valid value just because of limited implementation
 -    // please remove when more functionalities are implemented
-+
-     av_assert0(ctx->trc_out == AVCOL_TRC_BT709 ||
-                ctx->trc_out == AVCOL_TRC_BT2020_10);
+-    av_assert0(ctx->trc_out == AVCOL_TRC_BT709 ||
+-               ctx->trc_out == AVCOL_TRC_BT2020_10);
 -    av_assert0(ctx->trc_in == AVCOL_TRC_SMPTE2084||
-+    av_assert0(ctx->trc_in == AVCOL_TRC_SMPTE2084 ||
-                ctx->trc_in == AVCOL_TRC_ARIB_STD_B67);
-     av_assert0(ctx->colorspace_in == AVCOL_SPC_BT2020_NCL ||
-                ctx->colorspace_in == AVCOL_SPC_BT709);
-     av_assert0(ctx->primaries_in == AVCOL_PRI_BT2020 ||
-                ctx->primaries_in == AVCOL_PRI_BT709);
- 
+-               ctx->trc_in == AVCOL_TRC_ARIB_STD_B67);
+-    av_assert0(ctx->colorspace_in == AVCOL_SPC_BT2020_NCL ||
+-               ctx->colorspace_in == AVCOL_SPC_BT709);
+-    av_assert0(ctx->primaries_in == AVCOL_PRI_BT2020 ||
+-               ctx->primaries_in == AVCOL_PRI_BT709);
+-
 -    av_bprintf(&header, "__constant const float tone_param = %.4ff;\n",
 -               ctx->param);
 -    av_bprintf(&header, "__constant const float desat_param = %.4ff;\n",
@@ -533,7 +1082,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
 -               ctx->colorspace_in, av_color_space_name(ctx->colorspace_in));
 -        goto fail;
 -    }
--
+ 
 -    luma_dst = av_csp_luma_coeffs_from_avcsp(ctx->colorspace_out);
 -    if (!luma_dst) {
 -        err = AVERROR(EINVAL);
@@ -583,16 +1132,22 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
      av_bprint_finalize(&header, NULL);
      if (err < 0)
 -        goto fail;
-+        return err;
- 
-     err = create_opencl_objects(avctx);
-     if (err < 0)
+-
+-    err = create_opencl_objects(avctx);
+-    if (err < 0)
 -        goto fail;
 +        return err;
  
-     ctx->initialised = 1;
-     return 0;
--
+-    ctx->initialised = 1;
+-    return 0;
++    if (!ctx->command_queue) {
++        err = create_opencl_objects(avctx);
++        if (err < 0) {
++            release_objects(avctx);
++            return err;
++        }
++    }
+ 
 -fail:
 -    av_bprint_finalize(&header, NULL);
 -    CL_RELEASE_MEMORY(ctx->util_mem);
@@ -600,10 +1155,11 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
 -    CL_RELEASE_QUEUE(ctx->command_queue);
 -    CL_RELEASE_KERNEL(ctx->kernel);
 -    return err;
++    return create_kernels(avctx);
  }
  
  static int tonemap_opencl_config_output(AVFilterLink *outlink)
-@@ -397,13 +411,37 @@ static int setup_bt2408(AVFilterContext *avctx, const AVFrame *input, double pea
+@@ -397,13 +442,37 @@ static int setup_bt2408(AVFilterContext *avctx, const AVFrame *input, double pea
      return 0;
  }
  
@@ -643,7 +1199,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
  
      if (ctx->tonemap == TONEMAP_BT2408_HABLE) {
          err = setup_bt2408(avctx, input, peak);
-@@ -411,13 +449,9 @@ static int launch_kernel(AVFilterContext *avctx, cl_kernel kernel,
+@@ -411,13 +480,9 @@ static int launch_kernel(AVFilterContext *avctx, cl_kernel kernel,
              return err;
      }
  
@@ -660,7 +1216,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
  
      local_work[0]  = 16;
      local_work[1]  = 16;
-@@ -430,10 +464,72 @@ static int launch_kernel(AVFilterContext *avctx, cl_kernel kernel,
+@@ -430,10 +495,72 @@ static int launch_kernel(AVFilterContext *avctx, cl_kernel kernel,
      cle = clEnqueueNDRangeKernel(ctx->command_queue, kernel, 2, NULL,
                                   global_work, local_work,
                                   0, NULL, NULL);
@@ -686,8 +1242,8 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
 +                   "tonemap=bt2408_hable; use dovi_reshape for other curves\n");
 +            return AVERROR(ENOSYS);
 +        }
-+        ctx->dovi_mode = 1;
 +    }
++    ctx->dovi_mode = input->colorspace == AVCOL_SPC_IPT_C2;
 +    if (!ctx->dovi_mode)
 +        return 0;
 +
@@ -736,7 +1292,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
  }
  
  static void cleanup_output_metadata(TonemapOpenCLContext *ctx, AVFrame *output)
-@@ -444,6 +540,10 @@ static void cleanup_output_metadata(TonemapOpenCLContext *ctx, AVFrame *output)
+@@ -444,6 +571,10 @@ static void cleanup_output_metadata(TonemapOpenCLContext *ctx, AVFrame *output)
      } else {
          ff_update_hdr_metadata(output, ctx->target_peak);
      }
@@ -747,7 +1303,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
  }
  
  #ifndef NDEBUG
-@@ -457,7 +557,6 @@ static void log_detected_peak(TonemapOpenCLContext *ctx)
+@@ -457,7 +588,6 @@ static void log_detected_peak(TonemapOpenCLContext *ctx)
      ptr = (void *)clEnqueueMapBuffer(ctx->command_queue, ctx->util_mem,
                                       CL_TRUE, CL_MAP_READ, 0, map_size,
                                       0, NULL, NULL, &cle);
@@ -755,7 +1311,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
      if (ptr) {
          max_total_p = ptr + 2 * (DETECTION_FRAMES + 1) + 1;
          avg_total_p = max_total_p + 1;
-@@ -472,12 +571,60 @@ static void log_detected_peak(TonemapOpenCLContext *ctx)
+@@ -472,12 +602,91 @@ static void log_detected_peak(TonemapOpenCLContext *ctx)
  }
  #endif
  
@@ -784,26 +1340,57 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
 +    ctx->chroma_loc = output->chroma_location;
 +}
 +
-+static int check_init(AVFilterContext *avctx, const AVFrame *input,
-+                      enum AVPixelFormat sw_format)
++static int check_color_support(AVFilterContext *avctx)
 +{
-+    TonemapOpenCLContext *ctx = avctx->priv;
++    const TonemapOpenCLContext *ctx = avctx->priv;
 +
-+    if (ctx->initialised)
-+        return 0;
-+
-+    if (!(input->color_trc == AVCOL_TRC_SMPTE2084 ||
-+        input->color_trc == AVCOL_TRC_ARIB_STD_B67)) {
-+        av_log(ctx, AV_LOG_ERROR, "unsupported transfer function characteristic.\n");
++    if (ctx->trc_in != AVCOL_TRC_SMPTE2084 && ctx->trc_in != AVCOL_TRC_ARIB_STD_B67) {
++        av_log(avctx, AV_LOG_ERROR, "unsupported transfer function characteristic.\n");
 +        return AVERROR(ENOSYS);
 +    }
++    if ((ctx->trc_out != AVCOL_TRC_BT709 && ctx->trc_out != AVCOL_TRC_BT2020_10) ||
++        (ctx->colorspace_in != AVCOL_SPC_BT2020_NCL && ctx->colorspace_in != AVCOL_SPC_BT709) ||
++        (ctx->primaries_in != AVCOL_PRI_BT2020 && ctx->primaries_in != AVCOL_PRI_BT709)) {
++        av_log(avctx, AV_LOG_ERROR, "unsupported output transfer, input matrix or "
++               "input primaries.\n");
++        return AVERROR(ENOSYS);
++    }
++    return 0;
++}
++
++static int check_init(AVFilterContext *avctx, enum AVPixelFormat sw_format)
++{
++    TonemapOpenCLContext *ctx = avctx->priv;
++    const ProgramKey key = {
++        ctx->trc_in,        ctx->trc_out,
++        ctx->colorspace_in, ctx->colorspace_out,
++        ctx->primaries_in,  ctx->primaries_out,
++        ctx->range_in,      ctx->range_out,
++        ctx->chroma_loc,    ctx->dovi_mode,
++    };
++    int err;
++
++    if (ctx->initialised && !memcmp(&ctx->program_key, &key, sizeof(key)))
++        return 0;
++
++    err = check_color_support(avctx);
++    if (err < 0)
++        return err;
 +
 +    if (sw_format != AV_PIX_FMT_P010) {
 +        av_log(ctx, AV_LOG_ERROR, "unsupported format in tonemap_opencl.\n");
 +        return AVERROR(ENOSYS);
 +    }
 +
-+    return tonemap_opencl_init(avctx);
++    ctx->initialised = 0;
++    release_program(avctx);
++    err = tonemap_opencl_init(avctx);
++    if (err < 0)
++        return err;
++
++    ctx->program_key = key;
++    ctx->initialised = 1;
++    return 0;
 +}
 +
  static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
@@ -816,7 +1403,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
      cl_int cle;
      int err;
      double peak = ctx->peak;
-@@ -492,6 +639,12 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
+@@ -492,6 +701,12 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
          return AVERROR(EINVAL);
      input_frames_ctx = (AVHWFramesContext*)input->hw_frames_ctx->data;
  
@@ -829,7 +1416,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
      output = ff_get_video_buffer(outlink, outlink->w, outlink->h);
      if (!output) {
          err = AVERROR(ENOMEM);
-@@ -505,45 +658,18 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
+@@ -505,45 +720,18 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
      if (!peak)
          peak = ff_determine_signal_peak(input);
  
@@ -869,7 +1456,7 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
 -            err = AVERROR(ENOSYS);
 -            goto fail;
 -        }
-+    err = check_init(avctx, input, input_frames_ctx->sw_format);
++    err = check_init(avctx, input_frames_ctx->sw_format);
 +    if (err < 0)
 +        goto fail;
  
@@ -885,12 +1472,33 @@ index dfc86769c520a84bff76e8b97a0ae2f911262873..237aca0a7554be89be5c3a2390040592
      }
  
      switch(input_frames_ctx->sw_format) {
-@@ -588,6 +714,8 @@ static av_cold void tonemap_opencl_uninit(AVFilterContext *avctx)
-         clReleaseMemObject(ctx->util_mem);
-     if (ctx->bt2408_mem)
-         clReleaseMemObject(ctx->bt2408_mem);
-+    if (ctx->dovi_mem)
-+        clReleaseMemObject(ctx->dovi_mem);
-     if (ctx->kernel) {
-         cle = clReleaseKernel(ctx->kernel);
-         if (cle != CL_SUCCESS)
+@@ -581,27 +769,8 @@ fail:
+ 
+ static av_cold void tonemap_opencl_uninit(AVFilterContext *avctx)
+ {
+-    TonemapOpenCLContext *ctx = avctx->priv;
+-    cl_int cle;
+-
+-    if (ctx->util_mem)
+-        clReleaseMemObject(ctx->util_mem);
+-    if (ctx->bt2408_mem)
+-        clReleaseMemObject(ctx->bt2408_mem);
+-    if (ctx->kernel) {
+-        cle = clReleaseKernel(ctx->kernel);
+-        if (cle != CL_SUCCESS)
+-            av_log(avctx, AV_LOG_ERROR, "Failed to release "
+-                   "kernel: %d.\n", cle);
+-    }
+-
+-    if (ctx->command_queue) {
+-        cle = clReleaseCommandQueue(ctx->command_queue);
+-        if (cle != CL_SUCCESS)
+-            av_log(avctx, AV_LOG_ERROR, "Failed to release "
+-                   "command queue: %d.\n", cle);
+-    }
+-
++    release_program(avctx);
++    release_objects(avctx);
+     ff_opencl_filter_uninit(avctx);
+ }
+ 

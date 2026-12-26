@@ -415,7 +415,7 @@ a device case is skipped, or when a GPU filter leaves the CPU filter's output:
 | Tests | Filters | Bound |
 | --- | --- | --- |
 | `tests/test_hqdn3d_vulkan.py`, `tests/test_hqdn3d_opencl.py` | `hqdn3d_vulkan`, `hqdn3d_opencl` | the samples of `hqdn3d` ([ADR-0004](docs/adr/0004-hqdn3d-on-the-gpu.md)) |
-| `tests/test_tonemap_vulkan.py`, `tests/test_tonemap_opencl.py` | `tonemap_vulkan`, `tonemap_opencl` (0014, 0017, 0019, 0021, 0034) | one 8-bit code value of `tonemap=bt2408_hable`, with and without peak detection; a software conversion after `tonemap_opencl` keeps its output matrix (0014) |
+| `tests/test_tonemap_vulkan.py`, `tests/test_tonemap_opencl.py` | `tonemap_vulkan`, `tonemap_opencl` (0014, 0017, 0019, 0021, 0030, 0034) | one 8-bit code value of `tonemap=bt2408_hable`, with and without peak detection; a software conversion after `tonemap_opencl` keeps its output matrix (0014); `tonemap_opencl` follows frames that change their properties (0030) |
 
 Each test file also holds a planted wrong case that the comparison must refuse.
 

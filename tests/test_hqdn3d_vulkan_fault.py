@@ -47,7 +47,6 @@ FFMPEG, DEVICE = helpers.device_environment("VK")
 LAYER_SOURCE = Path(__file__).resolve().parent / "fixtures" / "vk_fault" / "vk_fault_layer.c"
 LAYER_NAME = "VK_LAYER_VMAFX_fault"
 DEADLINE = 30
-COMPILE_DEADLINE = 120
 # The layer sees begin only on a reused command buffer; the filter keeps four per queue.
 FRAMES = 80
 FAULTS = ("begin=1", "submit=2", "view=1")
@@ -66,25 +65,17 @@ class FaultRun:
     stderr: str
 
 
-def _compiler() -> str:
-    """Return the absolute path of the C compiler cc found on PATH."""
-    compiler = shutil.which("cc")
-    if compiler is None:
-        raise FileNotFoundError("no C compiler cc on PATH")
-    return str(Path(compiler).absolute())
-
-
 def _header_present(header: str) -> bool:
     """Return whether cc preprocesses a translation unit that includes header."""
     try:
-        compiler = _compiler()
+        compiler = helpers.c_compiler()
     except FileNotFoundError:
         return False
     proc = subprocess.run(  # nosec B603 - compiler argv is fixed; header name comes from tests.
         [compiler, "-E", "-x", "c", "-o", os.devnull, "-"],
         input=f"#include <{header}>\n",
         text=True,
-        timeout=COMPILE_DEADLINE,
+        timeout=helpers.COMPILE_DEADLINE,
         check=False,
         capture_output=True,
     )
@@ -94,14 +85,14 @@ def _header_present(header: str) -> bool:
 def _secure_getenv_present() -> bool:
     """Return whether cc compiles and links a call to secure_getenv."""
     try:
-        compiler = _compiler()
+        compiler = helpers.c_compiler()
     except FileNotFoundError:
         return False
     proc = subprocess.run(  # nosec B603 - compiler argv and source are fixed.
         [compiler, "-std=c17", "-D_GNU_SOURCE", "-Werror", "-x", "c", "-o", os.devnull, "-"],
         input='#include <stdlib.h>\nint main(void) { return secure_getenv("PATH") != NULL; }\n',
         text=True,
-        timeout=COMPILE_DEADLINE,
+        timeout=helpers.COMPILE_DEADLINE,
         check=False,
         capture_output=True,
     )
@@ -141,31 +132,7 @@ def fault_problems(fault: str, run: FaultRun) -> list[str]:
 def build_layer(directory: Path) -> Path:
     """Compile the Vulkan fault layer shared object and write its manifest."""
     lib = (directory / "libvk_fault.so").resolve()
-    proc = subprocess.run(  # nosec B603 - compiler argv uses fixture-controlled flags and paths.
-        [
-            _compiler(),
-            "-std=c17",
-            "-D_GNU_SOURCE",
-            "-O1",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-shared",
-            "-fPIC",
-            "-pthread",
-            "-o",
-            str(lib),
-            str(LAYER_SOURCE),
-        ],
-        timeout=COMPILE_DEADLINE,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"cc exited {proc.returncode} on {LAYER_SOURCE.name}: {proc.stderr[-2000:]}"
-        )
+    helpers.compile_shared(LAYER_SOURCE, lib)
     manifest = {
         "file_format_version": "1.2.0",
         "layer": {
@@ -383,7 +350,7 @@ class FaultRuleTest(unittest.TestCase):
         """Ignore CC in the environment when resolving the C compiler."""
         with unittest.mock.patch.dict(os.environ, {"CC": "/nonexistent/evil-cc"}):
             try:
-                compiler = _compiler()
+                compiler = helpers.c_compiler()
             except FileNotFoundError as exc:
                 self.assertIn("cc", str(exc))
                 return
@@ -434,7 +401,7 @@ class FaultRuleTest(unittest.TestCase):
 
     def test_secure_getenv_without_compiler_is_false(self) -> None:
         """Report secure_getenv as unavailable when no compiler exists."""
-        with unittest.mock.patch(__name__ + "._compiler", side_effect=FileNotFoundError):
+        with unittest.mock.patch.object(helpers, "c_compiler", side_effect=FileNotFoundError):
             self.assertFalse(_secure_getenv_present())
 
     @unittest.skipUnless(shutil.which("cc"), "no C compiler cc on PATH")

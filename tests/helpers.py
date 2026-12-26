@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shutil
 import subprocess  # nosec B404 - fixture-controlled git and encoder argv, no shell.
 import tempfile
 import time
@@ -64,6 +65,7 @@ CPU = (
     "zscale=t=linear:npl=100,format=gbrpf32le,tonemap=bt2408_hable:peak={peak},"
     "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
 )
+COMPILE_DEADLINE = 120
 RESET_TOOL = os.environ.get("HQDN3D_RESET_TOOL", "")
 RESET_LINES = tuple(
     f"{group * 4 + frame} {width} {height} same"
@@ -92,6 +94,41 @@ def assert_reset_output(case: unittest.TestCase, done: subprocess.CompletedProce
     stdout = done.stdout.decode(errors="replace")
     stderr = done.stderr.decode(errors="replace")
     case.assertEqual(reset_output_problems(done.returncode, stdout), [], stdout + stderr)
+
+
+def c_compiler() -> str:
+    """Return the absolute path of the C compiler cc found on PATH."""
+    compiler = shutil.which("cc")
+    if compiler is None:
+        raise FileNotFoundError("no C compiler cc on PATH")
+    return str(Path(compiler).absolute())
+
+
+def compile_shared(source: Path, lib: Path) -> None:
+    """Compile a C fixture into the shared object lib; warnings are errors."""
+    proc = subprocess.run(  # nosec B603 - compiler argv uses fixture-controlled flags and paths.
+        [
+            c_compiler(),
+            "-std=c17",
+            "-D_GNU_SOURCE",
+            "-O1",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-shared",
+            "-fPIC",
+            "-pthread",
+            "-o",
+            str(lib),
+            str(source),
+        ],
+        timeout=COMPILE_DEADLINE,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"cc exited {proc.returncode} on {source.name}: {proc.stderr[-2000:]}")
 
 
 def isolated_git_environment(

@@ -61,7 +61,7 @@ build:
 # Unit tests run class tasks in UNIT_JOBS worker processes; the independent forgejo
 # methods use singleton tasks so its large classes cannot serialize the run.
 # series.yml jobs.check.timeout-minutes supplies the limit; the wrapper applies
-# UNIT_BUDGET_SHARE to job elapsed (including prerequisites) and unit wall time.
+# UNIT_BUDGET_SHARE to unit wall time and warns when job elapsed passes the same value.
 # CI supplies its first-step timestamp; local test starts the clock before prerequisites.
 # The runner hook reports the slowest scheduled suites and their summed-time shares.
 # Set UNIT_JOBS on the make command line to change the worker count.

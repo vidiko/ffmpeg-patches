@@ -34,6 +34,14 @@ whose first word is a function tests/fate-run.sh defines at the head, or a progr
 other line that can set CMD or a harness variable, or a test with no literal CMD line, is
 reported. A mode change of an already empty reference is skipped.
 
+The fate-drop step fails when a commit adds or changes references of tests whose CMD sets
+discard or drop on (1, true, y, yes, enable, enabled or on), and none of them keeps a frame
+after a dropped one (first pts above 0, or a pts gap): a filter that ends the stream at its
+first drop would pass them. It reads ffprobe pts= records and framecrc stream 0 records. Make
+variables and $(call) macros below tests/ are expanded; one that can hide a drop option and
+has no single plain value is an error (rc 2). Tests without a literal `fate-x: CMD = text`
+line are not judged.
+
 The regression-test step fails when a commit whose subject or body, outside its
 Signed-off-by lines, says fix, fixes or fixed or names a defect (bug,
 regression, misalignment, crash, overflow, overread, leak, wrong, incorrect,
@@ -308,8 +316,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.process_group import kill_process_group  # noqa: E402
+from scripts.upstream_lint_fate_drop import drop_tests as _fate_drop_tests  # noqa: E402
+from scripts.upstream_lint_fate_drop import findings as _fate_drop_findings  # noqa: E402
 from scripts.upstream_lint_fate_refs import fate_functions as _fate_functions  # noqa: E402
 from scripts.upstream_lint_fate_refs import findings as _fate_ref_findings  # noqa: E402
+from scripts.upstream_lint_fate_refs import read_files as _fate_read_files  # noqa: E402
+from scripts.upstream_lint_fate_vars import commands as _fate_expanded_commands  # noqa: E402
 
 PRE_COMMIT = "pre-commit"
 ALLOWED_EXECUTABLES = frozenset({"git", "pre-commit", "bash"})
@@ -1701,6 +1713,23 @@ def _fate_refs(tree: Path, base: str, head: str) -> Step:
     found = _fate_ref_findings(empty, _fate_makefiles(tree, head), _fate_run_functions(tree, head))
     summary = f"{len(empty)} empty reference(s) checked, {len(found)} finding(s)"
     return Step("fate-refs", int(bool(found)), "\n".join([*found, summary]))
+
+
+def _fate_drop(tree: Path, base: str, head: str) -> Step:
+    """Flag changed drop-mode FATE references that never keep a frame after a drop."""
+    prefix = "tests/ref/fate/"
+    changed = _changed_paths(tree, base, head, f"{prefix}*", status="AM")
+    names = [path.removeprefix(prefix) for path in changed]
+    targets = [f"fate-{name}" for name in names]
+    makefiles = _fate_makefiles(tree, head) if names else {}
+    commands = _fate_expanded_commands(_fate_read_files(makefiles), targets)
+    drops = _fate_drop_tests(names, commands)
+    if not drops:
+        return Step("fate-drop", 0, "no drop-mode FATE reference added or changed")
+    references = {name: _git(tree, "show", f"{head}:{prefix}{name}") for name in drops}
+    found = _fate_drop_findings(references, commands)
+    summary = f"{len(drops)} drop-mode reference(s) checked, {len(found)} finding(s)"
+    return Step("fate-drop", int(bool(found)), "\n".join([*found, summary]))
 
 
 def is_test_path(name: str) -> bool:
@@ -3788,6 +3817,7 @@ def _checks(tree: Path, base: str, head: str, waivers: Waivers) -> list[Step]:
             _collect("developer.texi", lambda: _mechanical(tree, base, head)),
             _collect("fate-deps", lambda: _fate_deps(tree, base, head)),
             _collect("fate-refs", lambda: _fate_refs(tree, base, head)),
+            _collect("fate-drop", lambda: _fate_drop(tree, base, head)),
             _collect(
                 "regression-test", lambda: _regression_test(tree, base, head, waivers.no_test)
             ),

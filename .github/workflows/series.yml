@@ -86,8 +86,12 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
+      # Setup steps append "<epoch> <step>" to SERIES_SETUP_MARKS when they finish, so
+      # unit_test_budget.py can name the step that made a job slow.
       - name: Record job budget start
-        run: echo "SERIES_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "SERIES_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+          echo "SERIES_SETUP_MARKS=$RUNNER_TEMP/series-setup-marks" >> "$GITHUB_ENV"
       - *stop-on-draft
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event.pull_request.draft != true
@@ -95,25 +99,44 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-python
         if: github.event.pull_request.draft != true
+      - name: Mark the end of "checkout and Python"
+        if: github.event.pull_request.draft != true
+        run: echo "$(date +%s) checkout and Python" >> "$SERIES_SETUP_MARKS"
       # numpy: requirements-dev.in pins CIEDE2000 arithmetic for scripts/tonemap_parity.py (ADR-0002).
       # PyYAML: requirements-dev.in pins YAML support for lefthook.yml and workflow tests.
       - name: Install the pinned development tools
         if: github.event.pull_request.draft != true
         run: python3 -m pip install --require-hashes -r requirements-dev.txt
+      - name: Mark the end of "development tools"
+        if: github.event.pull_request.draft != true
+        run: echo "$(date +%s) development tools" >> "$SERIES_SETUP_MARKS"
+      # The port-parity shader site compiles each shader with glslangValidator and
+      # slices it with spirv-opt, spirv-val and spirv-dis; without these tools the
+      # compiled-slice tests skip and the sweep cannot run on this runner.
+      # The packages are pinned by digest and cached, because a slow Ubuntu mirror
+      # once took 128 seconds for them; the script checks each digest on every run.
+      - name: Restore the pinned SPIR-V packages
+        if: github.event.pull_request.draft != true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/series-debs
+          key: series-debs-${{ hashFiles('.github/spirv-tools.sha256') }}
+      - name: Install the SPIR-V tools
+        if: github.event.pull_request.draft != true
+        run: |
+          bash scripts/install_pinned_debs.sh .github/spirv-tools.sha256 ~/.cache/series-debs
+          echo "$(date +%s) SPIR-V tools" >> "$SERIES_SETUP_MARKS"
       # The release guard tests sign and verify with a throwaway key; the same
       # cosign as the release build, and no transparency log.
       - name: Install cosign
         if: github.event.pull_request.draft != true
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      # The port-parity shader site compiles each shader with glslangValidator and
-      # slices it with spirv-opt, spirv-val and spirv-dis; without these tools the
-      # compiled-slice tests skip and the sweep cannot run on this runner.
-      - name: Install the SPIR-V tools
+      - name: Mark the end of "cosign"
         if: github.event.pull_request.draft != true
-        run: sudo apt-get install -y --no-install-recommends glslang-tools spirv-tools
+        run: echo "$(date +%s) cosign" >> "$SERIES_SETUP_MARKS"
       # make test uses UNIT_JOBS=4 processes, class tasks and singleton forgejo methods.
       # unit_test_budget.py reads this job's timeout-minutes as the sole limit source,
-      # reports job elapsed from the first step and unit wall time against its shared budget.
+      # fails unit wall time above its shared budget and only warns about job elapsed.
       # The leak guard wraps the unit run; the runner reports the slowest suite timings.
       - name: Series check, lint and unit tests
         if: github.event.pull_request.draft != true
@@ -199,7 +222,8 @@ jobs:
         # as system headers so that only the generator is judged. The Vulkan
         # loader finds the exported entry point of the fault layer with dlsym;
         # .config/cppcheck/vulkan-layer.cfg names it as an entry point, so
-        # cppcheck knows its caller. The fault layer reads secure_getenv and
+        # cppcheck knows its caller; it also names clCreateBuffer, which the
+        # preloaded OpenCL fault library defines. The fault layer reads secure_getenv and
         # strnlen, which glibc declares under _GNU_SOURCE; the flag comes from
         # the command line because clang-tidy rejects a reserved identifier
         # defined in the source.
@@ -282,6 +306,8 @@ jobs:
         # another device or when a device case is skipped instead of run.
         # The in-graph reset cases run libavfilter/tests/hqdn3d_vulkan on
         # the same devices; the step before runs fate-filter-hqdn3d-vulkan.
+        # libavfilter/tests/tonemap_opencl (0030) sends frames with changing
+        # properties through one tonemap_opencl filter.
         if: >-
           github.event.pull_request.draft != true && env.IN_SCOPE == 'true' &&
           (needs.scope.result != 'success' || needs.scope.outputs.parity == 'true')
@@ -313,6 +339,12 @@ jobs:
           probe vulkan=vk:0 llvmpipe
           probe opencl=ocl:0.0 rusticl
           export HQDN3D_RESET_TOOL="$PWD/build/libavfilter/tests/hqdn3d_vulkan"
+          if ! make -C build libavfilter/tests/tonemap_opencl; then
+            echo "::error::libavfilter/tests/tonemap_opencl does not build"
+            exit 1
+          fi
+          # The test finds the program on PATH; last, so it hides no other command.
+          export PATH="$PATH:$PWD/build/libavfilter/tests"
           python3 -m unittest -v -k matches_cpu -k temporal_only -k graph_rebuild \
             -k in_graph_resize -k unsupported_format -k planted -k MismatchRule \
             tests.test_hqdn3d_vulkan tests.test_hqdn3d_opencl 2>&1 | tee parity.log

@@ -2243,7 +2243,9 @@ def scope_reasons(
     reasons: dict[str, list[str]] = {"ffmpeg": [], "parity": [], "macos": []}
     for path in changed:
         gpu_test = path == "tests/helpers.py" or bool(
-            re.fullmatch(r"tests/test_(?:hqdn3d|tonemap)_.*\.py", path)
+            re.fullmatch(
+                r"tests/(?:test_(?:hqdn3d|tonemap)_.*\.py|fixtures/(?:ocl|vk)_fault/.*)", path
+            )
         )
         if (
             path in ffmpeg

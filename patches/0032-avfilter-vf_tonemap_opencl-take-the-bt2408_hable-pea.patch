@@ -35,7 +35,7 @@ index 01419839d1292b1c66cac7ce5bee2f0bf47ca3b1..937f398c53e755d611ad38eb2c966fbd
  colorspace @code{ipt-c2}) directly and applies the RPU reshape in the kernel.
  
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 0688a508669c90d70e524de3883a24eb7d0f8350..81b53167a67195dfb9a3997a86abb89984e45114 100644
+index a1667507d239701313374673e636a55e24df9300..803fbdb9c7ae3873f01cf65cc064e3054e17016b 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -551,7 +551,7 @@ OBJS-$(CONFIG_TMIDEQUALIZER_FILTER)          += vf_tmidequalizer.o
@@ -48,10 +48,10 @@ index 0688a508669c90d70e524de3883a24eb7d0f8350..81b53167a67195dfb9a3997a86abb899
                                                  opencl/colorspace_common.o \
                                                  opencl/dovi_reshape.o
 diff --git a/libavfilter/vf_tonemap_opencl.c b/libavfilter/vf_tonemap_opencl.c
-index 237aca0a7554be89be5c3a23900405921d9ddde2..7b88c894aaa01a19c85cd3d3a875987198e8a259 100644
+index 6b4175ec2b025273d7a5aa423d39fab371ea7487..a0f475533c084ba465dd133d0ce7748e39983547 100644
 --- a/libavfilter/vf_tonemap_opencl.c
 +++ b/libavfilter/vf_tonemap_opencl.c
-@@ -30,6 +30,7 @@
+@@ -29,6 +29,7 @@
  #include "formats.h"
  #include "opencl.h"
  #include "opencl_source.h"
@@ -59,8 +59,8 @@ index 237aca0a7554be89be5c3a23900405921d9ddde2..7b88c894aaa01a19c85cd3d3a8759871
  #include "video.h"
  #include "colorspace.h"
  
-@@ -618,6 +619,23 @@ static int check_init(AVFilterContext *avctx, const AVFrame *input,
-     return tonemap_opencl_init(avctx);
+@@ -680,6 +681,23 @@ static int check_init(AVFilterContext *avctx, enum AVPixelFormat sw_format)
+     return 0;
  }
  
 +static double get_signal_peak(AVFilterContext *avctx, AVFrame *input)
@@ -83,7 +83,7 @@ index 237aca0a7554be89be5c3a23900405921d9ddde2..7b88c894aaa01a19c85cd3d3a8759871
  static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
  {
      AVFilterContext    *avctx = inlink->dst;
-@@ -627,7 +645,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
+@@ -689,7 +707,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
      FFDoviReshape rs;
      cl_int cle;
      int err;
@@ -92,7 +92,7 @@ index 237aca0a7554be89be5c3a23900405921d9ddde2..7b88c894aaa01a19c85cd3d3a8759871
  
      AVHWFramesContext *input_frames_ctx;
  
-@@ -655,8 +673,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
+@@ -717,8 +735,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
      if (err < 0)
          goto fail;
  

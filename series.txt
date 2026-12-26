@@ -50,3 +50,4 @@
 0043-fftools-decode-on-the-GPU-in-a-loopback-decoder.patch
 0044-avfilter-tests-hqdn3d_vulkan-check-the-refusal-error.patch
 0045-avutil-hwcontext_vulkan-fix-build-with-Vulkan-Header.patch
+0046-avutil-vulkan-release-a-partly-created-execution-poo.patch

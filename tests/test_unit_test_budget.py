@@ -8,6 +8,7 @@ import ast
 import contextlib
 import io
 import os
+import re
 import select
 import signal
 import socket
@@ -670,13 +671,17 @@ class RunSummaryTest(unittest.TestCase):
 class JobElapsedBudgetTest(unittest.TestCase):
     """Account for setup and prerequisites without changing unit statuses."""
 
-    def run_job(self, start: str | None, status: int = 0) -> tuple[int, str]:
-        """Measure one synthetic second of units after an arbitrary job setup delay."""
+    def run_job(
+        self, start: str | None, status: int = 0, *, units: float = 1, marks: str = ""
+    ) -> tuple[int, str]:
+        """Measure synthetic unit time after an arbitrary job setup delay."""
         output = io.StringIO()
         with (
             unittest.mock.patch.dict(os.environ),
             unittest.mock.patch.object(unit_test_budget.time, "time", return_value=1000),
-            unittest.mock.patch.object(unit_test_budget.time, "perf_counter", side_effect=[0, 1]),
+            unittest.mock.patch.object(
+                unit_test_budget.time, "perf_counter", side_effect=[0, units]
+            ),
             unittest.mock.patch.object(
                 unit_test_budget.tmp_leak_guard, "run_guard", return_value=status
             ) as guard,
@@ -686,30 +691,66 @@ class JobElapsedBudgetTest(unittest.TestCase):
                 os.environ.pop("SERIES_JOB_STARTED_AT", None)
             else:
                 os.environ["SERIES_JOB_STARTED_AT"] = start
+            os.environ["GITHUB_ACTIONS"] = "true"
+            os.environ["SERIES_SETUP_MARKS"] = marks
             rc = unit_test_budget.run_unit_tests("runner", [], 600)
             valid = start in {"600", "639", "640"}
             if not valid:
                 guard.assert_not_called()
         return rc, output.getvalue()
 
-    def test_planted_setup_overrun_fails_fast_units(self) -> None:
-        """Setup time alone can exhaust the budget despite a passing unit command."""
-        rc, output = self.run_job("600")
-        self.assertEqual(rc, 1)
+    def write_marks(self, text: str) -> str:
+        """Create a setup mark file as the workflow steps write it."""
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        path = Path(holder.name) / "marks"
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def test_planted_slow_setup_with_fast_units_only_warns(self) -> None:
+        """Slow setup leaves a passing unit command successful and names each setup step."""
+        marks = self.write_marks("610 development tools\n990 SPIR-V tools\n")
+        rc, output = self.run_job("600", marks=marks)
+        self.assertEqual(rc, 0)
         self.assertIn("wall time 1.000 s; budget 360 s", output)
         self.assertIn("job elapsed 400.000 s; budget 360 s (60%", output)
-        self.assertIn("FAIL job elapsed budget exceeded", output)
-        self.assertNotIn("FAIL wall-time budget exceeded", output)
+        self.assertIn(
+            "::warning title=Slow check job::job elapsed 400 s is above 360 s; before the unit "
+            "tests: development tools 10 s, SPIR-V tools 380 s, checks before the unit tests 10 s",
+            output,
+        )
+        self.assertNotIn("FAIL", output)
+
+    def test_slow_units_fail_whatever_the_setup_took(self) -> None:
+        """Unit wall time above the budget fails after fast and after slow setup."""
+        for start in ("640", "600"):
+            with self.subTest(start=start):
+                rc, output = self.run_job(start, units=360.001)
+                self.assertEqual(rc, 1)
+                self.assertIn("FAIL wall-time budget exceeded", output)
+
+    def test_unusable_setup_marks_are_named(self) -> None:
+        """A missing or malformed mark file is reported and the total still appears."""
+        malformed = self.write_marks("oops\n")
+        for marks in (malformed, f"{malformed}-missing"):
+            with self.subTest(marks=marks):
+                rc, output = self.run_job("600", marks=marks)
+                self.assertEqual(rc, 0)
+                self.assertIn(f"cannot read {marks}", output)
+                self.assertIn("before the unit tests: setup 400 s", output)
 
     def test_job_elapsed_exact_budget_passes(self) -> None:
-        """The job elapsed check includes its exact budget boundary."""
+        """Job elapsed at exactly the budget gives no warning."""
         rc, output = self.run_job("640")
         self.assertEqual(rc, 0)
         self.assertIn("job elapsed 360.000 s; budget 360 s", output)
+        self.assertNotIn("::warning", output)
 
-    def test_job_elapsed_one_second_above_budget_fails(self) -> None:
-        """One second beyond the job budget fails even with fast passing units."""
-        self.assertEqual(self.run_job("639")[0], 1)
+    def test_job_elapsed_one_second_above_budget_warns(self) -> None:
+        """One second beyond the job budget warns and keeps the passing status."""
+        rc, output = self.run_job("639")
+        self.assertEqual(rc, 0)
+        self.assertIn("::warning title=Slow check job::job elapsed 361 s", output)
 
     def test_missing_job_start_fails_by_name(self) -> None:
         """A missing start variable cannot silently reduce coverage to unit time."""
@@ -736,6 +777,27 @@ class JobElapsedBudgetTest(unittest.TestCase):
         first = workflow["jobs"]["check"]["steps"][0]
         self.assertIn("SERIES_JOB_STARTED_AT=", first.get("run", ""))
         self.assertIn('"$GITHUB_ENV"', first["run"])
+
+    def test_check_job_marks_every_setup_step(self) -> None:
+        """Each setup step records its end directly, in the order the report names them."""
+        workflow = yaml.safe_load(unit_test_budget.WORKFLOW.read_text(encoding="utf-8"))
+        marked = {}
+        section = []
+        for step in workflow["jobs"]["check"]["steps"]:
+            run = step.get("run", "")
+            section.append(step.get("uses", run))
+            label = re.search(r'echo "\$\(date \+%s\) ([^"]+)" >> "\$SERIES_SETUP_MARKS"', run)
+            if label:
+                marked[label[1]] = "\n".join(section)
+                section = []
+        self.assertEqual(
+            list(marked), ["checkout and Python", "development tools", "SPIR-V tools", "cosign"]
+        )
+        self.assertIn("setup-python", marked["checkout and Python"])
+        self.assertIn("pip install", marked["development tools"])
+        self.assertIn("actions/cache@", marked["SPIR-V tools"])
+        self.assertIn("install_pinned_debs.sh", marked["SPIR-V tools"])
+        self.assertIn("cosign-installer", marked["cosign"])
 
     def test_make_starts_clock_before_prerequisites(self) -> None:
         """The outer target starts the clock before entering prerequisite work."""

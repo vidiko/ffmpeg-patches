@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Lusoris
 # SPDX-License-Identifier: EUPL-1.2
-"""Report suite timings and bound job elapsed and unit wall time under the leak guard."""
+"""Bound unit wall time under the leak guard and report suite, setup and job times."""
 
 from __future__ import annotations
 
@@ -18,8 +18,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-import yaml
-
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -29,6 +27,7 @@ from scripts import tmp_leak_guard  # noqa: E402
 WORKFLOW = ROOT / ".github" / "workflows" / "series.yml"
 UNIT_BUDGET_SHARE = 0.60
 JOB_START_VARIABLE = "SERIES_JOB_STARTED_AT"
+SETUP_MARKS_VARIABLE = "SERIES_SETUP_MARKS"
 TIMING_DIRECTORY_VARIABLE = "UNIT_SUITE_TIMINGS"
 SLOWEST_SUITE_COUNT = 10
 
@@ -59,6 +58,9 @@ def individual_test_suites(tests: unittest.TestSuite) -> unittest.TestSuite:
 
 def job_timeout_seconds(workflow: Path = WORKFLOW) -> int:
     """Read the check job's single authoritative timeout from the workflow."""
+    # The scanners job loads this module through load_tests and has no PyYAML.
+    import yaml  # noqa: PLC0415
+
     key = "jobs.check.timeout-minutes"
     try:
         document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
@@ -187,6 +189,41 @@ def job_started_at(now: float) -> float:
     return started
 
 
+def setup_times(job_start: float, unit_start: float) -> list[tuple[str, float]]:
+    """Split setup time at the workflow's marks, one "<epoch> <step>" line per finished step."""
+    marks: list[tuple[str, float]] = []
+    path = os.environ.get(SETUP_MARKS_VARIABLE)
+    if path:
+        try:
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+            for index in range(len(lines)):
+                epoch, label = lines[index].split(" ", 1)
+                marks.append((label, float(epoch)))
+        except (OSError, UnicodeError, ValueError) as exc:
+            print(f"unit tests: cannot read {path}: {exc}", file=sys.stderr, flush=True)
+            marks = []
+    marks.append(("checks before the unit tests" if marks else "setup", unit_start))
+    times = []
+    previous = job_start
+    for index in range(len(marks)):
+        label, end = marks[index]
+        times.append((label, end - previous))
+        previous = end
+    return times
+
+
+def warn_slow_job(job_elapsed: float, budget: float, setup: Sequence[tuple[str, float]]) -> None:
+    """Name the setup step that took the time; a slow runner must not fail passing tests."""
+    steps = ", ".join(f"{setup[index][0]} {setup[index][1]:.0f} s" for index in range(len(setup)))
+    prefix = "::warning title=Slow check job::" if os.environ.get("GITHUB_ACTIONS") else "WARNING "
+    print(
+        f"{prefix}job elapsed {job_elapsed:.0f} s is above {budget:g} s; before the unit tests: "
+        f"{steps}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def report_budget(label: str, elapsed: float, budget: float, job_timeout: int) -> None:
     """Print either measured clock against the one shared budget and workflow limit."""
     print(
@@ -198,7 +235,7 @@ def report_budget(label: str, elapsed: float, budget: float, job_timeout: int) -
 
 
 def run_unit_tests(cmd: str, args: Sequence[str], job_timeout: int) -> int:
-    """Preserve unit deadlines and statuses while also failing elapsed job overruns."""
+    """Fail on unit deadlines and statuses; report a slow job without failing it."""
     try:
         job_start = job_started_at(time.time())
     except ValueError as exc:
@@ -206,12 +243,12 @@ def run_unit_tests(cmd: str, args: Sequence[str], job_timeout: int) -> int:
         return 1
     budget = job_timeout * UNIT_BUDGET_SHARE
     outcome = tmp_leak_guard.GuardOutcome()
+    setup = setup_times(job_start, time.time())
     started = time.perf_counter()
     rc, records = run_with_timings(cmd, args, budget, outcome)
     elapsed = time.perf_counter() - started
     job_elapsed = time.time() - job_start
     exceeded = elapsed > budget or outcome.timed_out
-    job_exceeded = job_elapsed > budget
     print_run_summary(records, elapsed, rc)
     print(f"unit tests: exit status {rc}", file=sys.stderr, flush=True)
     report_budget("wall time", elapsed, budget, job_timeout)
@@ -223,13 +260,9 @@ def run_unit_tests(cmd: str, args: Sequence[str], job_timeout: int) -> int:
             file=sys.stderr,
             flush=True,
         )
-    if job_exceeded:
-        print(
-            "unit tests: FAIL job elapsed budget exceeded; include setup and prerequisites",
-            file=sys.stderr,
-            flush=True,
-        )
-    return rc or int(exceeded or job_exceeded)
+    if job_elapsed > budget:
+        warn_slow_job(job_elapsed, budget, setup)
+    return rc or int(exceeded)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

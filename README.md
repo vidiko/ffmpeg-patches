@@ -172,6 +172,8 @@ daily check fails once that PR merges or closes.
 
 ## Guides and reference
 
+For `scripts/upstream_lint.py`, `--c-rule-reason` waives findings only; unread files need repeatable `--c-rule-unread-waiver '{"path":"libavformat/rtspenc.c","rule":"c-rules-unread","reason":"touched lines checked by hand","category":"C","entered":"2026-11-19"}'` JSON objects with exactly `path`, `rule`, `reason`, `category`, `entered` and optional `expires` dates in YYYY-MM-DD form (required for A at 1-90 days; B/C/D expire after 3/10/120 days), each naming one exact unread path, live through its expiry day, with unused waivers failing, all unread statuses sorted by exact path and path/reason controls escaped on one physical line per status, usage-error values escaped and limited to 160 displayed characters including a visible `...` cut mark for readable diagnostics, and each JSON argument limited to 65536 characters before parsing (enough for a 4096-character path and 1024-character reason even at 12 JSON characters per character, plus metadata).
+
 ### Pre-PR variant sweep
 
 Before pushing or opening a pull request, scan the committed fix and callers of its targets:
@@ -415,7 +417,7 @@ a device case is skipped, or when a GPU filter leaves the CPU filter's output:
 | Tests | Filters | Bound |
 | --- | --- | --- |
 | `tests/test_hqdn3d_vulkan.py`, `tests/test_hqdn3d_opencl.py` | `hqdn3d_vulkan`, `hqdn3d_opencl` | the samples of `hqdn3d` ([ADR-0004](docs/adr/0004-hqdn3d-on-the-gpu.md)) |
-| `tests/test_tonemap_vulkan.py`, `tests/test_tonemap_opencl.py` | `tonemap_vulkan`, `tonemap_opencl` (0014, 0017, 0019, 0021, 0034) | one 8-bit code value of `tonemap=bt2408_hable`, with and without peak detection; a software conversion after `tonemap_opencl` keeps its output matrix (0014) |
+| `tests/test_tonemap_vulkan.py`, `tests/test_tonemap_opencl.py` | `tonemap_vulkan`, `tonemap_opencl` (0014, 0017, 0019, 0021, 0030, 0034) | one 8-bit code value of `tonemap=bt2408_hable`, with and without peak detection; a software conversion after `tonemap_opencl` keeps its output matrix (0014); `tonemap_opencl` follows frames that change their properties (0030) |
 
 Each test file also holds a planted wrong case that the comparison must refuse.
 
@@ -464,7 +466,8 @@ A tag `vX.Y.Z` publishes a release; `vX.Y.Z-rc.N` publishes a prerelease.
 `release-build.yml` builds and signs these files:
 
 - `ffmpeg-patches-<tag>.tar.gz`: `make dist` output, the series as committed,
-  with `scripts/series.py`; the same commit always gives the same bytes
+  with `scripts/series.py` and the modules it imports; the same commit always
+  gives the same bytes
 - `ffmpeg-patches-<tag>.spdx.json`: SPDX SBOM of the tarball
 - `ffmpeg-patches-<tag>.provenance.sigstore.json`: SLSA build provenance,
   signed by the reusable workflow's identity

@@ -471,6 +471,38 @@ class FateDropStepTest(unittest.TestCase):
             f"{note}fate-filter-find_rect-a, fate-filter-find_rect-z", result.output.splitlines()
         )
 
+    def test_named_reference_cannot_add_a_line_or_an_entry(self) -> None:
+        """A line break or a comma in a reference name stays inside one quoted entry."""
+        self.write(f"{REF}x\nPASS fate-drop", HEADER)
+        self.write(f"{REF}y, fate-z", HEADER)
+        result = self.step(self.base, self.commit("fate/filter-video: add two references"))
+        self.assertEqual(result.rc, 0, result.output)
+        self.assertEqual(
+            result.output.splitlines()[0],
+            "not judged, no literal CMD read: "
+            "'fate-filter-find_rect-x\\nPASS fate-drop', 'fate-filter-find_rect-y, fate-z'",
+        )
+        self.assertEqual(len(result.output.splitlines()), 2, result.output)
+
+    def test_reference_of_a_changed_file_type_is_named(self) -> None:
+        """A link replaced by a file is named as not judged; findings and rc stay as they were."""
+        self.write(MAK, pull_head(PADDED))
+        link = self.root / f"{REF}found-discard"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to("other")
+        before = self.commit("fate: add a linked reference")
+        link.unlink()
+        self.write(f"{REF}found-discard", HEADER)
+        result = self.step(before, self.commit("fate: replace the link"))
+        self.assertEqual(result.rc, 0, result.output)
+        self.assertEqual(
+            result.output.splitlines(),
+            [
+                "not judged, file type changed: fate-filter-find_rect-found-discard",
+                "no drop-mode FATE reference added or changed",
+            ],
+        )
+
     def test_reference_over_the_record_bound_is_rc_2(self) -> None:
         """A drop-mode reference over the bound, gap after the bound, is an rc 2 limit error."""
         bound = upstream_lint_fate_drop.MAX_RECORD_LINES

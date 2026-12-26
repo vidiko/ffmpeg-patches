@@ -623,6 +623,318 @@ def case_ok_if_before_raise(self):
             raise RuntimeError("planted")
 """
 
+TRY_FAIL_HANDLER_FIXTURE = """# SPDX-License-Identifier: EUPL-1.2
+\"\"\"Fixture functions for try-fail-handler-then-read semgrep rule testing.\"\"\"
+
+
+def parse(text):
+    \"\"\"Parse text for the fixture cases.\"\"\"
+    return int(text)
+
+
+def case_flagged_one_name_read_after(self):
+    \"\"\"Flagged: one name bound in the try body is read after the handler.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(f\"unexpected ValueError: {error}\")
+    self.assertEqual(value, 1)  # read
+
+
+def case_flagged_two_names_read_after(self):
+    \"\"\"Flagged: two names bound in the try body are both read after the handler.\"\"\"
+    try:
+        first = parse(\"1\")
+        second = parse(\"2\")
+    except ValueError as error:
+        self.fail(f\"unexpected ValueError: {error}\")
+    self.assertEqual(first, 1)  # read
+    self.assertEqual(second, 2)  # read
+
+
+def case_flagged_handler_without_name(self):
+    \"\"\"Flagged: the handler has no as NAME and still ends with self.fail.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected ValueError\")
+    self.assertEqual(value, 1)  # read
+
+
+def case_flagged_multiline_fail(self):
+    \"\"\"Flagged: the self.fail call spans several lines after another statement.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        text = str(error)
+        self.fail(
+            f\"unexpected ValueError: {text}\",
+        )
+    self.assertEqual(value, 1)  # read
+
+
+def case_flagged_subtest_loop(self):
+    \"\"\"Flagged: the shape inside a for loop with a subTest block.\"\"\"
+    for text in (\"1\", \"2\"):
+        with self.subTest(text=text):
+            try:
+                actual = parse(text)
+            except ValueError as error:
+                self.fail(f\"unexpected ValueError: {error}\")
+            self.assertEqual(actual, int(text))  # read
+
+
+def case_flagged_read_in_fstring(self):
+    \"\"\"Flagged: the name is read inside an f-string.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.log(f\"{value}\")  # read
+
+
+def case_flagged_read_in_own_update(self):
+    \"\"\"Flagged: the name is read while it is assigned again.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = value + 1  # read
+
+
+def case_flagged_first_of_two_updates(self):
+    \"\"\"Flagged: the first update reads the name, the second reads the new value.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = value + 1  # read
+    value = value * 2
+
+
+def case_flagged_annotated_name(self):
+    \"\"\"Flagged: the try body binds the name with an annotation.\"\"\"
+    try:
+        value: int = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+
+
+def case_flagged_exception_tuple(self):
+    \"\"\"Flagged: the handler names several exceptions.\"\"\"
+    try:
+        value = parse(\"1\")
+    except (KeyError, ValueError):
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+
+
+def case_flagged_exception_tuple_with_name(self):
+    \"\"\"Flagged: the handler binds one of several exceptions.\"\"\"
+    try:
+        value = parse(\"1\")
+    except (KeyError, ValueError) as error:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+
+
+def case_flagged_bare_except(self):
+    \"\"\"Flagged: the handler names no exception.\"\"\"
+    try:
+        value = parse(\"1\")
+    except:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+
+
+def case_flagged_tuple_targets(self):
+    \"\"\"Flagged: the try body unpacks a value into names.\"\"\"
+    try:
+        value, other = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+    self.assertEqual(other, 1)  # read
+
+
+def case_flagged_nested_tuple_target(self):
+    \"\"\"Flagged: the name sits in a tuple inside the target tuple.\"\"\"
+    try:
+        value, (deep, other) = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(deep, 1)  # read
+
+
+def case_flagged_list_target(self):
+    \"\"\"Flagged: the try body unpacks a value into a list of names.\"\"\"
+    try:
+        [value, other] = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+
+
+def case_flagged_chained_targets(self):
+    \"\"\"Flagged: one statement assigns the same value to several names.\"\"\"
+    try:
+        value = other = third = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(value, 1)  # read
+    self.assertEqual(other, 1)  # read
+    self.assertEqual(third, 1)  # read
+
+
+def case_flagged_inside_outer_try(self):
+    \"\"\"Flagged: an outer try with the same handler shape surrounds the read.\"\"\"
+    try:
+        try:
+            value = parse(\"1\")
+        except ValueError:
+            self.fail(\"inner\")
+        self.assertEqual(value, 1)  # read
+    except ValueError:
+        self.fail(\"outer\")
+
+
+def case_clean_attribute_target(self):
+    \"\"\"Clean: attributes and items are no local names.\"\"\"
+    try:
+        self.value, self.box[\"key\"] = parse(\"1\")
+    except ValueError:
+        self.fail(\"unexpected error\")
+    self.assertEqual(self.value, 1)
+
+
+def case_clean_inner_read_inside_outer_try(self):
+    \"\"\"Clean: the inner try body reads the name itself.\"\"\"
+    try:
+        try:
+            value = parse(\"1\")
+            self.assertEqual(value, 1)
+        except ValueError:
+            self.fail(\"inner\")
+        self.assertTrue(True)
+    except ValueError:
+        self.fail(\"outer\")
+
+
+def case_clean_reads_in_else(self):
+    \"\"\"Clean: the reads sit in an else clause of the try.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(f\"unexpected ValueError: {error}\")
+    else:
+        self.assertEqual(value, 1)
+
+
+def case_clean_handler_raises(self):
+    \"\"\"Clean: the handler ends with a raise statement.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        raise self.failureException(f\"unexpected ValueError: {error}\") from error
+    self.assertEqual(value, 1)
+
+
+def case_clean_handler_returns(self):
+    \"\"\"Clean: the handler ends with a return statement.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError:
+        return
+    self.assertEqual(value, 1)
+
+
+def case_clean_name_not_read_after(self):
+    \"\"\"Clean: the bound name is not read after the try statement.\"\"\"
+    try:
+        value = parse(\"1\")
+        self.assertEqual(value, 1)
+    except ValueError as error:
+        self.fail(f\"unexpected ValueError: {error}\")
+    self.assertTrue(True)
+
+
+def case_clean_name_in_comment(self):
+    \"\"\"Clean: only a comment names the bound name.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.assertTrue(True)  # value intentionally unused
+
+
+def case_clean_name_in_string(self):
+    \"\"\"Clean: only a string names the bound name.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.log(\"value\")
+
+
+def case_clean_name_assigned_again(self):
+    \"\"\"Clean: the bound name is written, never read.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = None
+
+
+def case_clean_read_after_new_value(self):
+    \"\"\"Clean: the read sees the value assigned after the try.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = None
+    self.assertIsNone(value)
+
+
+def case_clean_update_after_new_value(self):
+    \"\"\"Clean: the update reads the value assigned after the try.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    value = 0
+    self.log(\"reset\")
+    value = value + 1
+
+
+def case_clean_name_read_in_handler(self):
+    \"\"\"Clean: only the handler reads the bound name.\"\"\"
+    try:
+        value = parse(\"1\")
+        self.check(value)
+    except ValueError:
+        self.fail(f\"unexpected value: {value}\")
+    self.assertTrue(True)
+
+
+def case_clean_name_as_keyword_and_attribute(self):
+    \"\"\"Clean: the name is a keyword argument and an attribute.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.fail(\"unexpected error\")
+    self.log(value=1, other=self.value)
+
+
+def case_clean_other_call(self):
+    \"\"\"Clean: the handler ends with a call other than self.fail.\"\"\"
+    try:
+        value = parse(\"1\")
+    except ValueError as error:
+        self.skipTest(f\"unexpected ValueError: {error}\")
+    self.assertEqual(value, 1)
+"""
+
 INHERITED_ATTRIBUTE_FIXTURE = """# SPDX-License-Identifier: EUPL-1.2
 \"\"\"Fixture functions for subclass-init-overwrites-base-attribute testing.\"\"\"
 
@@ -1551,6 +1863,22 @@ class SemgrepRulesTest(unittest.TestCase):
             _flagged_in_fixture(ASSERT_RAISES_BODY_FIXTURE, "assert-raises-body-bare-raise"),
             _expected_flagged(ASSERT_RAISES_BODY_FIXTURE),
         )
+
+    def test_try_fail_handler_then_read_rule(self) -> None:
+        """Rule try-fail-handler-then-read flags each read after a handler ending in self.fail."""
+        with tempfile.TemporaryDirectory() as scratch_name:
+            fixture_file = Path(scratch_name) / "tests" / "fixture.py"
+            fixture_file.parent.mkdir()
+            fixture_file.write_text(TRY_FAIL_HANDLER_FIXTURE, encoding="utf-8")
+            data = _run_semgrep(fixture_file, Path(scratch_name))
+        flagged = {
+            item["start"]["line"]
+            for item in data.get("results", [])
+            if item.get("check_id", "").endswith("try-fail-handler-then-read")
+        }
+        lines = TRY_FAIL_HANDLER_FIXTURE.splitlines()
+        reads = {number for number, line in enumerate(lines, 1) if line.endswith("  # read")}
+        self.assertEqual(flagged, reads)
 
     def test_subclass_init_overwrites_base_attribute_rule(self) -> None:
         """Flag subclass initializer writes that collide with base initializer writes."""

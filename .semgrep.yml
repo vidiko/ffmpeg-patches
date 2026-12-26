@@ -586,6 +586,91 @@ rules:
           with (..., self.assertRaisesRegex($P, $Q) as $VAR, ...):
             raise $EXC
 
+  # PR 399 CodeQL alerts 62 and 63, 2026-11-25.
+  # Reports the read of a name that a try body assigns, after the try in the same block,
+  # when an except handler of that try ends with self.fail(...).
+  - id: try-fail-handler-then-read
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Code scanning does not treat self.fail as ending an except handler, so a name bound
+      in the try body looks possibly unbound when read after the try. Move the reads into
+      an else clause of the try, or end the handler with a raise statement.
+    paths:
+      include:
+        - tests/
+    patterns:
+      - pattern-either:
+          - pattern: |
+              try:
+                  ...
+                  $BIND
+                  ...
+              except $E:
+                  ...
+                  self.fail(...)
+              ...
+              $AFTER
+          - pattern: |
+              try:
+                  ...
+                  $BIND
+                  ...
+              except $E as $X:
+                  ...
+                  self.fail(...)
+              ...
+              $AFTER
+          - pattern: |
+              try:
+                  ...
+                  $BIND
+                  ...
+              except (..., $E, ...):
+                  ...
+                  self.fail(...)
+              ...
+              $AFTER
+          - pattern: |
+              try:
+                  ...
+                  $BIND
+                  ...
+              except:
+                  ...
+                  self.fail(...)
+              ...
+              $AFTER
+      # Only a statement after the try counts, so an enclosing try cannot hide the read.
+      - focus-metavariable: $AFTER
+      - metavariable-pattern:
+          metavariable: $BIND
+          pattern-either:
+            - pattern: $N = $V
+            - pattern: (..., $N, ...) = $V
+            - pattern: (..., (..., $N, ...), ...) = $V
+            - pattern: "[..., $N, ...] = $V"
+            - pattern: $A = $N = $V
+            - pattern: $N = $A = $V
+      - metavariable-regex:
+          metavariable: $N
+          regex: ^[^\W\d]\w*$
+      - pattern-either:
+          - patterns:
+              - pattern: $N
+              - pattern-not-inside: |
+                  $N = ...
+                  ...
+          - patterns:
+              - pattern: $N = $NEW
+              - metavariable-pattern:
+                  metavariable: $NEW
+                  pattern: <... $N ...>
+              - pattern-not-inside: |
+                  $N = ...
+                  ...
+                  $N = $NEW
+
   # Pull request 408, CodeQL alert 65, 2026-12-03
   # Semgrep sees one file at a time, leaving bases from other modules and grandparents to CodeQL.
   - id: subclass-init-overwrites-base-attribute

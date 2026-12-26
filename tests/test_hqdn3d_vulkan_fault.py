@@ -21,10 +21,11 @@ baseline run with the layer enabled and no fault configured must exit 0
 with `vk_fault: active none`. Every run must leave no command pool and no
 semaphore behind when FFmpeg destroys the device; the layer counts them.
 
-The last three calls fail inside ff_vk_exec_pool_init(). Without patch 0046 the
-command pools stay behind, and the owner of the pool frees its arrays a second
-time. The layer also leaves a garbage handle behind a failed pool or semaphore
-creation, so FFmpeg may not use the handle afterwards.
+The last three calls fail inside ff_vk_exec_pool_init(). Without patch 0046 a
+failed pool creation or command buffer allocation leaves command pools behind,
+and the owner of the pool frees its arrays a second time. The layer also leaves
+a garbage handle behind a failed pool or semaphore creation, so FFmpeg may not
+use the handle afterwards.
 
 The planted wrong case removes the filter's ff_vk_exec_discard call on a
 recording failure. The context's timeline semaphore stays below its claimed
@@ -411,7 +412,7 @@ class FaultRuleTest(unittest.TestCase):
         """Reject a run that destroys the device with objects left, or never does."""
         for number, line in enumerate(NOTHING_LEFT):
             other = NOTHING_LEFT[1 - number]
-            for left in ("", line.replace(" 0 ", " 3 "), line.replace(" 0 ", " 10 ")):
+            for left in ("", *(line.replace(" 0 ", f" {count} ") for count in (3, 10, -1))):
                 with self.subTest(line=line, left=left):
                     run = FaultRun(0, f"vk_fault: active none\n{other}\n{left}\n")
                     self.assertEqual(fault_problems("", run), [f"missing {line}"])
@@ -455,6 +456,29 @@ class FaultRuleTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             lib = build_layer(Path(tmp)) / "libvk_fault.so"
             self.assertTrue(lib.is_file())
+
+    @unittest.skipUnless(
+        _header_present("vulkan/vk_layer.h") and _secure_getenv_present(),
+        "no cc, Vulkan headers or secure_getenv",
+    )
+    def test_surplus_destroy_is_not_reported_as_nothing_left(self) -> None:
+        """Print a count below zero with its sign, so that it differs from none left."""
+        main = 'int main(void) { for (int i = -12; i < 13; i += 12) log_count(i, "left"); }\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / "count"
+            subprocess.run(  # nosec B603 - compiler argv and source are fixed.
+                [_compiler(), "-std=c17", "-D_GNU_SOURCE", "-pthread", "-x", "c"]
+                + ["-o", str(program), "-"],
+                input=f'#include "{LAYER_SOURCE}"\n{main}',
+                text=True,
+                timeout=COMPILE_DEADLINE,
+                check=True,
+                capture_output=True,
+            )
+            run = subprocess.run(  # nosec B603 - program was compiled above from a fixed source.
+                [str(program)], text=True, timeout=DEADLINE, check=True, capture_output=True
+            )
+        self.assertEqual(run.stderr, "vk_fault: -12 left\nvk_fault: 0 left\nvk_fault: 12 left\n")
 
     def test_build_layer_skips_without_secure_getenv_or_device(self) -> None:
         """Skip the no-device layer build when secure_getenv is unavailable."""

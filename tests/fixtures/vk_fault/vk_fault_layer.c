@@ -202,15 +202,15 @@ static void log_injected(const char *func_name, int call_num)
     (void)fputs(line, stderr);
 }
 
-/* Write "vk_fault: <count> <what>\n" to stderr. */
+/* Write "vk_fault: <count> <what>\n" to stderr; below 0 means a surplus destroy. */
 static void log_count(int count, const char *what)
 {
     char line[MSG_BUF_SIZE] = { 0 };
     char num[INT_BUF_SIZE] = { 0 };
     int pos = 0;
 
-    format_positive_int(count, num);
-    pos = append_str(line, pos, "vk_fault: ");
+    format_positive_int(count < 0 ? -count : count, num);
+    pos = append_str(line, pos, count < 0 ? "vk_fault: -" : "vk_fault: ");
     pos = append_str(line, pos, num);
     pos = append_str(line, pos, " ");
     pos = append_str(line, pos, what);

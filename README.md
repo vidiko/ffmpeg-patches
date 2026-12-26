@@ -257,6 +257,7 @@ The checks cover:
   when it leaves files in its temporary directory (`scripts/tmp_leak_guard.py`).
 - REUSE compliance runs in the [REUSE workflow](.github/workflows/reuse.yml); the local `reuse-lint` hook in `lefthook.yml` runs `reuse lint` when REUSE 6.x is installed.
 - `python3 scripts/lint_mutable_defaults.py` (also `make lint-mutable-defaults`): Pylint checks Python sources for `dangerous-default-value` (W0102), including defaults bound to identifiers that ruff B006 misses. The script's `PYLINT_VERSION` pins Pylint; it uses that exact version on PATH or fetches it with `uvx`.
+- `python3 scripts/lint_cached_state.py` (also `make lint-cached-state`) flags attributes that cached instances change unless a reset method clears them and code outside the class calls that method.
 - `make comment-blocks` (run by `make verify-all`, via `scripts/comment_blocks.py`) and `python3 scripts/comment_blocks.py range --tree <FFmpeg tree> --base <rev>` for an upstream branch: fails added plain comment blocks over 3 lines and doxygen (`/**`) blocks over 6 lines in upstream-bound patches. A block is a maximal run of consecutive added comment-only lines starting with `//` or `/*` or continuing an open `/* ... */` comment from the same run; licence headers (starting at line 1 or containing `This file is part of FFmpeg` or `SPDX-License-Identifier`) are exempt, and unchanged long comments of existing patches pass until edited.
 - `make filter-deps FILTER_DEPS_TREE=<FFmpeg tree>`: scans filter source calls against configure declarations and conditional library link edges. The nightly [FFmpeg master workflow](.github/workflows/master.yml) runs the same check with `--warn-file`: a gap, an expired exception or a stale one is a warning there, and only a failure of the check itself is red.
 - inside the series check: every patch with an upstream link has a record
@@ -416,7 +417,7 @@ a device case is skipped, or when a GPU filter leaves the CPU filter's output:
 | Tests | Filters | Bound |
 | --- | --- | --- |
 | `tests/test_hqdn3d_vulkan.py`, `tests/test_hqdn3d_opencl.py` | `hqdn3d_vulkan`, `hqdn3d_opencl` | the samples of `hqdn3d` ([ADR-0004](docs/adr/0004-hqdn3d-on-the-gpu.md)) |
-| `tests/test_tonemap_vulkan.py`, `tests/test_tonemap_opencl.py` | `tonemap_vulkan`, `tonemap_opencl` (0014, 0017, 0019, 0021, 0034) | one 8-bit code value of `tonemap=bt2408_hable`, with and without peak detection; a software conversion after `tonemap_opencl` keeps its output matrix (0014) |
+| `tests/test_tonemap_vulkan.py`, `tests/test_tonemap_opencl.py` | `tonemap_vulkan`, `tonemap_opencl` (0014, 0017, 0019, 0021, 0030, 0034) | one 8-bit code value of `tonemap=bt2408_hable`, with and without peak detection; a software conversion after `tonemap_opencl` keeps its output matrix (0014); `tonemap_opencl` follows frames that change their properties (0030) |
 
 Each test file also holds a planted wrong case that the comparison must refuse.
 

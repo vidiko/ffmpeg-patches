@@ -15,10 +15,10 @@ Signed-off-by: lusoris <lusoris@proton.me>
 ---
  doc/filters.texi                   |  27 +++-
  libavfilter/Makefile               |   3 +-
- libavfilter/opencl/tonemap_peak.cl | 124 ++++++++++++++++
+ libavfilter/opencl/tonemap_peak.cl | 124 ++++++++++++++++++
  libavfilter/opencl_source.h        |   1 +
- libavfilter/vf_tonemap_opencl.c    | 218 +++++++++++++++++++++++++----
- 5 files changed, 337 insertions(+), 36 deletions(-)
+ libavfilter/vf_tonemap_opencl.c    | 203 ++++++++++++++++++++++++-----
+ 5 files changed, 323 insertions(+), 35 deletions(-)
  create mode 100644 libavfilter/opencl/tonemap_peak.cl
 
 diff --git a/doc/filters.texi b/doc/filters.texi
@@ -71,7 +71,7 @@ index 956908f671a192acb5f27b3bac57eec55ba83868..5ac60fad5fcab3618be75476eaa66246
  
  @item format
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index ac63cf2728c2e0a4e508b89f724586987bd80061..64d4c11450ab187ef2288ae5ee69d89b45ae083f 100644
+index 84c19c60364975af27004d51cb54da570ca894a2..c28d1054c7bf10079525f44850619377765b1136 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
 @@ -554,7 +554,8 @@ OBJS-$(CONFIG_TONEMAP_OPENCL_FILTER)         += vf_tonemap_opencl.o opencl.o bt2
@@ -227,10 +227,10 @@ index 186303eeed8bec14485e2698fe7837d8a4e26e3f..7d860c9c0a0368bf63645de6daf7a95e
  extern const char *ff_source_unsharp_cl;
  extern const char *ff_source_xfade_cl;
 diff --git a/libavfilter/vf_tonemap_opencl.c b/libavfilter/vf_tonemap_opencl.c
-index 7b88c894aaa01a19c85cd3d3a875987198e8a259..99ffd5c7bd08a8777cd5d4fa549970b1b56a15bf 100644
+index a0f475533c084ba465dd133d0ce7748e39983547..df0389601ccd1a5cd2a04b5a46ca05522a8d48db 100644
 --- a/libavfilter/vf_tonemap_opencl.c
 +++ b/libavfilter/vf_tonemap_opencl.c
-@@ -82,6 +82,10 @@ typedef struct TonemapOpenCLContext {
+@@ -92,6 +92,10 @@ typedef struct TonemapOpenCLContext {
      FFDoviReshape         dovi_reshape;
      int                   dovi_uploaded;
      cl_mem                dovi_mem;
@@ -241,7 +241,7 @@ index 7b88c894aaa01a19c85cd3d3a875987198e8a259..99ffd5c7bd08a8777cd5d4fa549970b1
  } TonemapOpenCLContext;
  
  static const char *const linearize_funcs[] = {
-@@ -124,7 +128,7 @@ static int get_rgb2rgb_matrix(enum AVColorPrimaries in, enum AVColorPrimaries ou
+@@ -134,7 +138,7 @@ static int get_rgb2rgb_matrix(enum AVColorPrimaries in, enum AVColorPrimaries ou
      return 0;
  }
  
@@ -250,50 +250,61 @@ index 7b88c894aaa01a19c85cd3d3a875987198e8a259..99ffd5c7bd08a8777cd5d4fa549970b1
  // Average light level for SDR signals. This is equal to a signal level of 0.5
  // under a typical presentation gamma of about 2.0.
  static const float sdr_avg = 0.25f;
-@@ -210,11 +214,36 @@ static int build_opencl_header(AVFilterContext *avctx, AVBPrint *header)
+@@ -234,6 +238,11 @@ static int build_opencl_header(AVFilterContext *avctx, AVBPrint *header)
      return print_transfer_and_luma(avctx, header);
  }
  
-+static int create_peak_objects(AVFilterContext *avctx)
++static int detects_peak(const TonemapOpenCLContext *ctx)
 +{
-+    TonemapOpenCLContext *ctx = avctx->priv;
-+    cl_int cle;
-+
-+    if (!ctx->peak_detect || ctx->tonemap != TONEMAP_BT2408_HABLE)
-+        return 0;
-+
-+    ctx->peak_kernel = clCreateKernel(ctx->ocf.program, "tonemap_peak", &cle);
-+    if (!ctx->peak_kernel || cle != CL_SUCCESS) {
-+        av_log(avctx, AV_LOG_ERROR, "Failed to create peak kernel: %d.\n", cle);
-+        return AVERROR(EIO);
-+    }
-+
-+    ctx->peak_stats_mem = clCreateBuffer(ctx->ocf.hwctx->context, CL_MEM_READ_WRITE,
-+                                         sizeof(FFTonemapPeakStats), NULL, &cle);
-+    if (!ctx->peak_stats_mem || cle != CL_SUCCESS) {
-+        av_log(avctx, AV_LOG_ERROR, "Failed to create peak stats buffer: %d.\n", cle);
-+        return AVERROR(EIO);
-+    }
-+
-+    return 0;
++    return ctx->peak_detect && ctx->tonemap == TONEMAP_BT2408_HABLE;
 +}
 +
  static int create_opencl_objects(AVFilterContext *avctx)
  {
      unsigned util_init[2 * DETECTION_FRAMES + 7] = { 0 };
-     TonemapOpenCLContext *ctx = avctx->priv;
-     cl_int cle;
-+    int err;
- 
-     ctx->command_queue = clCreateCommandQueue(ctx->ocf.hwctx->context,
-                                               ctx->ocf.hwctx->device_id,
-@@ -258,16 +287,43 @@ static int create_opencl_objects(AVFilterContext *avctx)
-         }
+@@ -272,6 +281,15 @@ static int create_opencl_objects(AVFilterContext *avctx)
+         return AVERROR(EIO);
      }
  
-+    err = create_peak_objects(avctx);
-+    if (err < 0)
-+        return err;
++    if (detects_peak(ctx)) {
++        ctx->peak_stats_mem = clCreateBuffer(ctx->ocf.hwctx->context, CL_MEM_READ_WRITE,
++                                             sizeof(FFTonemapPeakStats), NULL, &cle);
++        if (!ctx->peak_stats_mem || cle != CL_SUCCESS) {
++            av_log(avctx, AV_LOG_ERROR, "Failed to create peak stats buffer: %d.\n", cle);
++            return AVERROR(EIO);
++        }
++    }
++
+     return 0;
+ }
+ 
+@@ -283,6 +301,7 @@ static void release_objects(AVFilterContext *avctx)
+     CL_RELEASE_MEMORY(ctx->util_mem);
+     CL_RELEASE_MEMORY(ctx->bt2408_mem);
+     CL_RELEASE_MEMORY(ctx->dovi_mem);
++    CL_RELEASE_MEMORY(ctx->peak_stats_mem);
+     CL_RELEASE_QUEUE(ctx->command_queue);
+ }
+ 
+@@ -292,6 +311,7 @@ static void release_program(AVFilterContext *avctx)
+     cl_int cle;
+ 
+     CL_RELEASE_KERNEL(ctx->kernel);
++    CL_RELEASE_KERNEL(ctx->peak_kernel);
+     if (ctx->ocf.program) {
+         cle = clReleaseProgram(ctx->ocf.program);
+         if (cle != CL_SUCCESS)
+@@ -313,30 +333,23 @@ static int create_kernels(AVFilterContext *avctx)
+         return AVERROR(EIO);
+     }
+ 
++    if (detects_peak(ctx)) {
++        ctx->peak_kernel = clCreateKernel(ctx->ocf.program, "tonemap_peak", &cle);
++        if (!ctx->peak_kernel || cle != CL_SUCCESS) {
++            av_log(avctx, AV_LOG_ERROR, "Failed to create peak kernel: %d.\n", cle);
++            return AVERROR(EIO);
++        }
++    }
 +
      return 0;
  }
@@ -306,22 +317,30 @@ index 7b88c894aaa01a19c85cd3d3a875987198e8a259..99ffd5c7bd08a8777cd5d4fa549970b1
      const char *opencl_sources[OPENCL_SOURCE_NB];
      int err;
  
-+    av_bprint_init(&header, 1024, AV_BPRINT_SIZE_AUTOMATIC);
-+    err = build_opencl_header(avctx, &header);
-+    if (err < 0) {
-+        av_bprint_finalize(&header, NULL);
-+        return err;
-+    }
-+
-+    av_log(avctx, AV_LOG_DEBUG, "Generated OpenCL header:\n%s\n", header.str);
-+    opencl_sources[0] = header.str;
-+    opencl_sources[1] = ff_source_colorspace_common_cl;
-+    opencl_sources[2] = ff_source_dovi_reshape_cl;
-+    opencl_sources[3] = ff_source_tonemap_cl;
-+    opencl_sources[4] = ff_source_bt2408_hable_cl;
+-    ctx->target_peak = 1.0f;
+-    av_log(ctx, AV_LOG_DEBUG, "tone mapping transfer from %s to %s\n",
+-           av_color_transfer_name(ctx->trc_in),
+-           av_color_transfer_name(ctx->trc_out));
+-    av_log(ctx, AV_LOG_DEBUG, "mapping colorspace from %s to %s\n",
+-           av_color_space_name(ctx->colorspace_in),
+-           av_color_space_name(ctx->colorspace_out));
+-    av_log(ctx, AV_LOG_DEBUG, "mapping primaries from %s to %s\n",
+-           av_color_primaries_name(ctx->primaries_in),
+-           av_color_primaries_name(ctx->primaries_out));
+-    av_log(ctx, AV_LOG_DEBUG, "mapping range from %s to %s\n",
+-           av_color_range_name(ctx->range_in),
+-           av_color_range_name(ctx->range_out));
+-
+     av_bprint_init(&header, 1024, AV_BPRINT_SIZE_AUTOMATIC);
+     err = build_opencl_header(avctx, &header);
+     if (err < 0) {
+@@ -350,8 +363,32 @@ static int tonemap_opencl_init(AVFilterContext *avctx)
+     opencl_sources[2] = ff_source_dovi_reshape_cl;
+     opencl_sources[3] = ff_source_tonemap_cl;
+     opencl_sources[4] = ff_source_bt2408_hable_cl;
 +    opencl_sources[5] = ff_source_tonemap_peak_cl;
-+    err = ff_opencl_filter_load_program(avctx, opencl_sources, OPENCL_SOURCE_NB);
-+    av_bprint_finalize(&header, NULL);
+     err = ff_opencl_filter_load_program(avctx, opencl_sources, OPENCL_SOURCE_NB);
+     av_bprint_finalize(&header, NULL);
 +    return err;
 +}
 +
@@ -330,38 +349,29 @@ index 7b88c894aaa01a19c85cd3d3a875987198e8a259..99ffd5c7bd08a8777cd5d4fa549970b1
 +    TonemapOpenCLContext *ctx = avctx->priv;
 +    int err;
 +
-     switch(ctx->tonemap) {
-     case TONEMAP_GAMMA:
-         if (isnan(ctx->param))
-@@ -309,21 +365,7 @@ static int tonemap_opencl_init(AVFilterContext *avctx)
-     av_assert0(ctx->primaries_in == AVCOL_PRI_BT2020 ||
-                ctx->primaries_in == AVCOL_PRI_BT709);
- 
--    av_bprint_init(&header, 1024, AV_BPRINT_SIZE_AUTOMATIC);
--    err = build_opencl_header(avctx, &header);
--    if (err < 0) {
--        av_bprint_finalize(&header, NULL);
--        return err;
--    }
--
--    av_log(avctx, AV_LOG_DEBUG, "Generated OpenCL header:\n%s\n", header.str);
--    opencl_sources[0] = header.str;
--    opencl_sources[1] = ff_source_colorspace_common_cl;
--    opencl_sources[2] = ff_source_dovi_reshape_cl;
--    opencl_sources[3] = ff_source_tonemap_cl;
--    opencl_sources[4] = ff_source_bt2408_hable_cl;
--    err = ff_opencl_filter_load_program(avctx, opencl_sources, OPENCL_SOURCE_NB);
--    av_bprint_finalize(&header, NULL);
++    ctx->target_peak = 1.0f;
++    av_log(ctx, AV_LOG_DEBUG, "tone mapping transfer from %s to %s\n",
++           av_color_transfer_name(ctx->trc_in),
++           av_color_transfer_name(ctx->trc_out));
++    av_log(ctx, AV_LOG_DEBUG, "mapping colorspace from %s to %s\n",
++           av_color_space_name(ctx->colorspace_in),
++           av_color_space_name(ctx->colorspace_out));
++    av_log(ctx, AV_LOG_DEBUG, "mapping primaries from %s to %s\n",
++           av_color_primaries_name(ctx->primaries_in),
++           av_color_primaries_name(ctx->primaries_out));
++    av_log(ctx, AV_LOG_DEBUG, "mapping range from %s to %s\n",
++           av_color_range_name(ctx->range_in),
++           av_color_range_name(ctx->range_out));
++
 +    err = load_tonemap_program(avctx);
      if (err < 0)
          return err;
  
-@@ -619,21 +661,131 @@ static int check_init(AVFilterContext *avctx, const AVFrame *input,
-     return tonemap_opencl_init(avctx);
+@@ -681,21 +718,130 @@ static int check_init(AVFilterContext *avctx, enum AVPixelFormat sw_format)
+     return 0;
  }
  
 -static double get_signal_peak(AVFilterContext *avctx, AVFrame *input)
-+
 +static int zero_peak_stats_buffer(AVFilterContext *avctx)
 +{
 +    TonemapOpenCLContext *ctx = avctx->priv;
@@ -488,7 +498,7 @@ index 7b88c894aaa01a19c85cd3d3a875987198e8a259..99ffd5c7bd08a8777cd5d4fa549970b1
 +
 +    set_color_properties(ctx, output, input);
 +
-+    err = check_init(avctx, input, sw_format);
++    err = check_init(avctx, sw_format);
 +    if (err < 0)
 +        return err;
 +
@@ -496,7 +506,7 @@ index 7b88c894aaa01a19c85cd3d3a875987198e8a259..99ffd5c7bd08a8777cd5d4fa549970b1
  }
  
  static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
-@@ -673,11 +825,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
+@@ -735,11 +881,7 @@ static int tonemap_opencl_filter_frame(AVFilterLink *inlink, AVFrame *input)
      if (err < 0)
          goto fail;
  
@@ -504,26 +514,12 @@ index 7b88c894aaa01a19c85cd3d3a875987198e8a259..99ffd5c7bd08a8777cd5d4fa549970b1
 -
 -    set_color_properties(ctx, output, input);
 -
--    err = check_init(avctx, input, input_frames_ctx->sw_format);
+-    err = check_init(avctx, input_frames_ctx->sw_format);
 +    err = prepare_frame(avctx, output, input, input_frames_ctx->sw_format, &peak);
      if (err < 0)
          goto fail;
  
-@@ -733,6 +881,13 @@ static av_cold void tonemap_opencl_uninit(AVFilterContext *avctx)
-         clReleaseMemObject(ctx->bt2408_mem);
-     if (ctx->dovi_mem)
-         clReleaseMemObject(ctx->dovi_mem);
-+    if (ctx->peak_stats_mem)
-+        clReleaseMemObject(ctx->peak_stats_mem);
-+    if (ctx->peak_kernel) {
-+        cle = clReleaseKernel(ctx->peak_kernel);
-+        if (cle != CL_SUCCESS)
-+            av_log(avctx, AV_LOG_ERROR, "Failed to release peak kernel: %d.\n", cle);
-+    }
-     if (ctx->kernel) {
-         cle = clReleaseKernel(ctx->kernel);
-         if (cle != CL_SUCCESS)
-@@ -782,6 +937,7 @@ static const AVOption tonemap_opencl_options[] = {
+@@ -823,6 +965,7 @@ static const AVOption tonemap_opencl_options[] = {
      {     "full",          0,       0,                 AV_OPT_TYPE_CONST, {.i64 = AVCOL_RANGE_JPEG},         0, 0, FLAGS, .unit = "range" },
      { "format",    "output pixel format", OFFSET(format), AV_OPT_TYPE_PIXEL_FMT, {.i64 = AV_PIX_FMT_NONE}, AV_PIX_FMT_NONE, INT_MAX, FLAGS, .unit = "fmt" },
      { "peak",      "signal peak override", OFFSET(peak), AV_OPT_TYPE_DOUBLE, {.dbl = 0}, 0, DBL_MAX, FLAGS },

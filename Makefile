@@ -2,7 +2,7 @@
 # Praetor ships one binary under two names; resolve whichever is installed.
 -include .config/praetor/engine.mk
 PRAETORCTL ?= $(shell command -v praetorctl 2>/dev/null || command -v standardsctl 2>/dev/null || echo praetorctl)
-.PHONY: all dev-deps verify-all compile-context compile-context-verify caveman-sources audit docstrings comment-blocks semgrep build test lint lint-mutable-defaults apply filter-deps lengths lengths-local upstream-lint dist doctor
+.PHONY: all dev-deps verify-all compile-context compile-context-verify caveman-sources audit docstrings comment-blocks semgrep build test lint lint-mutable-defaults lint-cached-state apply filter-deps lengths lengths-local upstream-lint dist doctor
 .PHONY: fairy-requests test-budgeted
 
 DOCSTRING_BASE ?= origin/main
@@ -61,7 +61,7 @@ build:
 # Unit tests run class tasks in UNIT_JOBS worker processes; the independent forgejo
 # methods use singleton tasks so its large classes cannot serialize the run.
 # series.yml jobs.check.timeout-minutes supplies the limit; the wrapper applies
-# UNIT_BUDGET_SHARE to job elapsed (including prerequisites) and unit wall time.
+# UNIT_BUDGET_SHARE to unit wall time and warns when job elapsed passes the same value.
 # CI supplies its first-step timestamp; local test starts the clock before prerequisites.
 # The runner hook reports the slowest scheduled suites and their summed-time shares.
 # Set UNIT_JOBS on the make command line to change the worker count.
@@ -75,12 +75,15 @@ test:
 test-budgeted: dev-deps build lint
 	@GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 sh .config/lefthook/python.sh scripts/unit_test_budget.py -- sh .config/lefthook/python.sh -m unittest_parallel -j $(UNIT_JOBS) --level class -s tests --runner scripts.unit_test_budget.TimedSuiteRunner
 
-lint: lint-mutable-defaults
+lint: lint-mutable-defaults lint-cached-state
 	@sh .config/lefthook/python.sh -m ruff check scripts tests
 	@sh .config/lefthook/python.sh -m ruff format --check scripts tests
 
 lint-mutable-defaults:
 	@sh .config/lefthook/python.sh scripts/lint_mutable_defaults.py
+
+lint-cached-state:
+	@sh .config/lefthook/python.sh scripts/lint_cached_state.py
 
 # Apply the series onto a clean FFmpeg checkout at the pinned base:
 #   make apply FFMPEG_TREE=/path/to/ffmpeg

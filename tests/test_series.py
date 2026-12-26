@@ -1301,6 +1301,57 @@ class MasterFormTest(MasterFormCase):
         self.set_upstream(self.fx.base)
         self.assertEqual(series.check(self.fx.root).errors, [])
 
+    def test_notes_repeat_no_current_pull_request_head(self) -> None:
+        """A head named as current goes stale at the next rebase of the pull request."""
+        sidecar = self.fx.patch(1).with_suffix(".toml")
+        for notes, refused in (
+            ("master_form records its head, ef7f006b20 (six commits).", True),
+            ("master_form records\nits head ef7f006.", True),
+            ("The test of pull request 25879 (head ef7f006b20) lacks it.", True),
+            ("The test of pull request 25879 (head\nef7f006b20) lacks it.", True),
+            ("Master_form records its head, EF7F006B20.", True),
+            ("The test of pull request 25879 (head: ef7f006b20) lacks it.", True),
+            ("The pull request (head ef7f006b20 since 2026-12-19) lacks it.", True),
+            ("Pull request 1 (head ef7f006b20), pull request 2 (head 7bad5f58f8).", 2),
+            ("The form of pull request 25534 since its head 77c2f4b1c12b (2026-10-27).", True),
+            ("Pull request 25534 is open; its head is 77c2f4b1c12b.", True),
+            ("FFmpeg merged its head bd873d3a45 on 2026-11-24.", False),
+            ("master_form records its head; FFmpeg master a938132f14 differs.", False),
+            ("master_form records no upstream head, unlike master ba987fe24d.", False),
+            ("master_form records its head (see run 50458537612).", False),
+            ("master_form records its head (six commits).", False),
+            ("Sent at head ef7f006b20 on 2026-12-19.", False),
+            ("At source revision ef7f006b20 since 2026-12-19.", False),
+            ("master_form records its head. FFmpeg merged ef7f006b20.", False),
+            ("master_form records the current pull request head ef7f006b20.", True),
+            ("master_form records the base 997a2614bf.", False),
+            ("master_form records no upstream_commit; see run 50458537612.", False),
+            ("The pull request (head 20261219) lacks it.", False),
+        ):
+            with self.subTest(notes=notes):
+                sidecar.write_text(f'{METADATA}notes = """{notes}"""\n', encoding="utf-8")
+                errors = [e for e in series.check(self.fx.root).errors if "notes repeat" in e]
+                self.assertEqual(len(errors), int(refused), errors)
+
+    def test_notes_repeat_no_recorded_head_in_any_wording(self) -> None:
+        """The id that master_form records is refused wherever the notes name it."""
+        sidecar = self.fx.patch(1).with_suffix(".toml")
+        form = f'master_form = {{ base = "{"a" * 40}", head = "7bad5f58f8{"c" * 30}" }}\n'
+        for notes, refused in (
+            ("0011 and 0012 carry that head (7bad5f58f8) since 2026-12-14.", True),
+            ("The pull request carries it as commit 7BAD5F5.", True),
+            (f"Its head is 7bad5f58f8{'c' * 30}.", True),
+            ("The pull request carried it as commit 7bad5f59 before.", False),
+            ("Carried at source revision 7bad5f58f8 since 2026-12-14.", False),
+            ("Carried at source revision\n7bad5f58f8 since 2026-12-14.", False),
+            ("Carried at source\n  revision 7bad5f58f8 since 2026-12-14.", False),
+            ("FFmpeg master 7bad5f has the same code.", False),
+        ):
+            with self.subTest(notes=notes):
+                sidecar.write_text(f'{METADATA}{form}notes = """{notes}"""\n', encoding="utf-8")
+                errors = [e for e in series.check(self.fx.root).errors if "notes repeat" in e]
+                self.assertEqual(len(errors), int(refused), errors)
+
     def test_master_form_requires_submitted_status(self) -> None:
         """Verify master form requires submitted status."""
         path = self.fx.patch(1).with_suffix(".toml")

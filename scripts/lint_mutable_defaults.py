@@ -56,18 +56,23 @@ def resolve_pylint() -> list[str] | None:
     return None
 
 
+def python_paths() -> list[str]:
+    """List tracked and unignored Python paths using Git's NUL-delimited output."""
+    listed = subprocess.run(  # nosec B603 B607 - fixed local Git query, no shell.
+        ["git", "ls-files", "-c", "-o", "--exclude-standard", "-z", "--", "*.py"],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    return [os.fsdecode(path) for path in listed.stdout.split(b"\0") if path]
+
+
 def main(argv: list[str] | None = None) -> int:
     """Lint explicit paths or existing tracked and unignored Python files."""
     paths = sys.argv[1:] if argv is None else argv
     try:
         if not paths:
-            listed = subprocess.run(  # nosec B603 B607 - fixed local Git query, no shell.
-                ["git", "ls-files", "-c", "-o", "--exclude-standard", "-z", "--", "*.py"],
-                capture_output=True,
-                check=True,
-                timeout=30,
-            )
-            paths = [os.fsdecode(path) for path in listed.stdout.split(b"\0") if path]
+            paths = python_paths()
         files = [path for path in paths if Path(path).is_file()]
         if not files:
             print("lint-mutable-defaults: no Python files")

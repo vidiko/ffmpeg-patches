@@ -36,6 +36,7 @@ DROP_NAMES = frozenset({"discard", "drop"})
 # The names av_opt_set() reads as true for a boolean option, and the number 1.
 ON_VALUES = frozenset({"1", "true", "y", "yes", "enable", "enabled", "on"})
 # Options of ffprobe that take no value (real_options in fftools/ffprobe.c, fftools/opt_common.h).
+# parse_option() in fftools/cmdutils.c also reads each as -no<name>, see _valueless().
 PROBE_FLAGS = frozenset(
     {
         "-unit",
@@ -95,6 +96,11 @@ def _words(command: str) -> list[str]:
     return parts
 
 
+def _valueless(option: str) -> bool:
+    """Return True for an ffprobe option without a value, also in its -no form."""
+    return option in PROBE_FLAGS or (option.startswith("-no") and f"-{option[3:]}" in PROBE_FLAGS)
+
+
 def _judged_words(command: str) -> Iterator[tuple[str, bool]]:
     """Yield each word that can hold filter options, and whether it must be a filter graph."""
     lavfi, previous = False, ""
@@ -107,7 +113,7 @@ def _judged_words(command: str) -> Iterator[tuple[str, bool]]:
             lavfi = False
         elif not previous.startswith("-metadata"):
             # ffprobe takes the graph itself after -f lavfi, without -i.
-            probed = lavfi and (not previous.startswith("-") or previous in PROBE_FLAGS)
+            probed = lavfi and (not previous.startswith("-") or _valueless(previous))
             yield word, probed or GRAPH_OPTION.fullmatch(previous) is not None
         previous = word
 

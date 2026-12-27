@@ -15,4 +15,4 @@ tree-sitter-c==0.24.2
 # tree-sitter-bash: scripts/raw_configure_body.py parses script bodies (raw configure guard).
 tree-sitter-bash==0.25.1
 # unittest-parallel: class tasks and singleton forgejo methods share the Makefile test worker pool (series.yml check job).
-unittest-parallel==1.8.6
+unittest-parallel==1.9.0

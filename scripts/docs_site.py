@@ -23,19 +23,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import series  # noqa: E402
 
 REPOSITORY = "https://github.com/vidiko/ffmpeg-patches"
-# Any one-line comment of the shape word:word, so a misspelt marker is refused.
-MARKER = re.compile(r"^[ \t]*<!--[ \t]*([A-Za-z]+:[^\s>]+?)[ \t]*-->[ \t]*$", re.MULTILINE)
+# Any one-line comment of the shape word:word or starting with "series", so a
+# misspelt marker is refused.
+MARKER = re.compile(
+    r"^[ \t]*<!--[ \t]*([A-Za-z]+:[^\s>]+?|series[^>\n]*?)[ \t]*-->[ \t]*$", re.MULTILINE
+)
 STATUS_TEXT = {
     "unsubmitted": "not sent to FFmpeg yet",
     "submitted": "open as an FFmpeg pull request",
     "merged": "merged into FFmpeg, not yet in the pinned release",
     "rejected": "declined, withdrawn or replaced; kept while the pinned release needs it",
 }
-
-
-def cell(text: str) -> str:
-    """TEXT with the characters escaped that Markdown would read in a table cell."""
-    return re.sub(r"([\\|*_<>\[\]`])", r"\\\1", text)
 
 
 def read_names(root: Path) -> list[str]:
@@ -84,7 +82,7 @@ def patch_row(root: Path, number: int, name: str) -> str:
     state = f"[{meta['status']}]({upstream})" if upstream else meta["status"]
     consumers = ", ".join(meta.get("consumers", []))
     link = f"[{number:04d}]({REPOSITORY}/blob/main/patches/{name})"
-    return f"| {link} | {cell(series.patch_subject(path))} | {state} | {consumers} |"
+    return f"| {link} | {series.table_text(series.patch_subject(path))} | {state} | {consumers} |"
 
 
 def patches_text(root: Path) -> str:

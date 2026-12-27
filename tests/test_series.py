@@ -2254,6 +2254,18 @@ class ContributionsTest(SeriesTestCase):
         empty = self.check_with([self.fx.record(1, title=" "), self.fx.record(2)], render=False)
         self.assert_error(empty, "1: 'title' is empty")
 
+    def test_markup_in_a_plain_field_fails(self) -> None:
+        """The table shows these fields as they are, so they cannot hold markup."""
+        for key, value in (
+            ("url", "https://x/)<svg onload=a>/pulls/1"),
+            ("base", "`<svg>`"),
+            ("in_release", "n9.1 <b>"),
+        ):
+            with self.subTest(key=key):
+                entries = [self.fx.record(1, **{key: value}), self.fx.record(2)]
+                findings = self.check_with(entries, render=False)
+                self.assert_error(findings, f"1: {key!r} holds a space, bracket or backtick")
+
     def test_unknown_state_fails(self) -> None:
         entries = [self.fx.record(1, state="draft"), self.fx.record(2)]
         self.assert_error(self.check_with(entries, render=False), "state must be one of")

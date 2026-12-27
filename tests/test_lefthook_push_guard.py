@@ -496,7 +496,7 @@ class LefthookPushGuardTest(unittest.TestCase):
         manager = _praetor_custom_manager(config)
         self.assertEqual(manager["datasourceTemplate"], "git-refs")
         self.assertEqual(manager["currentValueTemplate"], "main")
-        self.assertEqual(manager["packageNameTemplate"], "https://github.com/cordanaLLM/praetor")
+        self.assertEqual(manager["packageNameTemplate"], "https://github.com/tekmora/praetor")
         self.assertEqual(len(manager["managerFilePatterns"]), 1)
         workflow = ".github/workflows/series.yml"
         self.assertRegex(workflow, manager["managerFilePatterns"][0].strip("/"))

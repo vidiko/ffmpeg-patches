@@ -26,7 +26,7 @@ REPOSITORY = "https://github.com/vidiko/ffmpeg-patches"
 # Any one-line comment of the shape word:word or starting with "series", so a
 # misspelt marker is refused.
 MARKER = re.compile(
-    r"^[ \t]*<!--[ \t]*([A-Za-z]+:[^\s>]+?|series[^>\n]*?)[ \t]*-->[ \t]*$", re.MULTILINE
+    r"^[ \t]*<!--[ \t]*([A-Za-z]+:[^\s>]+?|series[^\n]*?)[ \t]*-->[ \t]*$", re.MULTILINE
 )
 STATUS_TEXT = {
     "unsubmitted": "not sent to FFmpeg yet",

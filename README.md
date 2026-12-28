@@ -1,6 +1,6 @@
 <!-- markdownlint-disable MD013 MD033 MD041 -->
 <!-- The banner needs inline HTML before the title, and paragraphs are not wrapped. -->
-<img src="docs/assets/ffmpeg-patches-readme-banner.svg" alt="ffmpeg-patches" height="120" />
+<img src="https://raw.githubusercontent.com/vidiko/ffmpeg-patches/main/docs/assets/ffmpeg-patches-readme-banner.svg" alt="ffmpeg-patches" height="120" />
 
 # ffmpeg-patches
 

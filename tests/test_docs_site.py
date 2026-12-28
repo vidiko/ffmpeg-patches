@@ -116,7 +116,12 @@ class HookTest(unittest.TestCase):
 
     def test_almost_a_marker_stops_the_build(self) -> None:
         """A marker with a space or without its colon is refused too."""
-        for line in ("<!-- series: patches -->", "<!-- seriespatches -->", "<!-- series -->"):
+        for line in (
+            "<!-- series: patches -->",
+            "<!-- seriespatches -->",
+            "<!-- series -->",
+            "<!-- series:base > -->",
+        ):
             with self.subTest(line=line), self.assertRaisesRegex(series.SeriesError, "unknown"):
                 docs_site.fill(line, self.root)
 
@@ -237,6 +242,7 @@ class PagesTest(unittest.TestCase):
         runs = [step.get("run", "") for step in steps]
         self.assertIn("draft == true", steps[0]["if"])
         self.assertTrue(runs[0].strip().endswith("exit 1"))
+        self.assertIn("python scripts/check_docs_render.py", runs)
         self.assertIn("mkdocs build --strict", runs)
         links = [" ".join(run.replace("\\\n", " ").split()) for run in runs if "lychee --" in run]
         self.assertEqual(links, [LINK_CHECK])

@@ -1122,7 +1122,7 @@ def contribution_state(entry: dict) -> str:
 
 def table_text(text: str) -> str:
     """TEXT with the characters escaped that Markdown would read in a table cell."""
-    return re.sub(r"([\\|*<>\[\]`]|(?<![^\W_])_|_(?![^\W_]))", r"\\\1", text)
+    return re.sub(r"([\\|*<>\[\]{}`]|(?<![^\W_])_|_(?![^\W_]))", r"\\\1", text)
 
 
 def contributions_table(data: dict) -> str:

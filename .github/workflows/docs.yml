@@ -66,6 +66,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           tar -xzf "$archive" -C "$RUNNER_TEMP/bin" --strip-components=1
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Check contribution titles in rendered tables
+        if: github.event.pull_request.draft != true
+        run: python scripts/check_docs_render.py
       - name: Build the site
         if: github.event.pull_request.draft != true
         run: mkdocs build --strict

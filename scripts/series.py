@@ -979,6 +979,7 @@ def merge_fields_fit(entry: dict) -> bool:
 
 
 def check_entry(entry: dict, findings: Findings) -> None:
+    """Check the values of one contribution record."""
     where = f"{CONTRIBUTIONS}: {entry['number']}"
     url = entry["url"]
     if not url.startswith("https://") or not url.endswith(f"/pulls/{entry['number']}"):
@@ -989,6 +990,9 @@ def check_entry(entry: dict, findings: Findings) -> None:
     for key in CONTRIBUTION_KEYS[1:]:
         if "|" in entry[key] or "\n" in entry[key]:
             findings.error(where, f"{key!r} holds a '|' or a line break")
+    for key in ("url", "base", "in_release"):
+        if re.search(r"[\s<>()\[\]`]", entry[key]):
+            findings.error(where, f"{key!r} holds a space, bracket or backtick")
     if entry["state"] not in FORGE_STATES.values():
         findings.error(where, f"state must be one of {', '.join(FORGE_STATES.values())}")
     elif not merge_fields_fit(entry):
@@ -1116,6 +1120,11 @@ def contribution_state(entry: dict) -> str:
     return f"merged {entry['merged_at'][:10]} (`{entry['merged_commit'][:12]}`), {release}"
 
 
+def table_text(text: str) -> str:
+    """TEXT with the characters escaped that Markdown would read in a table cell."""
+    return re.sub(r"([\\|*<>\[\]{}`]|(?<![^\W_])_|_(?![^\W_]))", r"\\\1", text)
+
+
 def contributions_table(data: dict) -> str:
     """One README row per pull request, listing all patch numbers and the read day."""
     lines = [
@@ -1126,7 +1135,7 @@ def contributions_table(data: dict) -> str:
         patches = ", ".join(patch[:4] for patch in contribution_patches(entry)) or "none"
         lines.append(
             f"| [{entry['number']}]({entry['url']}) | `{entry['base']}` "
-            f"| {contribution_state(entry)} | {entry['title']} | {patches} |"
+            f"| {contribution_state(entry)} | {table_text(entry['title'])} | {patches} |"
         )
     lines += ["", f"State read from the FFmpeg forge on {data['checked']}."]
     return "\n".join(lines)

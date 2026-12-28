@@ -2254,6 +2254,18 @@ class ContributionsTest(SeriesTestCase):
         empty = self.check_with([self.fx.record(1, title=" "), self.fx.record(2)], render=False)
         self.assert_error(empty, "1: 'title' is empty")
 
+    def test_markup_in_a_plain_field_fails(self) -> None:
+        """The table shows these fields as they are, so they cannot hold markup."""
+        for key, value in (
+            ("url", "https://x/)<svg onload=a>/pulls/1"),
+            ("base", "`<svg>`"),
+            ("in_release", "n9.1 <b>"),
+        ):
+            with self.subTest(key=key):
+                entries = [self.fx.record(1, **{key: value}), self.fx.record(2)]
+                findings = self.check_with(entries, render=False)
+                self.assert_error(findings, f"1: {key!r} holds a space, bracket or backtick")
+
     def test_unknown_state_fails(self) -> None:
         entries = [self.fx.record(1, state="draft"), self.fx.record(2)]
         self.assert_error(self.check_with(entries, render=False), "state must be one of")
@@ -3128,19 +3140,19 @@ class MakeTargetsTest(unittest.TestCase):
         self.assertIn(
             "IN_SCOPE",
             length_conditions[0],
-            "CI lengths condition changed; update the three texts in Makefile and README.md",
+            "CI lengths condition changed; update Makefile and docs/reference/checks.md",
         )
-        readme = (series.ROOT / "README.md").read_text(encoding="utf-8")
+        checks = (series.ROOT / "docs/reference/checks.md").read_text(encoding="utf-8")
         paragraphs = [
             paragraph.split("\n\n", 1)[0]
-            for paragraph in readme.split("\n- ")
+            for paragraph in checks.split("\n- ")
             if paragraph.startswith("a function-length gate (HISS-04):")
         ]
         self.assertEqual(len(paragraphs), 1, "Expected the applied-tree length-gate paragraph")
         self.assertIn("make lengths FFMPEG_TREE=<applied tree>", paragraphs[0])
         texts = {
             "Makefile": (series.ROOT / "Makefile").read_text(encoding="utf-8"),
-            "README.md length-gate paragraph": paragraphs[0],
+            "docs/reference/checks.md length-gate paragraph": paragraphs[0],
         }
         for path, text in texts.items():
             with self.subTest(path=path):

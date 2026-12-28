@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+
+# mkdocs: builds the documentation site from docs/ (mkdocs.yml).
+mkdocs==1.6.1
+# mkdocs-material: theme of the documentation site.
+mkdocs-material==9.8.3

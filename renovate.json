@@ -5,7 +5,8 @@
   ],
   "pip-compile": {
     "managerFilePatterns": [
-      "/(^|/)requirements-dev\\.txt$/"
+      "/(^|/)requirements-dev\\.txt$/",
+      "/^docs/requirements\\.txt$/"
     ]
   },
   "customManagers": [
@@ -66,6 +67,8 @@
         "pip_requirements"
       ],
       "matchFileNames": [
+        "docs/requirements.in",
+        "docs/requirements.txt",
         "requirements-dev.in",
         "requirements-dev.txt"
       ],

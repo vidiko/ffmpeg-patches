@@ -4,12 +4,14 @@
 
 from pathlib import Path
 
-import markdown
 import series
 
 
 def main() -> None:
     """Require the title to remain literal cell text, with no attributes on the cell."""
+    # Only the docs environment installs the Markdown renderer.
+    import markdown  # noqa: PLC0415 - keep the module importable without site packages.
+
     root = Path(__file__).resolve().parent.parent
     data = series.read_contributions(root, series.Findings())
     for title in ("example {.example}", "example {data-example=value}", "example {onclick=value}"):

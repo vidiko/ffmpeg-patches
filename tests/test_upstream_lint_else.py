@@ -133,6 +133,10 @@ class ElseCommentTest(unittest.TestCase):
             (f"{two[:-1]}#if F\n}} {last}#endif\n", 0),
             (f"{two[:-1]}#if F\n#elif G\n#else\n#endif\n}} {last}", 1),
             (f"{two[:-1]}#define E 1\n}} {last}", 1),
+            (f"if (x) {{\n}}\n#if F\nelse {two}\n#\\\nelse\n{last}#endif\n", 0),
+            (f"if (x) {{\n}}\n#if F\nelse {two}\n#el\\\r\nse\n{last}#endif\n", 0),
+            (f"if (x) {{\n}}\n#if F\nelse {two}\n/* c */ # /* d */ else\n{last}#endif\n", 0),
+            (f"{two[:-1]}/*\n#else\n*/\n}} {last}", 1),
         ):
             with self.subTest(source=source):
                 self.assertEqual(self.count(source), expected)

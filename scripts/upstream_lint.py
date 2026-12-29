@@ -1072,7 +1072,8 @@ def _line_rules(raw: str, code: str, previous: str) -> list[str]:
 
 
 def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]]:
-    lines, code = source.split("\n"), _code_lines(source)
+    lines = source.split("\n")
+    code, directives, starts = _c_lex_lines(source, positions=True)
     findings, reports, previous = 0, [], ""
     for number, (raw, clean) in enumerate(zip(lines, code, strict=True), 1):
         rules = _line_rules(raw, clean, previous)
@@ -1084,7 +1085,8 @@ def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]
                 reports.append(f"pre-existing (untouched): {path}:{number}: {rule}")
         if clean.strip():
             previous = clean.strip()
-    for number, last, condition in repeated_conditions(source, "\n".join(code)):
+    numbered = zip(starts, directives, strict=True)
+    for number, last, condition in repeated_conditions(source, "\n".join(code), numbered):
         fresh = not added.isdisjoint(range(number, last + 1))
         findings += fresh
         label = "finding" if fresh else "pre-existing (untouched)"

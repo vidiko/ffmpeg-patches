@@ -84,8 +84,9 @@ PULL_TARGET = re.compile(
 )
 # The sign of a quote at a line start, also behind the markers of list items.
 QUOTE_SIGN = re.compile(r"\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*>")
-# Stands in the text of an HTML block where a raw link starts or ends.
-SWITCH = "\ue000"
+# Stands in the text of an HTML block where a raw link starts or ends. No entity gives
+# this character, and _show replaces it in the text it reads.
+SWITCH = "\ud800"
 LINE_BREAK = re.compile(r"\r\n?|\n")
 # Marks that stay in rendered text because a space or word stands next to them.
 MARKS = re.compile(r"[*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
@@ -780,7 +781,7 @@ def _pieces(tokens: list[Token]) -> list[_Piece]:
         if token.type in ("image", "link_open"):
             starts.append(line)
         elif token.type in ("image_close", "link_close"):
-            line = starts.pop() + token.meta["breaks"]
+            line = starts.pop() + token.meta.get("breaks", 0)
             images -= token.type == "image_close"
         elif token.type in ("softbreak", "hardbreak"):
             line += 1
@@ -891,6 +892,16 @@ def _markdown_parser() -> MarkdownIt:
     return parser
 
 
+def _shown_lines(content: str, lines: list[str]) -> list[str]:
+    """Return the source lines from the first line of content on.
+
+    The parser drops first lines of a paragraph that hold only unusual spaces.
+    """
+    start = content.split("\n", 1)[0].strip()
+    first = next((index for index, line in enumerate(lines) if line.strip().endswith(start)), 0)
+    return lines[first:]
+
+
 def _show(text: str) -> _Shown:
     """Render the text outside fences and quotes, one line for each shown line.
 
@@ -918,6 +929,8 @@ def _show(text: str) -> _Shown:
         if token.type not in ("inline", "html_block", "code_block"):
             continue
         lines = source[slice(*(token.map or (0, 0)))] if quotes else []
+        if token.type == "inline":
+            lines = _shown_lines(token.content, lines)
         quoted = [QUOTE_SIGN.match(line) is not None for line in lines]
         if token.type == "inline":
             shown.add_inline(_pieces(token.children or []), quoted)

@@ -2342,6 +2342,9 @@ class BaseClaimsTest(unittest.TestCase):
         ]
         texts += [
             '<a href="../pulls/34">Depends on #12 (head aaaaaaa)</a>',
+            '<a href="../pulls/34">&#xD800;Depends on #12 (head aaaaaaa)</a>',
+            '<p>\n<a href="../pulls/34">&#xD800;Depends on #12 (head aaaaaaa)</a>\n</p>',
+            '<p>\n<a href="../pulls/34">&#xE000;Depends on #12 (head aaaaaaa)</a>\n</p>',
             '<a href="../pulls/34">\n\nDepends on #12 (head aaaaaaa)\n\n</a>',
             'Depends on <A\nhref="../pulls/34">#12</A> (head aaaaaaa)',
             '<div>\n<a href="../pulls/34"title="t">Depends on #12 (head aaaaaaa)</a>\n</div>',
@@ -2366,6 +2369,9 @@ class BaseClaimsTest(unittest.TestCase):
         for text in texts:
             self.assertTrue(base_claims.find_dependency_claims(text), text)
             self.assert_link_case(text, "write its link as [#1", None)
+        text = '<p>\n<a href="../pulls/34">\ud800Depends on #12 (head aaaaaaa)</a>\n</p>'
+        with self.assertRaisesRegex(ValueError, "write its link as"):
+            base_claims._check_claim_links([("body", text)], "")
 
     def test_text_that_only_looks_like_a_link_is_read(self) -> None:
         """Code, named anchors and a target cut off by emphasis are no links."""
@@ -2377,6 +2383,10 @@ class BaseClaimsTest(unittest.TestCase):
             "Depends on `#12` (head `aaaaaaa`), see `[a](../pulls/34)`",
             '    <a href="../pulls/34">\n\nDepends on #12 (head aaaaaaa)',
             "a <a then depends on #12 (head aaaaaaa)",
+            "<https://example.org> ![<x@example.org>](y) Depends on #12 (head aaaaaaa)",
+            "<p>\n<https://example.org> Depends on #12 (head aaaaaaa)\n</p>",
+            "&#xD800;\n\nDepends on #12 (head aaaaaaa)",
+            "<p>\n&#57344;Depends on #12 (head aaaaaaa)\n</p>",
             '<p>\n<a href="x">notes</a>\nDepends on #12 (head aaaaaaa)\n</p>',
             '<p>\nDepends on #12 (head aaaaaaa)\n<a href="x">notes</a>\n</p>',
             "![Depends on #12 (head `aaaaaaa`)](x.png)",
@@ -2408,6 +2418,7 @@ class BaseClaimsTest(unittest.TestCase):
                 [(12, "aaaaaaa")],
             ),
             ("> `a\nDepends on #12 (head aaaaaaa)`", [(12, "aaaaaaa")]),
+            ("> \xa0\n> <https://a.b>\nDepends on #12 (head aaaaaaa)", [(12, "aaaaaaa")]),
             ("> a&#10;b\nDepends on #12 (head aaaaaaa)\n> x", [(12, "aaaaaaa")]),
             ("- x\n\n      Depends on #12 (head aaaaaaa)", [(12, "aaaaaaa")]),
             ("<!-- x\nDepends on #12 (head aaaaaaa)\n-->", [(12, "aaaaaaa")]),

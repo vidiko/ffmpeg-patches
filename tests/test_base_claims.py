@@ -2271,6 +2271,16 @@ class BaseClaimsTest(unittest.TestCase):
             "Depends on [#12][dep] (head aaaaaaa)\n\n>\t[dep]: ../pulls/34",
             "Depends on [#12][dep] (head aaaaaaa)\n\n> - [dep]: ../pulls/34",
             "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]:\n> ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n[note]:\n\n[dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n[note]:\n[dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> [note]:\n>\n> [dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n[x\n[dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\r\r[dep]: ../pulls/34",
+            "Depends on [#12](../pulls/34 'title') (head aaaaaaa)",
+            "Depends on [#12](../pulls/34 (title)) (head aaaaaaa)",
+            "Depends on [#12]( ../pulls/34 ) (head aaaaaaa)",
+            "Depends on [#12][missing] (head aaaaaaa)\n\n[#12]: ../pulls/34",
+            "Depends on [#12][** dep **] (head aaaaaaa)\n\n[** dep **]: ../pulls/34",
         ):
             self.assert_link_case(text, "links to #34", f"{repo}/pulls/1")
 
@@ -2288,7 +2298,24 @@ class BaseClaimsTest(unittest.TestCase):
                 text = (
                     f"Depends on [#12][dep] (head aaaaaaa)\n\n{quoted}\n\n[dep]: ../pulls/{second}"
                 )
-                self.assert_link_case(text, "[dep] has 2 targets", None)
+                self.assert_link_case(text, "#12: label [dep] has 2 targets", None)
+
+    def test_dependency_link_labels_alike_without_marks_are_compared(self) -> None:
+        """Labels that differ only in marks are compared, and a label is never read as a target."""
+        for label, other in (("dep", "**dep**"), ("dep", "`dep`"), ("#12", "**#12**")):
+            text = (
+                f"Depends on [#12][{label}] (head aaaaaaa)\n\n"
+                f"[{other}]: ../pulls/12\n[{label}]: ../pulls/34"
+            )
+            self.assert_link_case(text, f"label [{label}] has 2 targets", None)
+        text = "Depends on [#12][dep] (head aaaaaaa)\n\n[dep]:\n[#12]: ../pulls/34"
+        self.assert_link_case(text, "label [dep] has 2 targets", None)
+        label = "a/pulls/12"
+        text = (
+            f"Depends on [#12][{label}] (head aaaaaaa)\n\n"
+            f"[{label}]: ../pulls/12\n\n[{label}]: ../pulls/34"
+        )
+        self.assert_link_case(text, f"label [{label}] has 2 targets", None)
 
     def test_dependency_link_over_two_members_is_refused(self) -> None:
         """One link opens one pull, so a second pull with its own head in it is refused."""
@@ -2329,6 +2356,7 @@ class BaseClaimsTest(unittest.TestCase):
             f"Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: {repo}/pulls/12",
             "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/12",
             "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/12\n\n[dep]: ../pulls/12",
+            "Depends on [#12][n] (head aaaaaaa)\n\n[n]: ../commit/a\n\n> [n]: ../commit/b",
             "Depends on #12 (head aaaaaaa), see [a][n].\n\n[n]: ../pulls/3\n\n> [n]: ../pulls/4",
             "Depends on [#12][dep] (head aaaaaaa)",
             f"Depends on #12 (head [aaaaaaa]({repo}/commit/aaaaaaa))",

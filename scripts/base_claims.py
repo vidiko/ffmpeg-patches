@@ -65,13 +65,17 @@ DEPENDENCY_ANNOTATION = re.compile(
 )
 SENTENCE_BREAK = re.compile(r"[.!?]\s|;")
 CLAUSE_BREAK = re.compile(r"[;,|()]|\.\s")
-# Code, bold and link marks around a reference or a head; the marked text stays.
-LINK = re.compile(r"\[([^\[\]]*)\](?:\([^()\s]*(?:\s+\"[^\"]*\")?\)|\[[^\[\]\s]*\])")
 # A link in use: its text, then an inline target, a definition label, or nothing (a shortcut).
-LINK_USE = re.compile(r"\[([^\[\]]*)\](?:\(<?([^()\s<>]*)>?(?:\s+\"[^\"]*\")?\)|\[([^\[\]]*)\])?")
-# Every line that may define a label, in a quote, list or fence too.
-LINK_DEFINITION = re.compile(r"^[ \t>*+\-0-9.)]*\[([^\[\]]+)\]:[\s>]*<?([^\s<>]+)", re.MULTILINE)
+LINK_USE = re.compile(
+    r"\[([^\[\]]*)\](?:\(\s*+<?([^()\s<>]*)>?"
+    r"(?:\s++(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?\s*+\)|\[([^\[\]]*)\])?"
+)
+# Every line that may define a label, in a quote, list or fence too; the lookahead tries them all.
+LINK_DEFINITION = re.compile(
+    r"^(?=[ \t>*+\-0-9.)]*\[([^\[\]]+)\]:[ \t]*(?:\n[ \t>]*)?<?([^\s<>]+))", re.MULTILINE
+)
 PULL_TARGET = re.compile(r"(?:(.*)/)?(?:pulls?|issues)/([0-9]{1,18})(?![0-9])")
+# Code and bold marks around a reference or a head; the marked text stays.
 MARKS = re.compile(r"[`*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HISTORY_WORDS = re.compile(r"\b(previous|prior|earlier|former|old)\b", re.IGNORECASE)
@@ -667,32 +671,45 @@ def _check_dependency_count(records: list[tuple[int, str | None]]) -> None:
 
 
 def _link_label(label: str) -> str:
-    """Normalize a link label the way CommonMark matches it to its definition."""
-    return " ".join(label.split()).casefold()
+    """Fold a link label as Markdown does: marks dropped, one space between words, any case."""
+    return " ".join(MARKS.sub("", label).split()).casefold()
 
 
-def _link_definitions(text: str) -> dict[str, str]:
-    """Return the target of each link label; one with several targets opens no single pull."""
-    targets: dict[str, list[str]] = {}
-    for definition in LINK_DEFINITION.finditer(text):
-        targets.setdefault(_link_label(definition.group(1)), []).append(definition.group(2))
-    return {
-        label: found[0]
-        if len(set(found)) == 1
-        else f"pulls/0 ([{label}] has {len(set(found))} targets)"
-        for label, found in targets.items()
-    }
+def _pull_target(target: str) -> re.Match[str] | None:
+    """Match a link target that opens a pull, without its query or fragment."""
+    return PULL_TARGET.match(re.split(r"[?#]", target, maxsplit=1)[0])
 
 
-def _plain_line(line: str, definitions: dict[str, str]) -> str:
+def _link_definitions(text: str) -> dict[str, set[str]]:
+    """Collect every target that a line may give to each link label."""
+    targets: dict[str, set[str]] = {}
+    for definition in LINK_DEFINITION.finditer(re.sub(r"\r\n?", "\n", text)):
+        targets.setdefault(_link_label(definition.group(1)), set()).add(definition.group(2))
+    return targets
+
+
+def _link_target(shown: str, label: str | None, definitions: dict[str, set[str]]) -> str:
+    """Return the one target of a reference link, or a note with a space when a pull is unsure.
+
+    The shown text counts as a label too: a renderer falls back to it when the label is undefined.
+    """
+    labels = [_link_label(label or shown), _link_label(shown)]
+    found = definitions.get(labels[0], set()) | definitions.get(labels[1], set())
+    if len(found) > 1 and any(map(_pull_target, found)):
+        return f"label [{labels[0]}] has {len(found)} targets"
+    return min(found, default="")
+
+
+def _plain_line(line: str, definitions: dict[str, set[str]]) -> str:
     """Drop code, bold and link marks from a line; a bare label is a link when defined."""
 
     def shown_text(link: re.Match[str]) -> str:
-        """Return the visible text of a defined reference link, or the match unchanged."""
-        label = link.group(3) or link.group(1)
-        return link.group(1) if _link_label(label) in definitions else link.group(0)
+        """Return the visible text of a link, or an undefined shortcut unchanged."""
+        shown, inline, label = link.groups()
+        is_link = (inline, label) != (None, None) or _link_label(shown) in definitions
+        return shown if is_link else link.group(0)
 
-    return MARKS.sub("", LINK_USE.sub(shown_text, LINK.sub(r"\1", line)))
+    return MARKS.sub("", LINK_USE.sub(shown_text, line))
 
 
 def _plain_line_records(plain: str) -> list[tuple[int, str | None]]:
@@ -722,16 +739,16 @@ def find_dependency_claims(text: str) -> list[tuple[int, str]]:
 
 
 def _show_pull_links(
-    line: str, definitions: dict[str, str]
+    line: str, definitions: dict[str, set[str]]
 ) -> tuple[str, list[tuple[int, int, str]]]:
-    """Replace each link to a pull by its text; also return the text spans and targets."""
+    """Replace links that may open a pull by their text; also return the text spans and targets."""
     pieces: list[str] = []
     spans: list[tuple[int, int, str]] = []
     cursor = length = 0
     for link in LINK_USE.finditer(line):
         shown, inline, label = link.groups()
-        target = definitions.get(_link_label(label or shown), "") if inline is None else inline
-        if PULL_TARGET.match(re.split(r"[?#]", target, maxsplit=1)[0]) is None:
+        target = _link_target(shown, label, definitions) if inline is None else inline
+        if " " not in target and _pull_target(target) is None:
             continue
         pieces += [line[cursor : link.start()], shown]
         length += link.start() - cursor + len(shown)
@@ -758,8 +775,21 @@ def _is_foreign(prefix: str, repository: str | None) -> bool:
     return prefix.startswith("/") and prefix != "/" + repository[2:].partition("/")[2]
 
 
+def _link_fault(number: int, target: str, repository: str | None) -> str | None:
+    """Return why a link target does not open the shown number, or None when it does."""
+    if " " in target:
+        return f"#{number}: {target}"
+    pull = _pull_target(target)
+    opened = int(pull.group(2)) if pull else 0
+    foreign = pull is not None and _is_foreign(pull.group(1) or "", repository)
+    if number == opened and not foreign:
+        return None
+    place = " in another repository" if foreign else ""
+    return f"#{number} links to #{opened}{place}: {target}"
+
+
 def _blank_wrong_members(
-    line: str, definitions: dict[str, str], repository: str | None
+    line: str, definitions: dict[str, set[str]], repository: str | None
 ) -> tuple[str, list[tuple[int, str]]]:
     """Write #0 for each member its link does not open; also return those numbers and why."""
     text, spans = _show_pull_links(line, definitions)
@@ -771,14 +801,11 @@ def _blank_wrong_members(
         index = bisect.bisect_right(starts, member.start(1)) - 1
         if index < 0 or member.start(1) >= spans[index][1]:
             return member.group(0)
-        number, target = int(member.group(1)), spans[index][2]
-        pull = PULL_TARGET.match(re.split(r"[?#]", target, maxsplit=1)[0])
-        opened = int(pull.group(2)) if pull else 0
-        foreign = pull is not None and _is_foreign(pull.group(1) or "", repository)
-        if number == opened and not foreign:
+        number = int(member.group(1))
+        fault = _link_fault(number, spans[index][2], repository)
+        if fault is None:
             return member.group(0)
-        place = " in another repository" if foreign else ""
-        wrong.append((number, f"#{number} links to #{opened}{place}: {target}"))
+        wrong.append((number, fault))
         return member.group(0).removesuffix(member.group(1)) + "0"
 
     return DEPENDENCY_MEMBER.sub(blanked, text), wrong
@@ -799,11 +826,10 @@ def _check_claim_links(targets: list[tuple[str, str]], repository: str | None) -
     """
     for label, text in targets:
         definitions = _link_definitions(text)
-        unmarked = {MARKS.sub("", key): definitions[key] for key in reversed(definitions)}
         for line in _claim_lines(text):
-            blanked, wrong = _blank_wrong_members(MARKS.sub("", line), unmarked, repository)
+            blanked, wrong = _blank_wrong_members(MARKS.sub("", line), definitions, repository)
             claims = _claims_or_none(_plain_line(line, definitions)) if wrong else None
-            if not claims or _claims_or_none(_plain_line(blanked, unmarked)) == claims:
+            if not claims or _claims_or_none(_plain_line(blanked, definitions)) == claims:
                 continue
             claimed = {number for number, _ in claims}
             reasons = [reason for number, reason in wrong if number in claimed]

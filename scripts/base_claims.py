@@ -29,16 +29,18 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import dataclasses
 import json
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from markdown_it import MarkdownIt
+    from markdown_it.rules_inline import StateInline
     from markdown_it.token import Token
 
 BASE_CLAIM = re.compile(
@@ -75,11 +77,15 @@ SENTENCE_BREAK = re.compile(r"[.!?]\s|;")
 CLAUSE_BREAK = re.compile(r"[;,|()]|\.\s")
 # The only link targets that are read as a pull: no escape, entity, percent sign or dot segment.
 PULL_TARGET = re.compile(
-    r"((?:https?:)?//[\w.:-]++(?:/[\w.-]++)*/|/(?:[\w.-]++/)*|(?:\.\./)*+)"
+    r"((?:https?:)?//[\w.:-]++(?:/[\w.-]++)*/|/(?:[\w.-]++/)*|\.\./)"
     r"(?:pulls?|issues)/([0-9]{1,18})(?:/(?:files|changes|commits?|checks)(?:/[0-9a-f]++)?)?/?"
     r"(?:\?[\w=&.-]*+)?(?:#[\w.-]*+)?",
     re.ASCII | re.IGNORECASE,
 )
+# The sign of a quote at a line start, also behind the markers of list items.
+QUOTE_SIGN = re.compile(r"\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*>")
+# Stands in the text of an HTML block where a raw link starts or ends.
+SWITCH = "\ue000"
 LINE_BREAK = re.compile(r"\r\n?|\n")
 # Marks that stay in rendered text because a space or word stands next to them.
 MARKS = re.compile(r"[*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
@@ -687,7 +693,9 @@ class _RawLinks(HTMLParser):
     def __init__(self, html: str, *, is_open: bool, tags_in_text: bool) -> None:
         """Read html after a given state; tags_in_text reads tags in a title or script too."""
         super().__init__()
-        self.is_open = self.seen = is_open
+        self.is_open = is_open
+        self.switches: list[tuple[int, bool]] = []
+        self.line_starts = [0, *(end.end() for end in re.finditer("\n", html))]
         if tags_in_text:
             self.CDATA_CONTENT_ELEMENTS = self.RCDATA_CONTENT_ELEMENTS = ()
         # A browser ends a CDATA section at the first ">", like any other declaration.
@@ -695,18 +703,94 @@ class _RawLinks(HTMLParser):
         self.feed(html.replace("<![", "<! ") + ">")
         self.close()
 
+    def switch(self, *, is_open: bool) -> None:
+        """Set the state from the tag at the current position on."""
+        line, column = self.getpos()
+        self.is_open = is_open
+        self.switches.append((self.line_starts[line - 1] + column, is_open))
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Open a link at a link tag with an address; a named anchor ends an open link."""
         if tag == "a":
-            self.is_open = any(name == "href" for name, _value in attrs)
-            self.seen |= self.is_open
+            self.switch(is_open=any(name == "href" for name, _value in attrs))
 
     # A browser ignores the slash of <a href="x"/>, so the link stays open.
     handle_startendtag = handle_starttag
 
     def handle_endtag(self, tag: str) -> None:
         """End the open link."""
-        self.is_open &= tag != "a"
+        if tag == "a":
+            self.switch(is_open=False)
+
+
+def _mark_raw_links(html: str, *, is_open: bool) -> tuple[str, bool]:
+    """Return html with a SWITCH where a raw link starts or ends, and whether one stays open.
+
+    A forge shows a title or script as HTML or as text, so a link in either reading counts.
+    """
+    readings = [_RawLinks(html, is_open=is_open, tags_in_text=tags) for tags in (True, False)]
+    switches = [
+        (*switch, index) for index, links in enumerate(readings) for switch in links.switches
+    ]
+    states = [is_open, is_open]
+    pieces = []
+    start = 0
+    for offset, state, index in sorted(switches):
+        before = any(states)
+        states[index] = state
+        if any(states) != before:
+            pieces.append(html[start:offset])
+            start = offset
+    return SWITCH.join([*pieces, html[start:]]), any(states)
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Piece:
+    """An inline token with the first and last source line of its text."""
+
+    token: Token
+    first: int
+    last: int
+    in_image: bool
+
+    def text(self) -> str:
+        """Return the shown text: that of a comment, or a space for a tag."""
+        kind, content = self.token.type, self.token.content
+        if kind in ("softbreak", "hardbreak"):
+            return "\n"
+        if kind == "html_inline" and not self.in_image:
+            return content if content.startswith("<!--") else " "
+        content = content.replace("\n", " ")
+        return UNLINKED.sub(_bare_reference, MARKS.sub("", content)) if kind == "text" else content
+
+
+def _pieces(tokens: list[Token]) -> list[_Piece]:
+    """Return the inline tokens with their source lines, an image as those of its description."""
+    pieces = []
+    line = images = 0
+    starts: list[int] = []
+    pending = tokens[::-1]
+    while pending:
+        token = pending.pop()
+        if token.type == "image":
+            end = dataclasses.replace(token, type="image_close", content="", children=None)
+            pending += [end, *reversed(token.children or [])]
+            images += 1
+        first = line
+        if token.type in ("image", "link_open"):
+            starts.append(line)
+        elif token.type in ("image_close", "link_close"):
+            line = starts.pop() + token.meta["breaks"]
+            images -= token.type == "image_close"
+        elif token.type in ("softbreak", "hardbreak"):
+            line += 1
+        elif token.type == "html_inline":
+            line += token.content.count("\n")
+        else:
+            line += token.meta.get("breaks", 0)
+        if token.type not in ("image", "image_close"):
+            pieces.append(_Piece(token, first, line, images > 0))
+    return pieces
 
 
 class _Shown:
@@ -720,8 +804,6 @@ class _Shown:
         self.targets: list[str | None] = []
         self.linked: str | None = None
         self.raw = False
-        self.breaks = 0
-        self.skipped: set[int] = set()
 
     def add(self, piece: str) -> None:
         """Append shown text with the target of the link around it, or None outside links."""
@@ -729,65 +811,46 @@ class _Shown:
         self.targets.append("" if self.raw else self.linked)
         self.pieces.append(piece)
         self.length += len(piece)
-        self.breaks += piece.count("\n")
 
-    def add_html(self, tag: str) -> None:
-        """Append the text of a comment, or a space for a tag."""
-        self.add(tag if tag.startswith("<!--") else " ")
+    def add_block(
+        self, block: Token, parse: Callable[[str], list[Token]], quoted: list[bool]
+    ) -> None:
+        """Append the shown text of an HTML or code block.
 
-    def raw_links(self, html: str) -> tuple[bool, bool]:
-        """Return whether the HTML that comes next shows a raw link, and leaves one open.
-
-        A forge shows a title or script as HTML or as text, so either reading counts.
-        """
-        readings = [_RawLinks(html, is_open=self.raw, tags_in_text=tags) for tags in (True, False)]
-        return any(links.seen for links in readings), any(links.is_open for links in readings)
-
-    def add_block(self, block: Token, tokens: list[Token]) -> None:
-        """Append the shown text of an HTML or code block; one raw link marks all of its text.
-
+        A raw link that Markdown reads as part of another mark counts for the whole block.
         Tags in code are text for a browser, so they do not change the state after the block.
         """
         before = self.raw
-        self.raw, is_open = self.raw_links(block.content)
-        self.add_inline(tokens, in_html=True)
+        html = block.content.removesuffix("\n")
+        marked, is_open = _mark_raw_links(html, is_open=before)
+        pieces = _pieces(parse(marked))
+        if sum(piece.text().count(SWITCH) for piece in pieces) != marked.count(SWITCH):
+            self.raw = True
+            pieces = _pieces(parse(html))
+        self.add_inline(pieces, quoted, in_html=True)
         self.raw = before if block.type == "code_block" else is_open
 
-    def add_inline(self, tokens: list[Token], *, in_html: bool = False) -> None:
-        """Append the shown text of inline tokens; an image shows its description."""
-        for token in tokens:
-            if token.type == "html_inline" and not in_html:
-                self.raw = self.raw_links(token.content)[1]
-            if token.type == "link_open":
+    def add_inline(
+        self, pieces: list[_Piece], quoted: list[bool], *, in_html: bool = False
+    ) -> None:
+        """Append the shown text of inline tokens, except those that only quoted lines hold."""
+        for piece in pieces:
+            token = piece.token
+            if token.type == "html_inline" and not (in_html or piece.in_image):
+                self.raw = _mark_raw_links(token.content, is_open=self.raw)[1]
+            if token.type == "link_open" and not piece.in_image:
                 self.linked = str(token.attrGet("href") or "")
-            elif token.type == "link_close":
+            elif token.type == "link_close" and not piece.in_image:
                 self.linked = None
-            elif token.type in ("softbreak", "hardbreak"):
-                self.add("\n")
-            elif token.type == "html_inline":
-                self.add_html(token.content)
-            elif token.type in ("text", "image"):
-                shown = MARKS.sub("", token.content.replace("\n", " "))
-                self.add(UNLINKED.sub(_bare_reference, shown))
-            else:
-                self.add(token.content)
-
-    def skip_quoted(self, first: int, source: list[str]) -> None:
-        """Skip the shown lines from first on whose source line has a quote sign.
-
-        A line without the sign that continues a quoted paragraph stays. When the shown lines
-        do not match the source lines one to one, all of them stay unless all are quoted.
-        """
-        quoted = [line.lstrip().startswith(">") for line in source]
-        count = max(self.breaks - first, 1)  # The line of a table row ends after its last cell.
-        if len(quoted) != count:
-            quoted = [all(quoted)] * count
-        self.skipped.update(first + index for index, skip in enumerate(quoted) if skip)
+            text = piece.text()
+            is_shown = text == "\n" or not all(quoted[piece.first : piece.last + 1] or [False])
+            for index, part in enumerate(text.split(SWITCH)):
+                self.raw ^= index > 0
+                self.add(part if is_shown else "")
 
     def lines(self, text: str | None = None) -> list[str]:
-        """Return the shown lines, or those of a changed copy, with skipped ones empty."""
-        lines = ("".join(self.pieces) if text is None else text).split("\n")
-        return ["" if index in self.skipped else line for index, line in enumerate(lines)]
+        """Return the shown lines, or those of a changed copy."""
+        return ("".join(self.pieces) if text is None else text).split("\n")
 
     def target_at(self, position: int) -> str | None:
         """Return the target of the link around a position, or None without a link."""
@@ -800,24 +863,51 @@ def _bare_reference(brackets: re.Match[str]) -> str:
     return text if DEPENDENCY_MEMBER.fullmatch(text.strip()) else brackets.group(0)
 
 
+def _count_breaks(rule: Callable[[StateInline, bool], bool]) -> Callable[[StateInline, bool], bool]:
+    """Return an inline rule that notes the line breaks it reads on the last token it adds."""
+
+    def counted(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - set by the parser.
+        """Run the rule and count the breaks between its start and its end."""
+        start, count = state.pos, len(state.tokens)
+        found = rule(state, silent)
+        if len(state.tokens) > count:
+            state.tokens[-1].meta["breaks"] = state.src.count("\n", start, state.pos)
+        return found
+
+    return counted
+
+
 def _markdown_parser() -> MarkdownIt:
     """Return a CommonMark parser with tables, or raise ValueError when it is not installed."""
     try:
-        from markdown_it import MarkdownIt  # noqa: PLC0415 - the import can fail.
+        from markdown_it import MarkdownIt, rules_inline  # noqa: PLC0415 - the import can fail.
     except ModuleNotFoundError as error:
         raise ValueError("markdown-it-py is missing: install requirements-dev.txt") from error
-    return MarkdownIt("commonmark", {"maxNesting": MAX_NESTING}).enable("table")
+    parser = MarkdownIt("commonmark", {"maxNesting": MAX_NESTING}).enable("table")
+    # These drop the line breaks inside them from the text.
+    parser.inline.ruler.at("backticks", _count_breaks(rules_inline.backtick))
+    parser.inline.ruler.at("link", _count_breaks(rules_inline.link))
+    parser.inline.ruler.at("image", _count_breaks(rules_inline.image))
+    return parser
 
 
 def _show(text: str) -> _Shown:
-    """Render the text outside fences and quotes, one line for each shown line."""
+    """Render the text outside fences and quotes, one line for each shown line.
+
+    A line without the quote sign that continues a quoted paragraph is shown.
+    """
     parser = _markdown_parser()
-    text = LINE_BREAK.sub("\n", text)
+    text = LINE_BREAK.sub("\n", text).replace(SWITCH, "\ufffd")
     source = text.split("\n")
     references: dict[str, object] = {}
     shown = _Shown()
     quotes = 0
     in_row = False
+
+    def parse(html: str) -> list[Token]:
+        """Return the inline tokens of a block that the parser leaves as it is."""
+        return parser.parseInline(html, references)[0].children or []
+
     for token in parser.parse(text, references):
         if token.level >= MAX_NESTING - 2:
             raise ValueError("the text is nested too deeply to read")
@@ -827,18 +917,13 @@ def _show(text: str) -> _Shown:
             shown.add("\n")
         if token.type not in ("inline", "html_block", "code_block"):
             continue
-        first, end = token.map or (0, 0)
-        before = shown.breaks
-        inline = token
-        if token.type != "inline":
-            inline = parser.parseInline(token.content.removesuffix("\n"), references)[0]
+        lines = source[slice(*(token.map or (0, 0)))] if quotes else []
+        quoted = [QUOTE_SIGN.match(line) is not None for line in lines]
         if token.type == "inline":
-            shown.add_inline(inline.children or [])
+            shown.add_inline(_pieces(token.children or []), quoted)
         else:
-            shown.add_block(token, inline.children or [])
+            shown.add_block(token, parse, quoted)
         shown.add("|" if in_row else "\n")
-        if quotes:
-            shown.skip_quoted(before, source[first:end])
     return shown
 
 

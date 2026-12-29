@@ -10,13 +10,14 @@ from collections.abc import Iterable, Iterator, Sequence
 
 ELSE_COMMENT = re.compile(r"\belse[ \t]*(?:/\*(.*?)\*/|//([^\n]*))", re.DOTALL)
 COMMENT_CONDITION = re.compile(r"\s*if\s*(\(.*\))\s*(?:\{\s*)?", re.DOTALL)
+NAME = r"[\w$]|[^\x00-\x7f\s]|\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}"
 # C tokens of text without line splices (C23 6.4); the first alternative that matches wins.
 TOKENS = {
     "comment": r"/\*.*?\*/|//[^\n]*",
     "space": r"\s+",
     "literal": r"""(?:u8|[uUL])?(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')""",
-    "number": r"\.?[0-9](?:[eEpP][+-]|'\w|[\w$.])*",
-    "word": r"(?:[\w$]|\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8})+",
+    "number": rf"\.?[0-9](?:[eEpP][+-]|'\w|\.|{NAME})*",
+    "word": f"(?:{NAME})+",
     "operator": r"%:%:|<<=|>>=|\.\.\.|->|\+\+|--|<<|>>|&&|\|\||##|::"
     r"|<:|:>|<%|%>|%:|[-+*/%&|^<>=!]=",
     "other": r".",

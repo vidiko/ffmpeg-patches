@@ -431,7 +431,9 @@ CONTROL = re.compile(r"(?:}\s*)?(?:(?:else\s+)?(?:if|for|while|switch)\s*\(.*\)|
 C_NONCODE = re.compile(
     # A literal ends at its line, so the apostrophe of "#error don't" hides no later code.
     r'/\*.*?(?:\*/|\Z)|//[^\n]*|"(?:\\.|[^"\\\n])*(?:"|\\?\Z|(?=\n))'
-    r"|\'(?:\\.|[^\'\\\n])*(?:\'|\\?\Z|(?=\n))",
+    r"|\'(?:\\.|[^\'\\\n])*(?:\'|\\?\Z|(?=\n))"
+    # A number with a digit separator matches so that its apostrophe opens no literal.
+    r"|(?<![\w$.])\.?[0-9](?:[eEpP][+-]|[\w$.])*\'\w(?:[eEpP][+-]|\'\w|[\w$.])*",
     re.DOTALL | re.MULTILINE,
 )
 FIX_MESSAGE = re.compile(
@@ -980,7 +982,7 @@ def _c_mask_noncode(source: str, code_splices: set[int]) -> tuple[list[str], set
     prefixes: list[str] = []
     spanning: set[int] = set()
     offset, line = 0, 0
-    matches = list(C_NONCODE.finditer(source))
+    matches = [match for match in C_NONCODE.finditer(source) if match[0][0] in "/\"'"]
     for index in range(len(matches)):
         match = matches[index]
         code_splices.difference_update(range(match.start() + 1, match.end()))

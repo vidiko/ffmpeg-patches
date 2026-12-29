@@ -137,10 +137,30 @@ class ElseCommentTest(unittest.TestCase):
         """Every literal prefix, number form and operator is one token, never two."""
         prefixes = ("", "u8", "u", "U", "L")
         literals = [f"{p}{body}" for p in prefixes for body in ("'a'", '"a b"', r"'\''", r'"\\"')]
-        words = ["x", "_a1", "sizeof", "u8x", "a$b", "\u00e9t", r"\u00e9t", r"a\U0001F600"]
+        words = [
+            "x",
+            "_a1",
+            "sizeof",
+            "u8x",
+            "a$b",
+            "\u00e9t",
+            "e\u0301",
+            r"\u00e9t",
+            r"1\u00e9",
+            r"a\U0001F600",
+        ]
         for text in (*literals, *words, *NUMBERS.split(), *OPERATORS.split()):
             with self.subTest(text=text):
                 self.assertEqual(upstream_lint_else._tokens(f" {text} "), (text,))
+
+    def test_digit_separators_open_no_literal(self) -> None:
+        """The apostrophe of 1'000 hides neither the condition nor the code after it."""
+        self.assertEqual(self.count(chain("/* if (x == 1'000) */", "if (x == 1'000)")), 1)
+        self.assertEqual(self.count(chain("/* if (x == 1'001) */", "if (x == 1'000)")), 0)
+        for body in ("0xff'ff + '}'", "1'000'000 + '}'", ".5e+1'0 + '}'", "u8'}'", "f(L'}', x1)"):
+            with self.subTest(body=body):
+                source = chain("/* if (x) */", "if (x)").replace("f(1)", body)
+                self.assertEqual(self.count(source), 1)
 
     def test_neighbouring_tokens_split_at_the_longest_match(self) -> None:
         """Without a space the longest token is taken first, as in C."""

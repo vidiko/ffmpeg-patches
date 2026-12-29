@@ -9,6 +9,7 @@ import io
 import json
 import re
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -2258,64 +2259,102 @@ class BaseClaimsTest(unittest.TestCase):
         for text in (
             f"Depends on [#12]({repo}/pulls/34) (head aaaaaaa)",
             f"Depends on [**#12**]({repo}/pulls/34) (head aaaaaaa)",
-            f'Depends on [pull request #12]({repo}/pulls/34/files "t") (head aaaaaaa)',
+            f"Depends on [pull request #12]({repo}/pulls/34/files) (head aaaaaaa)",
             f"Depends on PR [12]({repo}/pulls/34) (head aaaaaaa)",
             "Depends on [#12](../pulls/34) (head aaaaaaa)",
             "Depends on PR __[12](../pulls/34)__ (head aaaaaaa)",
+            "Depends on #[12](../pulls/34) (head aaaaaaa)",
             "Depends on #12 (head aaaaaaa). Depends on [#12](../pulls/34) (head aaaaaaa).",
-            f"Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: {repo}/pulls/34",
-            f"Depends on [#12][] (head aaaaaaa)\n\n[#12]: {repo}/pulls/34",
-            f"Depends on [#12] (head aaaaaaa)\n\n[#12]: <{repo}/pulls/34>",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> > [dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n>\t[dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> - [dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]:\n> ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n[note]:\n\n[dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n[note]:\n[dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> [note]:\n>\n> [dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n[x\n[dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\r\r[dep]: ../pulls/34",
-            "Depends on [#12](../pulls/34 'title') (head aaaaaaa)",
-            "Depends on [#12](../pulls/34 (title)) (head aaaaaaa)",
-            "Depends on [#12]( ../pulls/34 ) (head aaaaaaa)",
-            "Depends on [#12][missing] (head aaaaaaa)\n\n[#12]: ../pulls/34",
-            "Depends on [#12][** dep **] (head aaaaaaa)\n\n[** dep **]: ../pulls/34",
+            "[Depends on #12 (head aaaaaaa)](../pulls/34)",
+            "[Depends on #12 (head aaaaaaa)\nand more](../pulls/34)",
+            "> [text\nDepends on #12 (head aaaaaaa)](../pulls/34)",
+            "[Depends on #12 (head aaaaaaa)\n2. more](../pulls/34)",
         ):
             self.assert_link_case(text, "links to #34", f"{repo}/pulls/1")
 
-    def test_dependency_link_label_with_two_targets_is_refused(self) -> None:
-        """Which definition counts depends on its surroundings, so differing ones are refused."""
-        for first, second in ((12, 34), (34, 12)):
-            for quoted in (
-                f"> [dep]: ../pulls/{first}",
-                f"> text\n> [dep]: ../pulls/{first}",
-                f"> [dep]: ../pulls/{first} more words",
-                f"> <!--\n> [dep]: ../pulls/{first}\n> -->",
-                f"> - ```\n>   [dep]: ../pulls/{first}\n>   ```",
-                f"text\n[dep]: ../pulls/{first}",
-            ):
-                text = (
-                    f"Depends on [#12][dep] (head aaaaaaa)\n\n{quoted}\n\n[dep]: ../pulls/{second}"
-                )
-                self.assert_link_case(text, "#12: label [dep] has 2 targets", None)
-
-    def test_dependency_link_labels_alike_without_marks_are_compared(self) -> None:
-        """Labels that differ only in marks are compared, and a label is never read as a target."""
-        for label, other in (("dep", "**dep**"), ("dep", "`dep`"), ("#12", "**#12**")):
-            text = (
-                f"Depends on [#12][{label}] (head aaaaaaa)\n\n"
-                f"[{other}]: ../pulls/12\n[{label}]: ../pulls/34"
+    def test_dependency_link_in_an_unread_form_is_refused(self) -> None:
+        """Only a plain inline link is read; a renderer may open another pull for any other."""
+        claims = [
+            f"Depends on [#12]({target}) (head aaaaaaa)"
+            for target in (
+                "../pulls\\/34",
+                "../pulls&#47;34",
+                "../pulls&sol;34",
+                "../pulls/&#51;4",
+                "../&#112;ulls/34",
+                "../pulls/12/../34",
+                "../%70ulls/34",
+                "../pulls/%334",
+                "../pulls//34",
+                "../pulls/1*2",
+                "../pulls/12__",
+                "<../pulls/12>",
+                " ../pulls/12 ",
+                "\n../pulls/34",
+                "../pulls/34 'title'",
+                "../pulls/34 (title)",
+                '../pulls/12 "title"',
+                "https://example.org/blog",
+                "a(b(c))",
+                "",
             )
-            self.assert_link_case(text, f"label [{label}] has 2 targets", None)
-        text = "Depends on [#12][dep] (head aaaaaaa)\n\n[dep]:\n[#12]: ../pulls/34"
-        self.assert_link_case(text, "label [dep] has 2 targets", None)
-        label = "a/pulls/12"
-        text = (
-            f"Depends on [#12][{label}] (head aaaaaaa)\n\n"
-            f"[{label}]: ../pulls/12\n\n[{label}]: ../pulls/34"
+        ]
+        claims += [
+            f"Depends on [#12]{label} (head aaaaaaa)\n\n{definition}"
+            for label in ("[dep]", "[]", "", "[de\np]", "[missing]")
+            for definition in (
+                "[dep]: ../pulls/34",
+                "[#12]: <../pulls/34>",
+                "> [de\n> p]: ../pulls/34",
+                "> [dep]:\n> ../pulls/12",
+                "[dep]: ../pulls/12",
+            )
+        ]
+        claims += [
+            "[Depends on #12 (head aaaaaaa) [x]](../pulls/34)",
+            "[][Depends on #12 (head aaaaaaa)](../pulls/34)",
+            "x[Depends on #12 (head aaaaaaa)][[a](../pulls/34)",
+            '[][<i t="]">Depends on #12 (head aaaaaaa)](../pulls/34)',
+            "[Depends on #12 (head aaaaaaa) \\[x](../pulls/34)",
+            "[Depends on #12 (head aaaaaaa) `[` x](../pulls/34)",
+            "[Depends on #12 (head aaaaaaa) `](../pulls/12)` x](../pulls/34)",
+            "[Depends on ![#12](../pulls/12) (head aaaaaaa)](../pulls/34)",
+            "[Depends on #12 (head aaaaaaa) [x]][dep]\n\n[dep]: ../pulls/34",
+            "[Depends on #12 (head aaaaaaa) [x]]\n\n> [dep]: ../pulls/34",
+            '<a href="../pulls/34">Depends on #12 (head aaaaaaa)</a>',
+            'Depends on <A\nhref="../pulls/34">#12</A> (head aaaaaaa)',
+            "Depends on [#12](../pulls/12) (head aaaaaaa) and [#13][d] (head bbbbbbb)\n\n[d]: x",
+        ]
+        read = [text for text in claims if base_claims.find_dependency_claims(text)]
+        self.assertGreater(len(read), 40)
+        for text in read:
+            self.assert_link_case(text, "write its link as [#1", None)
+
+    def test_live_body_with_carriage_returns_is_read_by_line(self) -> None:
+        """A live body keeps its line ends, and each kind of them ends a line."""
+        body = "Text{0}{0}[Depends on #12 (head aaaaaaa){0}x](../pulls/34)"
+        for end in ("\r", "\r\n", "\n"):
+            self.assertEqual(
+                base_claims.find_dependency_claims(body.format(end)), [(12, "aaaaaaa")]
+            )
+            with self.subTest(end=end), self.assertRaisesRegex(ValueError, "links to #34"):
+                base_claims._check_claim_links([("body", body.format(end))], None)
+
+    def test_dependency_link_check_is_linear(self) -> None:
+        """Many labels and links on one line are read in bounded time."""
+        texts = (
+            "[d]: x<i>\n" * 7000 + "[a][d]" * 20000,
+            "[d]: x<i>\n" * 7000 + "[d]\n" * 30000,
+            "[" * 200000,
+            "[#12](" * 30000,
+            "[`" * 60000 + "](" * 30000,
+            "Depends on [#12](" + "/a" * 90000 + ") (head aaaaaaa)",
         )
-        self.assert_link_case(text, f"label [{label}] has 2 targets", None)
+        started = time.monotonic()
+        for text in texts:
+            with contextlib.suppress(ValueError):
+                base_claims._check_claim_links([("body", text)], None)
+        self.assertLess(time.monotonic() - started, 20)
 
     def test_dependency_link_over_two_members_is_refused(self) -> None:
         """One link opens one pull, so a second pull with its own head in it is refused."""
@@ -2353,12 +2392,15 @@ class BaseClaimsTest(unittest.TestCase):
             f"Depends on [#12]({repo.upper().replace('HTTPS', 'https')}/pulls/12) (head aaaaaaa)",
             f"Depends on [#12]({repo}/issues/12) (head aaaaaaa)",
             "Depends on [#12](../pulls/12) (head aaaaaaa)",
-            f"Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: {repo}/pulls/12",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/12",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/12\n\n[dep]: ../pulls/12",
-            "Depends on [#12][n] (head aaaaaaa)\n\n[n]: ../commit/a\n\n> [n]: ../commit/b",
-            "Depends on #12 (head aaaaaaa), see [a][n].\n\n[n]: ../pulls/3\n\n> [n]: ../pulls/4",
+            "Depends on [#12](/FFmpeg/FFmpeg/pulls/12?a=1#issuecomment-34) (head aaaaaaa)",
+            f"Depends on [#12]({repo}/pulls/12/commits/aaaaaaa) (head aaaaaaa)",
             "Depends on [#12][dep] (head aaaaaaa)",
+            "- [x] Depends on #12 (head `aaaaaaa`), see [notes](../wiki/a_(b)) and [log][n]",
+            "- [v2](x) `a` \\[b\n- Depends on #12 (head aaaaaaa)\n- [v3](y) \\]",
+            "Depends on #12 (head [aaaaaaa](x)). See [#13](../pulls/13) and [#14](y).",
+            "Depends on #12 (head aaaaaaa), see [a][n].\n\n[n]: ../pulls/3\n\n> [n]: ../pulls/4",
+            "Depends on #12 [head aaaaaaa]\n\n[^1]: note",
+            "Depends on #12 [note](head aaaaaaa.)",
             f"Depends on #12 (head [aaaaaaa]({repo}/commit/aaaaaaa))",
             f"Depends on #12 (head aaaaaaa), see [#14]({repo}/pulls/34) for benchmarks.",
             f"Depends on #12 (head aaaaaaa).\n[#12]({repo}/pulls/34) is unrelated.",

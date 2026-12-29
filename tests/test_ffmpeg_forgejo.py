@@ -1346,6 +1346,27 @@ class EditBodyTest(ForgejoTest):
         self.assertEqual(self.patches(stub), [body])
         self.assertIn(("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/12", ""), stub.requests)
 
+    def test_edit_body_reads_claims_with_the_interpreter_of_its_checkout(self) -> None:
+        """The claim reader runs under the checkout's .venv, where its Markdown parser is."""
+        checkout = self.tmp / "checkout"
+        (checkout / "scripts").mkdir(parents=True)
+        (checkout / ".venv/bin").mkdir(parents=True)
+        for name in ("ffmpeg-forgejo", "base_claims.py", "forge_text.py"):
+            shutil.copyfile(HELPER.parent / name, checkout / "scripts" / name)
+        python = checkout / ".venv/bin/python3"
+        python.write_text("#!/bin/sh\necho checkout python >&2\nexit 2\n", encoding="utf-8")
+        python.chmod(0o755)
+        (self.tmp / "body.md").write_text("Depends on #12 (head aaaaaaa).\n", encoding="utf-8")
+        self.helper = checkout / "scripts/ffmpeg-forgejo"
+        stub = Stub([A], {A: [[label("success")]]})
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("checkout python", proc.stderr)
+        self.assertIn("dependency listing exited 2", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
     def test_edit_body_ambiguous_dependency_list_names_the_listing(self) -> None:
         """A dependency list the reader refuses stops the write at the listing step."""
         body = "Depends on #11 and #12 (head aaaaaaa).\n"

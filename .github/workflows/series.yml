@@ -103,6 +103,7 @@ jobs:
         if: github.event.pull_request.draft != true
         run: echo "$(date +%s) checkout and Python" >> "$SERIES_SETUP_MARKS"
       # numpy: requirements-dev.in pins CIEDE2000 arithmetic for scripts/tonemap_parity.py (ADR-0002).
+      # markdown-it-py: requirements-dev.in pins the Markdown parser of scripts/base_claims.py.
       # PyYAML: requirements-dev.in pins YAML support for lefthook.yml and workflow tests.
       - name: Install the pinned development tools
         if: github.event.pull_request.draft != true

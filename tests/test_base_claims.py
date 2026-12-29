@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import re
+import sys
 import tempfile
 import time
 import unittest
@@ -2272,63 +2273,162 @@ class BaseClaimsTest(unittest.TestCase):
         ):
             self.assert_link_case(text, "links to #34", f"{repo}/pulls/1")
 
-    def test_dependency_link_in_an_unread_form_is_refused(self) -> None:
-        """Only a plain inline link is read; a renderer may open another pull for any other."""
-        claims = [
-            f"Depends on [#12]({target}) (head aaaaaaa)"
+    def test_dependency_link_is_judged_by_its_rendered_target(self) -> None:
+        """Every way to write a link is judged by the address that a renderer opens."""
+        claim = "Depends on [#12]({}) (head aaaaaaa)"
+        wrong = [
+            claim.format(target)
             for target in (
                 "../pulls\\/34",
                 "../pulls&#47;34",
                 "../pulls&sol;34",
                 "../pulls/&#51;4",
                 "../&#112;ulls/34",
-                "../pulls/12/../34",
-                "../%70ulls/34",
-                "../pulls/%334",
-                "../pulls//34",
-                "../pulls/1*2",
-                "../pulls/12__",
-                "<../pulls/12>",
-                " ../pulls/12 ",
                 "\n../pulls/34",
                 "../pulls/34 'title'",
                 "../pulls/34 (title)",
-                '../pulls/12 "title"',
-                "https://example.org/blog",
-                "a(b(c))",
-                "",
             )
         ]
-        claims += [
-            f"Depends on [#12]{label} (head aaaaaaa)\n\n{definition}"
-            for label in ("[dep]", "[]", "", "[de\np]", "[missing]")
-            for definition in (
-                "[dep]: ../pulls/34",
-                "[#12]: <../pulls/34>",
-                "> [de\n> p]: ../pulls/34",
-                "> [dep]:\n> ../pulls/12",
-                "[dep]: ../pulls/12",
-            )
-        ]
-        claims += [
+        wrong += [
+            "Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n[de*p]: ../pulls/12\n[dep]: ../pulls/34",
+            "Depends on [#12][de\np] (head aaaaaaa)\n\n> [de\n> p]: ../pulls/34",
+            "Depends on [#12][] (head aaaaaaa)\n\n[#12]: <../pulls/34>",
+            "Depends on [#12] (head aaaaaaa)\n\n[#12]: ../pulls/34\n[#12]: ../pulls/12",
+            'Depends on PR [12 <i t="](../pulls/12)">x</i>][d] (head aaaaaaa)\n\n[d]: ../pulls/34',
             "[Depends on #12 (head aaaaaaa) [x]](../pulls/34)",
             "[][Depends on #12 (head aaaaaaa)](../pulls/34)",
-            "x[Depends on #12 (head aaaaaaa)][[a](../pulls/34)",
-            '[][<i t="]">Depends on #12 (head aaaaaaa)](../pulls/34)',
             "[Depends on #12 (head aaaaaaa) \\[x](../pulls/34)",
             "[Depends on #12 (head aaaaaaa) `[` x](../pulls/34)",
             "[Depends on #12 (head aaaaaaa) `](../pulls/12)` x](../pulls/34)",
             "[Depends on ![#12](../pulls/12) (head aaaaaaa)](../pulls/34)",
             "[Depends on #12 (head aaaaaaa) [x]][dep]\n\n[dep]: ../pulls/34",
-            "[Depends on #12 (head aaaaaaa) [x]]\n\n> [dep]: ../pulls/34",
+            "<details>\nDepends on [#12](../pulls/34) (head aaaaaaa)\n</details>",
+            "| a | b |\n|---|---|\n| Depends on [#12](../pulls/34) | head aaaaaaa |",
+        ]
+        for text in wrong:
+            self.assert_link_case(text, "links to #34", None)
+        right = [claim.format(t) for t in ("<../pulls/12>", " ../pulls/12 ", '../pulls/12 "title"')]
+        right += [
+            claim.format("../pulls/1&#50;"),
+            "Depends on [#12][dep] (head aaaaaaa)\n\n[de*p]: ../pulls/34\n[dep]: ../pulls/12",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: ../pulls/12",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n[#12]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]:\n> ../pulls/12",
+        ]
+        for text in right:
+            self.assertEqual(base_claims.find_dependency_claims(text), [(12, "aaaaaaa")])
+            self.assert_link_case(text, None, None)
+
+    def test_dependency_link_to_no_plain_pull_address_is_refused(self) -> None:
+        """An address that is not plainly the named pull is refused with the form to write."""
+        texts = [
+            f"Depends on [#12]({target}) (head aaaaaaa)"
+            for target in (
+                "../pulls/12/../34",
+                "../pulls/12/pulls/34",
+                "../%70ulls/34",
+                "../pulls/%334",
+                "../pulls//34",
+                "../pulls/1*2",
+                "../pulls/12__",
+                "https://example.org/blog",
+                "a(b(c))",
+                "",
+            )
+        ]
+        texts += [
             '<a href="../pulls/34">Depends on #12 (head aaaaaaa)</a>',
+            '<a href="../pulls/34">\n\nDepends on #12 (head aaaaaaa)\n\n</a>',
             'Depends on <A\nhref="../pulls/34">#12</A> (head aaaaaaa)',
+            '<div>\n<a href="../pulls/34"title="t">Depends on #12 (head aaaaaaa)</a>\n</div>',
+            '<div>\n`<a href="../pulls/34">` Depends on #12 (head aaaaaaa)</a>\n</div>',
+            '<div>\n<a\nhref="../pulls/34"title="t">Depends on #12 (head aaaaaaa)</a>\n</div>',
+            '<div>\n`<a href="../pulls/34">Depends on #12 (head aaaaaaa)</a>`\n</div>',
+            '<p>\n<a class="x"\nhref="../pulls/34"rel="y">Depends on #12 (head aaaaaaa)</a>\n</p>',
+            '<p>\n`<a href="../pulls/34" title="</a>">` Depends on #12 (head aaaaaaa)</a>\n</p>',
+            '<p>\n`<a href="../pulls/34"><!--</a>-->` Depends on #12 (head aaaaaaa)</a>\n</p>',
+            '<p>\n`<a href="../pulls/34"></a.b>` Depends on #12 (head aaaaaaa)</a>\n</p>',
+            '<p>\n[x](y "<a href=../pulls/34>") Depends on #12 (head aaaaaaa)</a>\n</p>',
+            '<title>\n<a href="../pulls/34">Depends on #12 (head aaaaaaa)</a>\n</title>',
+            '<title><!--</title><a href="../pulls/34">Depends on #12 (head aaaaaaa)</a>',
+            'Depends on <a href="../pulls/34"/>#12</a> (head aaaaaaa)',
+            'x <![CDATA[ ><a href="../pulls/34"> ]]> depends on #12 (head aaaaaaa)',
+            '<![CDATA[ ><a href="../pulls/34"> ]]>\n\nDepends on #12</a> (head aaaaaaa)',
+            '<p>\n<a href="../pulls/34"\n\nDepends on #12 (head aaaaaaa)',
+            'x <a href="../pulls/34">\n\n    </a>\n\nDepends on #12 (head aaaaaaa)',
             "Depends on [#12](../pulls/12) (head aaaaaaa) and [#13][d] (head bbbbbbb)\n\n[d]: x",
         ]
-        read = [text for text in claims if base_claims.find_dependency_claims(text)]
-        self.assertGreater(len(read), 40)
-        for text in read:
+        for text in texts:
+            self.assertTrue(base_claims.find_dependency_claims(text), text)
             self.assert_link_case(text, "write its link as [#1", None)
+
+    def test_text_that_only_looks_like_a_link_is_read(self) -> None:
+        """Code, named anchors and a target cut off by emphasis are no links."""
+        for text in (
+            "See [`s->priv_data`](x). Depends on #12 (head aaaaaaa). Also [`a->b`](y).",
+            "Handles `tab[idx[i]]`; depends on #12 (head aaaaaaa); adds `tab[idx[j]]`.",
+            '<a name="deps"></a>Depends on #12 (head aaaaaaa)',
+            '<a name="deps">Depends on #12 (head aaaaaaa)',
+            "Depends on `#12` (head `aaaaaaa`), see `[a](../pulls/34)`",
+            '    <a href="../pulls/34">\n\nDepends on #12 (head aaaaaaa)',
+            "a <a then depends on #12 (head aaaaaaa)",
+        ):
+            self.assertEqual(base_claims.find_dependency_claims(text), [(12, "aaaaaaa")], text)
+            self.assert_link_case(text, None, None)
+        text = "Depends on [#12]*(../pulls/12)* (head aaaaaaa)\n\n[#12]: ../pulls/34"
+        self.assert_link_case(text, "ambiguous dependency heads", None)
+
+    def test_quoted_lines_are_skipped_and_a_line_below_is_read(self) -> None:
+        """A quote is not read, but a line without the quote sign right below it is."""
+        quote = "> Depends on #2 (head bbbbbbb)\n"
+        for text, claims in (
+            (quote, []),
+            (quote + "Depends on #12 (head aaaaaaa)", [(12, "aaaaaaa")]),
+            ("> x\rDepends on #12 (head aaaaaaa)", [(12, "aaaaaaa")]),
+            ("> - x\n>   depends on #2 (head bbbbbbb)", []),
+            ("> | a |\n> |---|\n> | Depends on #2 (head bbbbbbb) |", []),
+            ("> # Depends on #2 (head bbbbbbb)", []),
+            ("> `a\n> b`\nDepends on #12 (head aaaaaaa)", [(12, "aaaaaaa")]),
+            ("- x\n\n      Depends on #12 (head aaaaaaa)", [(12, "aaaaaaa")]),
+            ("<!-- x\nDepends on #12 (head aaaaaaa)\n-->", [(12, "aaaaaaa")]),
+            ("Depends on #12&#10;(head aaaaaaa)", [(12, "aaaaaaa")]),
+        ):
+            self.assertEqual(base_claims.find_dependency_claims(text), claims, text)
+
+    def test_link_on_a_part_of_the_number_is_judged(self) -> None:
+        """Each digit of a claimed number counts, not only the first one."""
+        for shown in ("#1[2](../pulls/34)", "[#1](../pulls/12)[2](../pulls/34)"):
+            self.assert_link_case(f"Depends on {shown} (head aaaaaaa)", "#12 links to #34", None)
+        self.assert_link_case("Depends on #1[2](../pulls/12) (head aaaaaaa)", None, None)
+
+    def test_link_tags_named_in_an_html_block_do_not_refuse_a_later_claim(self) -> None:
+        """A tag without an address, or one that is closed again, links nothing below it."""
+        for code in ("<a>", "</a>", "Vec<A, 4>", '<a href="x">y</a>', "<a data-href=x>"):
+            text = f"<details>\n<summary>x</summary>\nThe `{code}` text.\n</details>\n\n"
+            self.assert_link_case(text + "Depends on #12 (head aaaaaaa)", None, None)
+
+    def test_marks_next_to_a_space_do_not_hide_a_claim(self) -> None:
+        """A mark that Markdown shows as text stays out of the claim."""
+        for text in ("Depends on * #12 (head aaaaaaa)", "Depends on #12 (head *aaaaaaa)"):
+            self.assertEqual(base_claims.find_dependency_claims(text), [(12, "aaaaaaa")])
+
+    def test_text_nested_too_deeply_is_refused(self) -> None:
+        """The parser drops very deep blocks, so such a text is refused instead."""
+        claim = "Depends on #12 (head aaaaaaa)"
+        self.assertEqual(base_claims.find_dependency_claims("- " * 40 + claim), [(12, "aaaaaaa")])
+        for start in ("- ", "> ", "1. "):
+            with self.assertRaisesRegex(ValueError, "nested too deeply"):
+                base_claims.find_dependency_claims(start * 120 + claim)
+
+    def test_missing_parser_is_an_error(self) -> None:
+        """Without markdown-it-py the check fails and names the file that installs it."""
+        body = self.write_fixture("body.md", "Depends on #12 (head aaaaaaa)")
+        with unittest.mock.patch.dict(sys.modules, {"markdown_it": None}):
+            rc, err = self.run_cli("--merge-base", MERGE_BASE, "--list-dependencies", str(body))
+        self.assertEqual(rc, 2)
+        self.assertIn("install requirements-dev.txt", err)
 
     def test_live_body_with_carriage_returns_is_read_by_line(self) -> None:
         """A live body keeps its line ends, and each kind of them ends a line."""
@@ -2349,6 +2449,8 @@ class BaseClaimsTest(unittest.TestCase):
             "[#12](" * 30000,
             "[`" * 60000 + "](" * 30000,
             "Depends on [#12](" + "/a" * 90000 + ") (head aaaaaaa)",
+            "[]" * 100000,
+            "> a\n" * 30000,
         )
         started = time.monotonic()
         for text in texts:
@@ -2381,6 +2483,8 @@ class BaseClaimsTest(unittest.TestCase):
         """The same number in another repository is another pull than the one that is read."""
         repo = "https://code.ffmpeg.org/FFmpeg/FFmpeg"
         text = "Depends on [#12](https://code.ffmpeg.org/other/FFmpeg/pulls/12) (head aaaaaaa)"
+        self.assert_link_case(text, "in another repository", f"{repo}/pulls/1")
+        text = "Depends on [#12](/other/FFmpeg/pulls/12) (head aaaaaaa)"
         self.assert_link_case(text, "in another repository", f"{repo}/pulls/1")
 
     def test_dependency_link_to_the_named_pull_is_read(self) -> None:

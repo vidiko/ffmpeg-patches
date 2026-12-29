@@ -12,14 +12,17 @@ whose head is named instead of checking claims, after the same input and
 optional pull-head validation.
 Dependency lists pair each reference with its own head; an ambiguous lone
 trailing head is rejected. Only members that name a head count toward the limit.
-A linked reference with a head is read only as [#N](target), where the target is a
-plain address of pull N, relative or in the repository of the pull JSON. Every other
-link around it is rejected: a renderer may open another pull than the number shown.
+Dependency claims are read from the text as markdown-it renders it, without code fences and
+quotes. Indented code is read too, because a list line with a few spaces too many becomes
+code. A linked reference with a head must open the pull it names: the link target is a
+plain address of pull N, relative or in the repository of the pull JSON. Any other link
+around it, and a raw HTML link, is rejected.
 Known limits: a head on another line than its reference, a head after a plain "at",
 a head with other words between marker and hex, and a pull of another repository
-(owner/repo#N) are not read; nor is a link whose own text holds a bracket or an escape.
-A raw HTML link is seen only in the paragraph of the reference. Without html_url in
-the pull JSON, or for a link such as ../pulls/N, only the number of a link is compared.
+(owner/repo#N) are not read. Without html_url in the pull JSON, or for a link such as
+../pulls/N, only the number of a link is compared. A browser repairs broken HTML and the
+check does not: text between a raw <table> tag and its cells is read as if it stayed there,
+and </a> ends an open raw link even where a browser ignores it, as in a table cell.
 """
 
 from __future__ import annotations
@@ -30,9 +33,13 @@ import json
 import re
 import sys
 from collections.abc import Iterator
-from itertools import pairwise
+from html.parser import HTMLParser
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from markdown_it import MarkdownIt
+    from markdown_it.token import Token
 
 BASE_CLAIM = re.compile(
     r"\bbase\b[:\s]+(?:(?:ffmpeg|master|is|commit)\s+){0,3}([0-9a-f]{7,40})\b",
@@ -66,26 +73,20 @@ DEPENDENCY_ANNOTATION = re.compile(
 )
 SENTENCE_BREAK = re.compile(r"[.!?]\s|;")
 CLAUSE_BREAK = re.compile(r"[;,|()]|\.\s")
-# Brackets with an inline target (one level of parentheses), a label, or nothing after them.
-LINK_USE = re.compile(
-    r"\[([^\[\]]*)\](?:\(([^()\[\]\n]*+(?:\([^()\[\]\n]*+\)[^()\[\]\n]*+)*+)\)|\[([^\[\]\n]*)\]|(?=[(\[]))?"
-)
-# Link text whose brackets every renderer pairs alike: no escape or tag, and whole code spans.
-SURE_TEXT = re.compile(r"(?:[^\\<>`]|`[^\\<>`]+`)*+")
 # The only link targets that are read as a pull: no escape, entity, percent sign or dot segment.
 PULL_TARGET = re.compile(
     r"((?:https?:)?//[\w.:-]++(?:/[\w.-]++)*/|/(?:[\w.-]++/)*|(?:\.\./)*+)"
-    r"(?:pulls?|issues)/([0-9]{1,18})(?:/[a-z]++(?:/[0-9a-f]++)?)?/?(?:\?[\w=&.-]*+)?(?:#[\w.-]*+)?",
+    r"(?:pulls?|issues)/([0-9]{1,18})(?:/(?:files|changes|commits?|checks)(?:/[0-9a-f]++)?)?/?"
+    r"(?:\?[\w=&.-]*+)?(?:#[\w.-]*+)?",
     re.ASCII | re.IGNORECASE,
 )
-# Parentheses that no renderer takes for a target: a second word that starts no title.
-PLAIN_WORDS = re.compile(r"\s*+[^\s<]\S*+\s++[^\s\"'(].*+")
-HTML_LINK = re.compile(r"<a[\s/]", re.IGNORECASE)
 LINE_BREAK = re.compile(r"\r\n?|\n")
-# A blank line, or a line that starts a list item or heading: no link reaches across it.
-BLOCK_START = re.compile(r"[ \t>]*$| {0,3}(?:[-*+]|1[.)]|#{1,6})[ \t]+\S")
-# Bold marks around a reference or a head; the marked text stays, and link targets are kept.
-MARKS = re.compile(r"(\]\([^()\[\]\n]*+\))|[*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
+# Marks that stay in rendered text because a space or word stands next to them.
+MARKS = re.compile(r"[*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
+# A reference in brackets that no definition turns into a link.
+UNLINKED = re.compile(r"\[([^\[\]]*)\](?:\[[^\[\]]*\])?")
+# A deeper block is dropped by the parser, so a text that comes close is refused.
+MAX_NESTING = 100
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HISTORY_WORDS = re.compile(r"\b(previous|prior|earlier|former|old)\b", re.IGNORECASE)
 # A dependency or a head is old when only words of these lists follow the history word.
@@ -99,8 +100,6 @@ HEAD_HISTORY = re.compile(
     re.IGNORECASE,
 )
 HEX_SHA = re.compile(r"[0-9a-fA-F]{40}")
-# Bracket text that a definition could turn into a link to a reference.
-SHORTCUT = re.compile(DEPENDENCY_MEMBER.pattern + r"|^\W*[0-9]{1,7}\W*$", re.IGNORECASE)
 BRACKET_PAIRS: dict[str, str] = {"(": ")", "[": "]", "{": "}"}
 MAX_DEPENDENCIES = 8
 
@@ -682,105 +681,169 @@ def _check_dependency_count(records: list[tuple[int, str | None]]) -> None:
         raise ValueError(f"more than {MAX_DEPENDENCIES} dependency PRs with a named head")
 
 
-class _Shown(NamedTuple):
-    """A block without marks and links: the spans of link texts, and where another link may lie."""
+class _RawLinks(HTMLParser):
+    """State of the raw links in a piece of HTML."""
 
-    text: str
-    spans: list[tuple[int, int, str | None]]
-    unsure: tuple[int, int]
+    def __init__(self, html: str, *, is_open: bool, tags_in_text: bool) -> None:
+        """Read html after a given state; tags_in_text reads tags in a title or script too."""
+        super().__init__()
+        self.is_open = self.seen = is_open
+        if tags_in_text:
+            self.CDATA_CONTENT_ELEMENTS = self.RCDATA_CONTENT_ELEMENTS = ()
+        # A browser ends a CDATA section at the first ">", like any other declaration.
+        # The next tag of the page ends one that is cut off here.
+        self.feed(html.replace("<![", "<! ") + ">")
+        self.close()
 
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Open a link at a link tag with an address; a named anchor ends an open link."""
+        if tag == "a":
+            self.is_open = any(name == "href" for name, _value in attrs)
+            self.seen |= self.is_open
 
-def _link_target(link: re.Match[str], defines: bool) -> tuple[bool, str | None]:
-    """Report whether brackets may be a link, and its inline target.
+    # A browser ignores the slash of <a href="x"/>, so the link stays open.
+    handle_startendtag = handle_starttag
 
-    A label opens a pull only when the text can define one; a bare label is kept otherwise.
-    """
-    inline = link.group(2)
-    if inline is not None:
-        return PLAIN_WORDS.fullmatch(inline) is None, inline or None
-    if link.group(0) != f"[{link.group(1)}]":
-        return True, None if defines or _label_is_shown(link) else ""
-    if link.string[link.end() : link.end() + 1] in ("(", "["):
-        return True, None
-    return defines and SHORTCUT.search(link.group(1).replace("`", "")) is not None, None
-
-
-def _label_is_shown(link: re.Match[str]) -> bool:
-    """Report whether a label reads as text with a reference: a link may start at it instead."""
-    label = link.group(3) or ""
-    return " " in label and DEPENDENCY_MEMBER.search(label) is not None
-
-
-def _link_text(link: re.Match[str]) -> str:
-    """Return the text to read for a link, without losing words that a renderer may show."""
-    text = link.group(1)
-    if _label_is_shown(link):
-        return f"{text} {link.group(3)}"
-    if link.group(2) is not None or link.group(3) is not None:
-        return text
-    before, after = link.string[: link.start()][-1:], link.string[link.end() :][:1]
-    return " " * before.isalnum() + text + " " * after.isalnum()
+    def handle_endtag(self, tag: str) -> None:
+        """End the open link."""
+        self.is_open &= tag != "a"
 
 
-def _is_sure(link: re.Match[str]) -> bool:
-    """Report whether every renderer pairs these two brackets with each other."""
-    escaped = link.string[: link.start()].endswith("\\")
-    return not escaped and all(SURE_TEXT.fullmatch(link.group(part) or "") for part in (1, 3))
+class _Shown:
+    """Rendered text of a Markdown document with the targets of the links in it."""
+
+    def __init__(self) -> None:
+        """Start without text and outside any link."""
+        self.pieces: list[str] = []
+        self.length = 0
+        self.starts: list[int] = []
+        self.targets: list[str | None] = []
+        self.linked: str | None = None
+        self.raw = False
+        self.breaks = 0
+        self.skipped: set[int] = set()
+
+    def add(self, piece: str) -> None:
+        """Append shown text with the target of the link around it, or None outside links."""
+        self.starts.append(self.length)
+        self.targets.append("" if self.raw else self.linked)
+        self.pieces.append(piece)
+        self.length += len(piece)
+        self.breaks += piece.count("\n")
+
+    def add_html(self, tag: str) -> None:
+        """Append the text of a comment, or a space for a tag."""
+        self.add(tag if tag.startswith("<!--") else " ")
+
+    def raw_links(self, html: str) -> tuple[bool, bool]:
+        """Return whether the HTML that comes next shows a raw link, and leaves one open.
+
+        A forge shows a title or script as HTML or as text, so either reading counts.
+        """
+        readings = [_RawLinks(html, is_open=self.raw, tags_in_text=tags) for tags in (True, False)]
+        return any(links.seen for links in readings), any(links.is_open for links in readings)
+
+    def add_block(self, block: Token, tokens: list[Token]) -> None:
+        """Append the shown text of an HTML or code block; one raw link marks all of its text.
+
+        Tags in code are text for a browser, so they do not change the state after the block.
+        """
+        before = self.raw
+        self.raw, is_open = self.raw_links(block.content)
+        self.add_inline(tokens, in_html=True)
+        self.raw = before if block.type == "code_block" else is_open
+
+    def add_inline(self, tokens: list[Token], *, in_html: bool = False) -> None:
+        """Append the shown text of inline tokens; an image shows its description."""
+        for token in tokens:
+            if token.type == "html_inline" and not in_html:
+                self.raw = self.raw_links(token.content)[1]
+            if token.type == "link_open":
+                self.linked = str(token.attrGet("href") or "")
+            elif token.type == "link_close":
+                self.linked = None
+            elif token.type in ("softbreak", "hardbreak"):
+                self.add("\n")
+            elif token.type == "html_inline":
+                self.add_html(token.content)
+            elif token.type in ("text", "image"):
+                shown = MARKS.sub("", token.content.replace("\n", " "))
+                self.add(UNLINKED.sub(_bare_reference, shown))
+            else:
+                self.add(token.content)
+
+    def skip_quoted(self, first: int, source: list[str]) -> None:
+        """Skip the shown lines from first on whose source line has a quote sign.
+
+        A line without the sign that continues a quoted paragraph stays. When the shown lines
+        do not match the source lines one to one, all of them stay unless all are quoted.
+        """
+        quoted = [line.lstrip().startswith(">") for line in source]
+        count = max(self.breaks - first, 1)  # The line of a table row ends after its last cell.
+        if len(quoted) != count:
+            quoted = [all(quoted)] * count
+        self.skipped.update(first + index for index, skip in enumerate(quoted) if skip)
+
+    def lines(self, text: str | None = None) -> list[str]:
+        """Return the shown lines, or those of a changed copy, with skipped ones empty."""
+        lines = ("".join(self.pieces) if text is None else text).split("\n")
+        return ["" if index in self.skipped else line for index, line in enumerate(lines)]
+
+    def target_at(self, position: int) -> str | None:
+        """Return the target of the link around a position, or None without a link."""
+        return self.targets[bisect.bisect_right(self.starts, position) - 1]
 
 
-def _show_links(block: str, defines: bool) -> _Shown:
-    """Replace each link of a block by its text and drop code and bold marks."""
-    block = MARKS.sub(lambda mark: mark.group(1) or "", block)
-    pieces: list[str] = []
-    spans: list[tuple[int, int, str | None]] = []
-    opened: list[int] = []
-    closed = -1
-    cursor = length = 0
-
-    def add(piece: str, brackets: bool) -> None:
-        """Append a piece without code marks, noting its outer brackets when they count."""
-        nonlocal closed, length
-        plain = piece.replace("`", "")
-        if brackets and "[" in plain:
-            opened.append(length + plain.index("["))
-        if brackets and "]" in plain:
-            closed = length + plain.rindex("]")
-        pieces.append(plain)
-        length += len(plain)
-
-    for link in LINK_USE.finditer(block):
-        add(block[cursor : link.start()], True)
-        cursor = link.end()
-        is_link, target = _link_target(link, defines)
-        start, sure = length, _is_sure(link)
-        add(_link_text(link) if is_link else link.group(0), not sure)
-        if is_link:
-            spans.append((start, length, target))
-        if not sure:
-            opened.append(start)
-            closed = length
-    add(block[cursor:], True)
-    text = "".join(pieces)
-    tag = HTML_LINK.search(text)
-    if tag is not None:
-        opened, closed = [*opened, tag.start()], length
-    return _Shown(text, spans, (min(opened, default=length), closed))
+def _bare_reference(brackets: re.Match[str]) -> str:
+    """Return a reference without the brackets around it, and any other text unchanged."""
+    text = brackets.group(1)
+    return text if DEPENDENCY_MEMBER.fullmatch(text.strip()) else brackets.group(0)
 
 
-def _claim_blocks(text: str) -> Iterator[tuple[_Shown, list[int]]]:
-    """Yield the blocks that a link can span, each with the indexes of its claim lines."""
-    lines = LINE_BREAK.split(text)
-    claim_lines = set(_claim_line_numbers(lines))
-    defines = "]:" in text
-    starts = [index for index, line in enumerate(lines) if index and BLOCK_START.match(line)]
-    for start, end in pairwise([0, *starts, len(lines)]):
-        inside = [index - start for index in range(start, end) if index in claim_lines]
-        if inside:
-            yield _show_links("\n".join(lines[start:end]), defines), inside
+def _markdown_parser() -> MarkdownIt:
+    """Return a CommonMark parser with tables, or raise ValueError when it is not installed."""
+    try:
+        from markdown_it import MarkdownIt  # noqa: PLC0415 - the import can fail.
+    except ModuleNotFoundError as error:
+        raise ValueError("markdown-it-py is missing: install requirements-dev.txt") from error
+    return MarkdownIt("commonmark", {"maxNesting": MAX_NESTING}).enable("table")
+
+
+def _show(text: str) -> _Shown:
+    """Render the text outside fences and quotes, one line for each shown line."""
+    parser = _markdown_parser()
+    text = LINE_BREAK.sub("\n", text)
+    source = text.split("\n")
+    references: dict[str, object] = {}
+    shown = _Shown()
+    quotes = 0
+    in_row = False
+    for token in parser.parse(text, references):
+        if token.level >= MAX_NESTING - 2:
+            raise ValueError("the text is nested too deeply to read")
+        quotes += token.nesting * (token.type in ("blockquote_open", "blockquote_close"))
+        if token.type in ("tr_open", "tr_close"):
+            in_row = token.nesting > 0
+            shown.add("\n")
+        if token.type not in ("inline", "html_block", "code_block"):
+            continue
+        first, end = token.map or (0, 0)
+        before = shown.breaks
+        inline = token
+        if token.type != "inline":
+            inline = parser.parseInline(token.content.removesuffix("\n"), references)[0]
+        if token.type == "inline":
+            shown.add_inline(inline.children or [])
+        else:
+            shown.add_block(token, inline.children or [])
+        shown.add("|" if in_row else "\n")
+        if quotes:
+            shown.skip_quoted(before, source[first:end])
+    return shown
 
 
 def _plain_line_records(plain: str) -> list[tuple[int, str | None]]:
-    """Collect the member records of one line whose marks are already removed."""
+    """Collect the member records of one rendered line."""
     return [
         claim
         for sentence in _split_claim_sentences(plain)
@@ -789,11 +852,8 @@ def _plain_line_records(plain: str) -> list[tuple[int, str | None]]:
 
 
 def _dependency_records(text: str) -> list[tuple[int, str | None]]:
-    """Collect bounded member records with marks removed, rejecting ambiguous lists."""
-    records: list[tuple[int, str | None]] = []
-    for shown, inside in _claim_blocks(text):
-        lines = shown.text.split("\n")
-        records += [claim for index in inside for claim in _plain_line_records(lines[index])]
+    """Collect bounded member records of the rendered text, rejecting ambiguous lists."""
+    records = [claim for line in _show(text).lines() for claim in _plain_line_records(line)]
     _check_dependency_count(records)
     return records
 
@@ -823,9 +883,9 @@ def _is_foreign(prefix: str, repository: str | None) -> bool:
     return prefix.startswith("/") and prefix != "/" + repository[2:].partition("/")[2]
 
 
-def _link_fault(number: int, target: str | None, repository: str | None) -> str | None:
+def _link_fault(number: int, target: str, repository: str | None) -> str | None:
     """Return why a link target does not surely open the shown number, or None when it does."""
-    pull = PULL_TARGET.fullmatch(target or "")
+    pull = PULL_TARGET.fullmatch(target)
     if pull is None:
         return f"#{number}: write its link as [#{number}](../pulls/{number})"
     if int(pull.group(2)) != number:
@@ -836,29 +896,25 @@ def _link_fault(number: int, target: str | None, repository: str | None) -> str 
 
 
 def _blank_wrong_members(shown: _Shown, repository: str | None) -> tuple[str, dict[int, str]]:
-    """Write #0 for each member whose link may open another pull; also return why, by number."""
-    starts = [start for start, _, _ in shown.spans]
+    """Write #0 for each member whose link opens another pull; also return why, by number."""
     wrong: dict[int, str] = {}
 
     def blanked(member: re.Match[str]) -> str:
-        """Return the member unchanged, or numbered 0 when a link around it is wrong."""
-        number, position = int(member.group(1)), member.start(1)
-        index = bisect.bisect_right(starts, position) - 1
-        fault = None
-        if shown.unsure[0] < position < shown.unsure[1]:
-            fault = _link_fault(number, None, repository)
-        elif index >= 0 and position < shown.spans[index][1] and shown.spans[index][2] != "":
-            fault = _link_fault(number, shown.spans[index][2], repository)
+        """Return the member unchanged, or numbered 0 when a link on a digit is wrong."""
+        number = int(member.group(1))
+        targets = {shown.target_at(place) for place in range(*member.span(1))} - {None}
+        faults = [_link_fault(number, target, repository) for target in sorted(targets)]
+        fault = next(filter(None, faults), None)
         if fault is None:
             return member.group(0)
         wrong.setdefault(number, fault)
         return member.group(0).removesuffix(member.group(1)) + "0"
 
-    return DEPENDENCY_MEMBER.sub(blanked, shown.text), wrong
+    return DEPENDENCY_MEMBER.sub(blanked, "".join(shown.pieces)), wrong
 
 
 def _claims_or_none(plain: str) -> list[tuple[int, str]] | None:
-    """Return the claims of a line without marks, or None when they are ambiguous."""
+    """Return the claims of a rendered line, or None when they are ambiguous."""
     try:
         return [(number, head) for number, head in _plain_line_records(plain) if head is not None]
     except ValueError:
@@ -866,23 +922,20 @@ def _claims_or_none(plain: str) -> list[tuple[int, str]] | None:
 
 
 def _check_claim_links(targets: list[tuple[str, str]], repository: str | None) -> None:
-    """Raise ValueError when a claimed number may link to a pull other than the one read for it.
+    """Raise ValueError when a claimed number links to a pull other than the one read for it.
 
     Links count only when blanking their wrong members changes the claims read from the line.
     """
     for label, text in targets:
-        for shown, inside in _claim_blocks(text):
-            blanked, wrong = _blank_wrong_members(shown, repository)
-            if not wrong:
+        shown = _show(text)
+        blanked, wrong = _blank_wrong_members(shown, repository)
+        for before, after in zip(shown.lines(), shown.lines(blanked), strict=True):
+            claims = _claims_or_none(before) if wrong and before != after else None
+            if not claims or _claims_or_none(after) == claims:
                 continue
-            before, after = shown.text.split("\n"), blanked.split("\n")
-            for index in inside:
-                claims = _claims_or_none(before[index])
-                if not claims or _claims_or_none(after[index]) == claims:
-                    continue
-                claimed = {number for number, _ in claims}
-                reasons = [reason for number, reason in wrong.items() if number in claimed]
-                raise ValueError(f"{label}: " + "; ".join(reasons or wrong.values()))
+            claimed = {number for number, _ in claims}
+            reasons = [reason for number, reason in wrong.items() if number in claimed]
+            raise ValueError(f"{label}: " + "; ".join(reasons))
 
 
 def stale_claims(text: str, merge_base: str) -> list[str]:

@@ -359,14 +359,21 @@ require_unmoved_dependency() {
   exit 80
 }
 
+# claims_python SELF: print the interpreter of the checkout of SELF, which has the Markdown parser, or python3.
+claims_python() {
+  local venv="${1%/*/*}/.venv/bin/python3"
+  if [ -x "$venv" ]; then printf '%s\n' "$venv"; else printf 'python3\n'; fi
+}
+
 # check_base_and_dependencies SELF BODY BODY-FILE ARGS...: check claims with bounded fetches and 120-second checker deadlines; clean private files; stale claims return 80.
 check_base_and_dependencies() (
-  local self="$1" body="$2" body_file="$3" dependencies dependency rc
+  local self="$1" body="$2" body_file="$3" dependencies dependency python rc
   shift 3
   local -a args=("$@") numbers=() dependency_files=()
   local i
   trap '/bin/rm -f -- "${dependency_files[@]}"' EXIT
-  if dependencies="$(timeout 120 python3 -I "${self%/*}/base_claims.py" "${args[@]}" --list-dependencies "$body_file" <<<"$body")"; then
+  python="$(claims_python "$self")"
+  if dependencies="$(timeout 120 "$python" -I "${self%/*}/base_claims.py" "${args[@]}" --list-dependencies "$body_file" <<<"$body")"; then
     rc=0
   else
     rc=$?
@@ -380,7 +387,7 @@ check_base_and_dependencies() (
       fetch_dependency_head "$dependency"
     done
   fi
-  if timeout 120 python3 -I "${self%/*}/base_claims.py" "${args[@]}" "$body_file" <<<"$body"; then
+  if timeout 120 "$python" -I "${self%/*}/base_claims.py" "${args[@]}" "$body_file" <<<"$body"; then
     rc=0
   else
     rc=$?

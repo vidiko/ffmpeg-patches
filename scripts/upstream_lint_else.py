@@ -5,12 +5,15 @@
 from __future__ import annotations
 
 import re
+import sys
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Sequence
+from itertools import islice
 
 COMMENT = re.compile(r"/\*(.*?)\*/|//([^\n]*)", re.DOTALL)
 COMMENTS = re.compile(rf"(?:\s*(?:{COMMENT.pattern}))+", re.DOTALL)
-COMMENT_CONDITION = re.compile(r"\s*if\s*(\(.*\))\s*(?:\{\s*)?", re.DOTALL)
+# The stars, slashes and exclamation marks around the text belong to the comment frame.
+COMMENT_CONDITION = re.compile(r"[\s*/!]*if\s*(\(.*\))[\s*]*(?:\{[\s*]*)?", re.DOTALL)
 NAME = r"[\w$]|[^\x00-\x7f\s]|\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}"
 # C tokens of text without line splices (C23 6.4); the first alternative that matches wins.
 # An unterminated comment or literal is one token to its end, as in clang.
@@ -109,14 +112,23 @@ class _Chains:
                 return
 
 
-def _tokens(text: str) -> tuple[str, ...]:
-    """Return the C tokens of text without line splices; comments and spaces only separate."""
-    matches = TOKEN.finditer(text)
-    return tuple(match[0] for match in matches if match.lastgroup not in ("comment", "space"))
+def _tokens(
+    text: str, start: int = 0, end: int = sys.maxsize, most: int | None = None
+) -> tuple[str, ...]:
+    """Return the C tokens of text[start:end] without line splices, up to most of them.
+
+    Comments and spaces only separate tokens.
+    """
+    matches = TOKEN.finditer(text, start, end)
+    words = (match[0] for match in matches if match.lastgroup not in ("comment", "space"))
+    return tuple(islice(words, most))
 
 
 def _named_conditions(logical: str, start: int) -> Iterator[tuple[int, str]]:
-    """Yield the end and the condition of each comment after start that holds just an if."""
+    """Yield the end and the condition of each comment after start that holds just an if.
+
+    Each comment is read on its own, and the run of comments ends at the first other text.
+    """
     run = COMMENTS.match(logical, start)
     for comment in COMMENT.finditer(logical, *run.span()) if run else ():
         named = COMMENT_CONDITION.fullmatch(comment[1] or comment[2] or "")
@@ -140,14 +152,19 @@ def repeated_conditions(
     chains = _Chains(code, conditionals)
     found = []
     for word in re.finditer(r"\belse\b", code):
-        named = list(_named_conditions(logical, word.end()))
+        named = [
+            (end, condition, _tokens(condition))
+            for end, condition in _named_conditions(logical, word.end())
+        ]
         if not named:
             continue
-        taken = {_tokens(logical[a:b]) for a, b in chains.taken(word.start())}
+        # One token more than the longest label tells a longer condition apart.
+        most = 1 + max(len(tokens) for _, _, tokens in named)
+        taken = {_tokens(logical, *span, most) for span in chains.taken(word.start())}
         line = bisect_right(lines, offsets[word.start()])
         found += [
             (line, bisect_right(lines, offsets[end - 1]), " ".join(condition.split()))
-            for end, condition in named
-            if _tokens(condition) in taken
+            for end, condition, tokens in named
+            if tokens in taken
         ]
     return found

@@ -318,6 +318,7 @@ import subprocess  # nosec B404 - explicit argv, process-group cleanup, bounded 
 import sys
 import tempfile
 import time
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -1021,7 +1022,7 @@ def _c_lex_lines(
     logical, offsets = _c_splice_lines(source)
     splices = _c_code_splices(logical, offsets) if reject_token_splices else set()
     code, spanning, prefixes = _c_mask_noncode(logical, splices)
-    directives: list[str] = []
+    directives: list[list[str]] = []
     directive_lines: list[int] = []
     continued = False
     offset = 0
@@ -1035,14 +1036,14 @@ def _c_lex_lines(
         if continued or starts:
             splices.difference_update(range(offset, end + 1))
             if not continued:
-                directives.append(code[index])
+                directives.append([code[index]])
                 if positions:
                     phys = offsets[offset]
                     line_num += source.count("\n", last_counted, phys)
                     directive_lines.append(line_num)
                     last_counted = phys
             elif positions:
-                directives[-1] += " " + code[index]
+                directives[-1].append(code[index])
             continued = index in spanning
             code[index] = " " * len(code[index])
         offset = end + 1
@@ -1052,7 +1053,8 @@ def _c_lex_lines(
     physical = list(re.sub(r"[^\r\n]", " ", source))
     for index in range(len(offsets)):
         physical[offsets[index]] = masked[index]
-    return "".join(physical).split("\n"), directives, directive_lines
+    texts = [" ".join(parts) for parts in directives]
+    return "".join(physical).split("\n"), texts, directive_lines
 
 
 def _code_lines(source: str) -> list[str]:
@@ -1089,8 +1091,9 @@ def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]
             previous = clean.strip()
     numbered = zip(starts, directives, strict=True)
     offsets = _c_splice_lines(source)[1]
+    ordered = sorted(added)
     for number, last, condition in repeated_conditions(source, "\n".join(code), numbered, offsets):
-        fresh = not added.isdisjoint(range(number, last + 1))
+        fresh = bisect_left(ordered, number) < bisect_right(ordered, last)
         findings += fresh
         label = "finding" if fresh else "pre-existing (untouched)"
         reports.append(

@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterator
 
 ELSE_COMMENT = re.compile(r"\belse[ \t]*(?:/\*(.*?)\*/|//([^\n]*))", re.DOTALL)
-COMMENT_CONDITION = re.compile(r"\s*if\s*(\(.*\))\s*\{?\s*", re.DOTALL)
+COMMENT_CONDITION = re.compile(r"\s*if\s*(\(.*\))\s*(?:\{\s*)?", re.DOTALL)
 LITERAL = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
 GAP = r"/\*.*?\*/|//[^\n]*|\s+|\\\r?\n"
 OPERATOR = r"<<=|>>=|\.\.\.|->|\+\+|--|<<|>>|&&|\|\||[-+*/%&|^<>=!]="

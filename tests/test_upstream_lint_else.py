@@ -129,6 +129,8 @@ class ElseCommentTest(unittest.TestCase):
             (f"if (x) {{\n#if F\n}} else {two[:-1]}#else\n}} {last[:-2]}#endif\n}}\n", 0),
             (f"{two}\n#  if F\nelse if (y) {{\n}}\n# endif\n{last}", 0),
             (f"if (y) {{\n}} else\n#ifdef F\n{two}\n#endif\n{last}", 0),
+            (f"#if F\n{two} else\n#endif\nif (y) {{\n}} {last}", 0),
+            (f"{two[:-1]}#if F\n}} {last}#endif\n", 0),
             (f"{two[:-1]}#if F\n#elif G\n#else\n#endif\n}} {last}", 1),
             (f"{two[:-1]}#define E 1\n}} {last}", 1),
         ):

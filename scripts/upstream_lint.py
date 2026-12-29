@@ -1092,8 +1092,12 @@ def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]
     numbered = zip(starts, directives, strict=True)
     offsets = _c_splice_lines(source)[1]
     ordered = sorted(added)
-    for number, last, condition in repeated_conditions(source, "\n".join(code), numbered, offsets):
-        fresh = bisect_left(ordered, number) < bisect_right(ordered, last)
+    for word, comment, condition in repeated_conditions(source, "\n".join(code), numbered, offsets):
+        number = word[0]
+        fresh = any(
+            bisect_left(ordered, first) < bisect_right(ordered, last)
+            for first, last in (word, comment)
+        )
         findings += fresh
         label = "finding" if fresh else "pre-existing (untouched)"
         reports.append(

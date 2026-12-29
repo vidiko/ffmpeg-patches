@@ -67,6 +67,20 @@ class ElseCommentTest(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self.count(source, {line}), expected)
 
+    def test_lines_between_the_else_and_the_comment_do_not_count(self) -> None:
+        """Only an added line of the else or of the repeated condition itself fails."""
+        between = "\n    /* new\n     * explanation */\n    // more\n"
+        for source, touched in (
+            (chain(f"{between}    /* if (x) */", "if (x)"), {3, 7}),
+            (chain(f"{between}    /* if\n(x) */", "if (x)"), {3, 7, 8}),
+            (chain(f"{between}    /* if (x) */", "if (x)").replace("else", "el\\\nse"), {3, 4, 8}),
+            (chain("/* if (x) */\n    /* new */", "if (x)"), {3}),
+        ):
+            last = source.count("\n") + 1
+            found = {line for line in range(1, last + 1) if self.count(source, {line})}
+            with self.subTest(source=source):
+                self.assertEqual(found, touched)
+
     def test_literals_are_compared_verbatim(self) -> None:
         """Slashes, spaces and escaped quotes inside a literal are part of the condition."""
         for taken, named, expected in (

@@ -34,6 +34,8 @@ CONDITIONAL = re.compile(r"\s*#\s*(if|el|endif)")
 # The walk ends here; branches further back are not compared.
 MAX_CHAIN = 64
 
+Lines = tuple[int, int]
+
 
 def _partners(code: str, pair: str) -> dict[int, int]:
     """Map the offset of each closing bracket to that of the bracket it closes."""
@@ -126,8 +128,8 @@ def _tokens(
     return tuple(islice(words, most))
 
 
-def _named_conditions(logical: str, start: int) -> Iterator[tuple[int, str]]:
-    """Yield the end and the condition of each comment after start that holds just an if.
+def _named_conditions(logical: str, start: int) -> Iterator[tuple[tuple[int, int], str]]:
+    """Yield the span and the condition of each comment after start that holds just an if.
 
     Each comment is read on its own, and the run of comments ends at the first other text.
     """
@@ -135,14 +137,15 @@ def _named_conditions(logical: str, start: int) -> Iterator[tuple[int, str]]:
     for comment in COMMENT.finditer(logical, *run.span()) if run else ():
         named = COMMENT_CONDITION.fullmatch(FRAME.sub("\n", comment[1] or comment[2] or ""))
         if named:
-            yield comment.end(), named[1]
+            yield comment.span(), named[1]
 
 
 def repeated_conditions(
     source: str, code: str, directives: Iterable[tuple[int, str]], offsets: Sequence[int]
-) -> list[tuple[int, int, str]]:
-    """Return first line, last line and condition of each else comment naming a taken branch.
+) -> list[tuple[Lines, Lines, str]]:
+    """Return the else, the comment and the condition of each comment naming a taken branch.
 
+    The else and the comment are given as their first and last line, counted from 1.
     code is source with comments, literals and directives blanked at equal offsets.
     directives holds the first line, counted from 0, and the text without line splices of each.
     offsets maps each character left after the removal of line splices to its place in source.
@@ -152,21 +155,25 @@ def repeated_conditions(
     conditionals = [(bisect_left(offsets, lines[line]), kind[1]) for line, kind in kinds if kind]
     logical, code = ("".join(text[offset] for offset in offsets) for text in (source, code))
     chains = _Chains(code, conditionals)
+
+    def physical(span: tuple[int, int]) -> Lines:
+        first, last = (bisect_right(lines, offsets[place]) for place in (span[0], span[1] - 1))
+        return first, last
+
     found = []
     for word in re.finditer(r"\belse\b", code):
         named = [
-            (end, condition, _tokens(condition))
-            for end, condition in _named_conditions(logical, word.end())
+            (span, condition, _tokens(condition))
+            for span, condition in _named_conditions(logical, word.end())
         ]
         if not named:
             continue
         # One token more than the longest label tells a longer condition apart.
         most = 1 + max(len(tokens) for _, _, tokens in named)
         taken = {_tokens(logical, *span, most) for span in chains.taken(word.start())}
-        line = bisect_right(lines, offsets[word.start()])
         found += [
-            (line, bisect_right(lines, offsets[end - 1]), " ".join(condition.split()))
-            for end, condition, tokens in named
+            (physical(word.span()), physical(span), " ".join(condition.split()))
+            for span, condition, tokens in named
             if tokens in taken
         ]
     return found

@@ -28,9 +28,13 @@ class ElseCommentTest(unittest.TestCase):
 
     def count(self, source: str, added: set[int] | None = None) -> int:
         """Return how often the else comment rule fails, by default with every line added."""
-        lines = added or set(range(1, source.count("\n") + 2))
+        lines = set(range(1, source.count("\n") + 2)) if added is None else added
         reports = upstream_lint._file_rules(PATH, source, lines)[1]
         return sum("finding: " in line and "else comment" in line for line in reports)
+
+    def test_no_added_line_is_no_failure(self) -> None:
+        """An empty set of added lines means that nothing was added."""
+        self.assertEqual(self.count(chain(f"/* if ({CHANGED}) */"), set()), 0)
 
     def test_repeated_condition_fails(self) -> None:
         """The comment as it stood in libx264.c fails with its line and condition."""

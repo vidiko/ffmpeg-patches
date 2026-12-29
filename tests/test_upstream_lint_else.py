@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import time
 import unittest
 
 from scripts import upstream_lint, upstream_lint_else
@@ -95,6 +96,22 @@ class ElseCommentTest(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(self.count(source), 1)
 
+    def test_every_comment_after_the_else_counts(self) -> None:
+        """The label may stand on its own line, after other comments or before them."""
+        for comment, expected in (
+            ("\n    /* if (x) */", 1),
+            ("\n\n    // if (x)\n   ", 1),
+            ("/* c */ /* if (x) */", 1),
+            ("// c\n    /* if (x) */", 1),
+            ("/* if (x) */ /* c */", 1),
+            ("/* if (x) */ // if (x)\n", 2),
+            ("/* c */ /* if (y) */", 0),
+            ("// /* c\n    /* if (x) */", 1),
+            ("{ /* if (x) */ }", 0),
+        ):
+            with self.subTest(comment=comment):
+                self.assertEqual(self.count(chain(comment, "if (x)")), expected)
+
     def test_every_branch_of_the_chain_counts(self) -> None:
         """The first and the middle condition are both taken before the last else."""
         head = "    if (f(x) == 1) {\n        g();\n    } "
@@ -182,6 +199,13 @@ class ElseCommentTest(unittest.TestCase):
             ("a.5", ("a", ".5")),
             ("a+++++b", ("a", "++", "++", "+", "b")),
             ("a/**/b//c", ("a", "b")),
+            # clang -dump-raw-tokens ends each unterminated token at the end of the text.
+            ("a /* b", ("a",)),
+            ("don't  x)", ("don", "'t  x)")),
+            (r'q "a\"b) c', ("q", r'"a\"b) c')),
+            # C23 6.4.8 allows a digit or an ASCII letter after the separator, nothing else.
+            (r"1'\u00e9)", ("1", r"'\u00e9)")),
+            ("1'\u00e9)", ("1", "'\u00e9)")),
         ):
             with self.subTest(text=text):
                 self.assertEqual(upstream_lint_else._tokens(text), expected)
@@ -216,6 +240,35 @@ class ElseCommentTest(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assertEqual(self.count(source), expected)
+
+    def test_conditionals_with_the_same_depth_are_told_apart(self) -> None:
+        """A body may close and reopen no conditional that began outside it."""
+        for inside, expected in (
+            ("#if G\n#if H\n#else\n#endif\n#endif\n#if I\n#endif\n", 1),
+            ("#endif\n#if G\n", 0),
+            ("#else\n", 0),
+        ):
+            with self.subTest(inside=inside):
+                source = f"#if F\nif (x) {{\n{inside}}} else /* if (x) */ {{\n}}\n#endif\n"
+                self.assertEqual(self.count(source), expected)
+        stray = "#endif\n#else\nif (x) {\n} else /* if (x) */ {\n}\n"
+        self.assertEqual(self.count(stray), 1)
+
+    def test_long_files_take_linear_time(self) -> None:
+        """Each input took over ten seconds when a part of it was read once per match."""
+        body = "if (x) {\n#if F\n#endif\n"
+        last = "} else /* if (x) */ {\n"
+        for name, source, expected in (
+            ("chains", f"{body}{last}}}\n" * 12000, 12000),
+            ("nesting", body * 12000 + f"{last}}}\n" * 12000, 12000),
+            ("closing braces", last * 12000 + "}" * 12000, 0),
+            ("quotes", chain("/* if (" + '\\"' * 40000 + ") */", "if (x)"), 0),
+            ("comments", chain("// if (" + "/* " * 60000 + ")\n", "if (x)"), 0),
+        ):
+            with self.subTest(name=name):
+                start = time.process_time()
+                self.assertEqual(self.count(source), expected)
+                self.assertLess(time.process_time() - start, 5)
 
     def test_comment_inside_the_condition_does_not_hide_it(self) -> None:
         """The condition is compared without the comments it carries."""

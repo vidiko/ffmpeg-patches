@@ -5,18 +5,20 @@
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Sequence
 
-ELSE_COMMENT = re.compile(r"\belse[ \t]*(?:/\*(.*?)\*/|//([^\n]*))", re.DOTALL)
+COMMENT = re.compile(r"/\*(.*?)\*/|//([^\n]*)", re.DOTALL)
+COMMENTS = re.compile(rf"(?:\s*(?:{COMMENT.pattern}))+", re.DOTALL)
 COMMENT_CONDITION = re.compile(r"\s*if\s*(\(.*\))\s*(?:\{\s*)?", re.DOTALL)
 NAME = r"[\w$]|[^\x00-\x7f\s]|\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}"
 # C tokens of text without line splices (C23 6.4); the first alternative that matches wins.
+# An unterminated comment or literal is one token to its end, as in clang.
 TOKENS = {
-    "comment": r"/\*.*?\*/|//[^\n]*",
+    "comment": r"/\*.*?(?:\*/|\Z)|//[^\n]*",
     "space": r"\s+",
-    "literal": r"""(?:u8|[uUL])?(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')""",
-    "number": rf"\.?[0-9](?:[eEpP][+-]|'\w|\.|{NAME})*",
+    "literal": r"""(?:u8|[uUL])?(?:"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)""",
+    "number": rf"\.?[0-9](?:[eEpP][+-]|'[0-9A-Za-z_]|\.|{NAME})*",
     "word": f"(?:{NAME})+",
     "operator": r"%:%:|<<=|>>=|\.\.\.|->|\+\+|--|<<|>>|&&|\|\||##|::"
     r"|<:|:>|<%|%>|%:|[-+*/%&|^<>=!]=",
@@ -28,17 +30,16 @@ CONDITIONAL = re.compile(r"\s*#\s*(if|el|endif)")
 MAX_CHAIN = 64
 
 
-def _opening(code: str, end: int, pair: str) -> int:
-    """Return the offset of the bracket that code[end] closes, or -1."""
-    depth = 0
-    for position in range(end, -1, -1):
-        if code[position] == pair[1]:
-            depth += 1
-        elif code[position] == pair[0]:
-            depth -= 1
-            if depth == 0:
-                return position
-    return -1
+def _partners(code: str, pair: str) -> dict[int, int]:
+    """Map the offset of each closing bracket to that of the bracket it closes."""
+    opened: list[int] = []
+    partners = {}
+    for match in re.finditer(f"[{re.escape(pair)}]", code):
+        if match[0] == pair[0]:
+            opened.append(match.start())
+        elif opened:
+            partners[match.start()] = opened.pop()
+    return partners
 
 
 def _last_code(code: str, end: int) -> int:
@@ -56,59 +57,71 @@ def _word_before(code: str, end: int, word: str) -> int:
     return match.start() if match else -1
 
 
-def _conditionals(
-    source: str, directives: Iterable[tuple[int, str]], offsets: Sequence[int]
-) -> list[tuple[int, str]]:
-    """Return the logical line offset and the kind of each preprocessor conditional."""
-    lines = [0, *(match.end() for match in re.finditer("\n", source))]
-    kinds = ((line, CONDITIONAL.match(text)) for line, text in directives)
-    return [(bisect_left(offsets, lines[line]), kind[1]) for line, kind in kinds if kind]
+class _Chains:
+    """The brackets and preprocessor conditionals of one file, each read once."""
 
+    def __init__(self, code: str, conditionals: Sequence[tuple[int, str]]) -> None:
+        """Index code, whose conditionals hold a logical line offset and a kind each."""
+        self.code = code
+        self.braces = _partners(code, "{}")
+        self.parens = _partners(code, "()")
+        self.conditionals = [offset for offset, _ in conditionals]
+        # The number of the conditional that began the part around each gap between two
+        # conditionals; two places have the same number when they share that part.
+        self.parts = [0]
+        around = [0]
+        for number, (_, kind) in enumerate(conditionals, 1):
+            if kind != "if":
+                around.pop()
+            if kind != "endif" or not around:
+                around.append(number)
+            self.parts.append(around[-1])
 
-def _between(conditionals: list[tuple[int, str]], start: int, end: int) -> list[str]:
-    """Return the kinds of the conditionals from start up to end."""
-    return [kind for offset, kind in conditionals if start <= offset < end]
+    def _adjacent(self, start: int, end: int) -> bool:
+        """Report whether no preprocessor conditional lies from start up to end."""
+        return bisect_left(self.conditionals, start) == bisect_left(self.conditionals, end)
 
+    def _same_part(self, start: int, end: int) -> bool:
+        """Report whether every conditional from start up to end opens and ends there."""
+        first, last = (bisect_left(self.conditionals, place) for place in (start, end))
+        return self.parts[first] == self.parts[last]
 
-def _is_whole(kinds: list[str]) -> bool:
-    """Report whether every preprocessor conditional in a body opens and ends there."""
-    depth = 0
-    for kind in kinds:
-        depth += {"if": 1, "el": 0, "endif": -1}[kind]
-        if depth < 0 or (depth == 0 and kind == "el"):
-            return False
-    return depth == 0
+    def taken(self, start: int) -> Iterator[tuple[int, int]]:
+        """Yield the condition spans of the braced branches before the else at start.
 
-
-def _taken_conditions(
-    code: str, conditionals: list[tuple[int, str]], start: int
-) -> Iterator[tuple[int, int]]:
-    """Yield the condition spans of the braced branches before the else at start.
-
-    The walk ends at a branch that a preprocessor conditional may take out of the chain.
-    """
-    for _ in range(MAX_CHAIN):
-        brace = _last_code(code, start)
-        if brace < 0 or code[brace] != "}" or _between(conditionals, brace, start):
-            return
-        body = _opening(code, brace, "{}")
-        close = _last_code(code, body) if body >= 0 else -1
-        if close < 0 or code[close] != ")" or not _is_whole(_between(conditionals, close, brace)):
-            return
-        first = _opening(code, close, "()")
-        head = _word_before(code, first, "if") if first >= 0 else -1
-        if head < 0:
-            return
-        yield first, close + 1
-        start = _word_before(code, head, "else")
-        if start < 0 or _between(conditionals, start, head):
-            return
+        The walk ends at a branch that a preprocessor conditional may take out of the chain.
+        """
+        for _ in range(MAX_CHAIN):
+            brace = _last_code(self.code, start)
+            body = self.braces.get(brace, -1)
+            if body < 0 or not self._adjacent(brace, start):
+                return
+            close = _last_code(self.code, body)
+            first = self.parens.get(close, -1)
+            if first < 0 or not self._same_part(close, brace):
+                return
+            head = _word_before(self.code, first, "if")
+            if head < 0:
+                return
+            yield first, close + 1
+            start = _word_before(self.code, head, "else")
+            if start < 0 or not self._adjacent(start, head):
+                return
 
 
 def _tokens(text: str) -> tuple[str, ...]:
     """Return the C tokens of text without line splices; comments and spaces only separate."""
     matches = TOKEN.finditer(text)
     return tuple(match[0] for match in matches if match.lastgroup not in ("comment", "space"))
+
+
+def _named_conditions(logical: str, start: int) -> Iterator[tuple[int, str]]:
+    """Yield the end and the condition of each comment after start that holds just an if."""
+    run = COMMENTS.match(logical, start)
+    for comment in COMMENT.finditer(logical, *run.span()) if run else ():
+        named = COMMENT_CONDITION.fullmatch(comment[1] or comment[2] or "")
+        if named:
+            yield comment.end(), named[1]
 
 
 def repeated_conditions(
@@ -120,20 +133,21 @@ def repeated_conditions(
     directives holds the first line, counted from 0, and the text without line splices of each.
     offsets maps each character left after the removal of line splices to its place in source.
     """
-    conditionals = _conditionals(source, directives, offsets)
+    lines = [0, *(match.end() for match in re.finditer("\n", source))]
+    kinds = ((line, CONDITIONAL.match(text)) for line, text in directives)
+    conditionals = [(bisect_left(offsets, lines[line]), kind[1]) for line, kind in kinds if kind]
     logical, code = ("".join(text[offset] for offset in offsets) for text in (source, code))
+    chains = _Chains(code, conditionals)
     found = []
     for word in re.finditer(r"\belse\b", code):
-        match = ELSE_COMMENT.match(logical, word.start())
-        if match is None:
+        named = list(_named_conditions(logical, word.end()))
+        if not named:
             continue
-        named = COMMENT_CONDITION.fullmatch(match[1] if match[1] is not None else match[2])
-        if named is None:
-            continue
-        spans = _taken_conditions(code, conditionals, match.start())
-        taken = {_tokens(logical[a:b]) for a, b in spans}
-        if _tokens(named[1]) in taken:
-            line = source.count("\n", 0, offsets[match.start()]) + 1
-            last = source.count("\n", 0, offsets[match.end() - 1]) + 1
-            found.append((line, last, " ".join(named[1].split())))
+        taken = {_tokens(logical[a:b]) for a, b in chains.taken(word.start())}
+        line = bisect_right(lines, offsets[word.start()])
+        found += [
+            (line, bisect_right(lines, offsets[end - 1]), " ".join(condition.split()))
+            for end, condition in named
+            if _tokens(condition) in taken
+        ]
     return found

@@ -433,7 +433,7 @@ C_NONCODE = re.compile(
     r'/\*.*?(?:\*/|\Z)|//[^\n]*|"(?:\\.|[^"\\\n])*(?:"|\\?\Z|(?=\n))'
     r"|\'(?:\\.|[^\'\\\n])*(?:\'|\\?\Z|(?=\n))"
     # Numbers match so that a digit separator opens no literal.
-    r"|(?<![\w$])\.?[0-9](?:[eEpP][+-]|\'\w|[\w$.])*",
+    r"|(?<![\w$])\.?[0-9](?:[eEpP][+-]|\'[0-9A-Za-z_]|[\w$.])*",
     re.DOTALL | re.MULTILINE,
 )
 FIX_MESSAGE = re.compile(

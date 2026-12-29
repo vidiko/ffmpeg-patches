@@ -70,6 +70,7 @@ LINK_USE = re.compile(r"\[([^\[\]]*)\](?:\(<?([^()\s<>]*)>?(?:\s+\"[^\"]*\")?\)|
 LINK_DEFINITION = re.compile(r" {0,3}\[([^\[\]]+)\]:\s*<?([^\s<>]+)")
 PULL_TARGET = re.compile(r"(?:(.*)/)?(?:pulls?|issues)/([0-9]{1,18})(?![0-9])")
 MARKS = re.compile(r"[`*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
+QUOTE = re.compile(r"(?: {0,3}> ?)*")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HISTORY_WORDS = re.compile(r"\b(previous|prior|earlier|former|old)\b", re.IGNORECASE)
 # A dependency or a head is old when only words of these lists follow the history word.
@@ -668,10 +669,34 @@ def _link_label(label: str) -> str:
     return " ".join(label.split()).casefold()
 
 
+def _strip_quote(line: str, depth: int | None) -> tuple[str, int]:
+    """Drop up to depth block quote marks (all of them for None) and count the dropped ones."""
+    marks = QUOTE if depth is None else re.compile(rf"(?: {{0,3}}> ?){{0,{depth}}}")
+    prefix = marks.match(line)
+    end = prefix.end() if prefix is not None else 0
+    return line[end:], line.count(">", 0, end)
+
+
+def _unfenced_lines(text: str) -> Iterator[str]:
+    """Yield lines outside fences, quoted lines included and without their quote marks."""
+    fence: tuple[str, int] | None = None
+    depth = 0
+    for line in text.splitlines():
+        content, marks = _strip_quote(line, depth if fence else None)
+        if fence is not None and marks < depth:
+            # The quote that held the fence has ended, and the fence with it.
+            fence = None
+            content, marks = _strip_quote(line, None)
+        depth = marks
+        fence, skipped = _step_fence(content, fence)
+        if not skipped:
+            yield content
+
+
 def _link_definitions(text: str) -> dict[str, str]:
-    """Return the target of each link label the claim lines define; the first one wins."""
+    """Return the target of each defined link label, quoted ones included; the first one wins."""
     definitions: dict[str, str] = {}
-    for line in _claim_lines(text):
+    for line in _unfenced_lines(text):
         definition = LINK_DEFINITION.match(line)
         if definition is not None:
             definitions.setdefault(_link_label(definition.group(1)), definition.group(2))

@@ -2266,6 +2266,10 @@ class BaseClaimsTest(unittest.TestCase):
             f"Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: {repo}/pulls/34",
             f"Depends on [#12][] (head aaaaaaa)\n\n[#12]: {repo}/pulls/34",
             f"Depends on [#12] (head aaaaaaa)\n\n[#12]: <{repo}/pulls/34>",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> > [dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> ```\n> x\n> ```\n> [dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> ```\n> x\n\n> [dep]: ../pulls/34",
         ):
             self.assert_link_case(text, "links to #34", f"{repo}/pulls/1")
 
@@ -2306,6 +2310,11 @@ class BaseClaimsTest(unittest.TestCase):
             f"Depends on [#12]({repo}/issues/12) (head aaaaaaa)",
             "Depends on [#12](../pulls/12) (head aaaaaaa)",
             f"Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: {repo}/pulls/12",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/12",
+            "> [dep]: ../pulls/12\n\nDepends on [#12][dep] (head aaaaaaa)\n\n[dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> ```\n> [dep]: ../pulls/34\n> ```",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> ```\n> > [dep]: ../pulls/34\n> ```",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n```\n> [dep]: ../pulls/34\n```",
             "Depends on [#12][dep] (head aaaaaaa)",
             f"Depends on #12 (head [aaaaaaa]({repo}/commit/aaaaaaa))",
             f"Depends on #12 (head aaaaaaa), see [#14]({repo}/pulls/34) for benchmarks.",

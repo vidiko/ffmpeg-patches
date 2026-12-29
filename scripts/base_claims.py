@@ -14,9 +14,11 @@ Dependency lists pair each reference with its own head; an ambiguous lone
 trailing head is rejected. Only members that name a head count toward the limit.
 A linked reference with a head is rejected when its link opens another pull than
 the number it shows, or the same number outside the repository of the pull JSON.
+So is one whose label has several targets anywhere in the text, even in a fence.
 Known limits: a head on another line than its reference, a head after a plain "at",
 a head with other words between marker and hex, and a pull of another repository
-(owner/repo#N) are not read; nor is a link with brackets in its text or target.
+(owner/repo#N) are not read; nor is a link with brackets in its text or target,
+a title not in double quotes, or spaces around its target.
 Without html_url in the pull JSON, or for a link such as ../pulls/N, only the
 number of a link is compared, not its repository.
 """
@@ -67,10 +69,10 @@ CLAUSE_BREAK = re.compile(r"[;,|()]|\.\s")
 LINK = re.compile(r"\[([^\[\]]*)\](?:\([^()\s]*(?:\s+\"[^\"]*\")?\)|\[[^\[\]\s]*\])")
 # A link in use: its text, then an inline target, a definition label, or nothing (a shortcut).
 LINK_USE = re.compile(r"\[([^\[\]]*)\](?:\(<?([^()\s<>]*)>?(?:\s+\"[^\"]*\")?\)|\[([^\[\]]*)\])?")
-LINK_DEFINITION = re.compile(r" {0,3}\[([^\[\]]+)\]:\s*<?([^\s<>]+)")
+# Every line that may define a label, in a quote, list or fence too.
+LINK_DEFINITION = re.compile(r"^[ \t>*+\-0-9.)]*\[([^\[\]]+)\]:[\s>]*<?([^\s<>]+)", re.MULTILINE)
 PULL_TARGET = re.compile(r"(?:(.*)/)?(?:pulls?|issues)/([0-9]{1,18})(?![0-9])")
 MARKS = re.compile(r"[`*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
-QUOTE = re.compile(r"(?: {0,3}> ?)*")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HISTORY_WORDS = re.compile(r"\b(previous|prior|earlier|former|old)\b", re.IGNORECASE)
 # A dependency or a head is old when only words of these lists follow the history word.
@@ -669,38 +671,17 @@ def _link_label(label: str) -> str:
     return " ".join(label.split()).casefold()
 
 
-def _strip_quote(line: str, depth: int | None) -> tuple[str, int]:
-    """Drop up to depth block quote marks (all of them for None) and count the dropped ones."""
-    marks = QUOTE if depth is None else re.compile(rf"(?: {{0,3}}> ?){{0,{depth}}}")
-    prefix = marks.match(line)
-    end = prefix.end() if prefix is not None else 0
-    return line[end:], line.count(">", 0, end)
-
-
-def _unfenced_lines(text: str) -> Iterator[str]:
-    """Yield lines outside fences, quoted lines included and without their quote marks."""
-    fence: tuple[str, int] | None = None
-    depth = 0
-    for line in text.splitlines():
-        content, marks = _strip_quote(line, depth if fence else None)
-        if fence is not None and marks < depth:
-            # The quote that held the fence has ended, and the fence with it.
-            fence = None
-            content, marks = _strip_quote(line, None)
-        depth = marks
-        fence, skipped = _step_fence(content, fence)
-        if not skipped:
-            yield content
-
-
 def _link_definitions(text: str) -> dict[str, str]:
-    """Return the target of each defined link label, quoted ones included; the first one wins."""
-    definitions: dict[str, str] = {}
-    for line in _unfenced_lines(text):
-        definition = LINK_DEFINITION.match(line)
-        if definition is not None:
-            definitions.setdefault(_link_label(definition.group(1)), definition.group(2))
-    return definitions
+    """Return the target of each link label; one with several targets opens no single pull."""
+    targets: dict[str, list[str]] = {}
+    for definition in LINK_DEFINITION.finditer(text):
+        targets.setdefault(_link_label(definition.group(1)), []).append(definition.group(2))
+    return {
+        label: found[0]
+        if len(set(found)) == 1
+        else f"pulls/0 ([{label}] has {len(set(found))} targets)"
+        for label, found in targets.items()
+    }
 
 
 def _plain_line(line: str, definitions: dict[str, str]) -> str:

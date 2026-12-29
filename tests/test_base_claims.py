@@ -2268,10 +2268,27 @@ class BaseClaimsTest(unittest.TestCase):
             f"Depends on [#12] (head aaaaaaa)\n\n[#12]: <{repo}/pulls/34>",
             "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/34",
             "Depends on [#12][dep] (head aaaaaaa)\n\n> > [dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> ```\n> x\n> ```\n> [dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> ```\n> x\n\n> [dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n>\t[dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> - [dep]: ../pulls/34",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]:\n> ../pulls/34",
         ):
             self.assert_link_case(text, "links to #34", f"{repo}/pulls/1")
+
+    def test_dependency_link_label_with_two_targets_is_refused(self) -> None:
+        """Which definition counts depends on its surroundings, so differing ones are refused."""
+        for first, second in ((12, 34), (34, 12)):
+            for quoted in (
+                f"> [dep]: ../pulls/{first}",
+                f"> text\n> [dep]: ../pulls/{first}",
+                f"> [dep]: ../pulls/{first} more words",
+                f"> <!--\n> [dep]: ../pulls/{first}\n> -->",
+                f"> - ```\n>   [dep]: ../pulls/{first}\n>   ```",
+                f"text\n[dep]: ../pulls/{first}",
+            ):
+                text = (
+                    f"Depends on [#12][dep] (head aaaaaaa)\n\n{quoted}\n\n[dep]: ../pulls/{second}"
+                )
+                self.assert_link_case(text, "[dep] has 2 targets", None)
 
     def test_dependency_link_over_two_members_is_refused(self) -> None:
         """One link opens one pull, so a second pull with its own head in it is refused."""
@@ -2311,10 +2328,8 @@ class BaseClaimsTest(unittest.TestCase):
             "Depends on [#12](../pulls/12) (head aaaaaaa)",
             f"Depends on [#12][dep] (head aaaaaaa)\n\n[dep]: {repo}/pulls/12",
             "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/12",
-            "> [dep]: ../pulls/12\n\nDepends on [#12][dep] (head aaaaaaa)\n\n[dep]: ../pulls/34",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> ```\n> [dep]: ../pulls/34\n> ```",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n> ```\n> > [dep]: ../pulls/34\n> ```",
-            "Depends on [#12][dep] (head aaaaaaa)\n\n```\n> [dep]: ../pulls/34\n```",
+            "Depends on [#12][dep] (head aaaaaaa)\n\n> [dep]: ../pulls/12\n\n[dep]: ../pulls/12",
+            "Depends on #12 (head aaaaaaa), see [a][n].\n\n[n]: ../pulls/3\n\n> [n]: ../pulls/4",
             "Depends on [#12][dep] (head aaaaaaa)",
             f"Depends on #12 (head [aaaaaaa]({repo}/commit/aaaaaaa))",
             f"Depends on #12 (head aaaaaaa), see [#14]({repo}/pulls/34) for benchmarks.",

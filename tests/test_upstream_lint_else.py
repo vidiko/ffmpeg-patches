@@ -111,11 +111,30 @@ class ElseCommentTest(unittest.TestCase):
             ("/** if (x) */", 1),
             ("/*\n     * if (x) {\n     */", 1),
             ("/// if (x)\n", 1),
+            ("/*! if (x) */", 1),
+            ("//! if (x)\n", 1),
+            ("/* !if (x) */", 0),
+            ("// ! if (x)\n", 0),
+            ("/*! !if (x) */", 0),
+            ("/*\n     * !if (x)\n     */", 0),
             ("/* if (*x) */", 0),
             ("/* if (x) && *y */", 0),
         ):
             with self.subTest(comment=comment):
                 self.assertEqual(self.count(chain(comment, "if (x)")), expected)
+
+    def test_frame_stars_are_no_part_of_a_wrapped_condition(self) -> None:
+        """A star before a blank frames the line; one right before a name is an operator."""
+        framed = "/*\n     * if (x &&\n     *     y)\n     */"
+        for comment, taken, expected in (
+            (framed, "x && y", 1),
+            (framed, "x && *y", 0),
+            ("/* if (x &&\n     **\n     * y) */", "x && y", 1),
+            ("/* if (x &&\n     *y) */", "x && *y", 1),
+            ("/* if (x &&\n     *y) */", "x && y", 0),
+        ):
+            with self.subTest(comment=comment, taken=taken):
+                self.assertEqual(self.count(chain(comment, f"if ({taken})")), expected)
 
     def test_every_branch_of_the_chain_counts(self) -> None:
         """The first and the middle condition are both taken before the last else."""
@@ -260,7 +279,7 @@ class ElseCommentTest(unittest.TestCase):
         self.assertEqual(self.count(stray), 1)
 
     def test_long_files_take_linear_time(self) -> None:
-        """No input makes a part of the file be read again for every match."""
+        """Many repeats of one construct do not make the time grow with their square."""
         body = "if (x) {\n#if F\n#endif\n"
         last = "} else /* if (x) */ {\n"
         for name, source, expected in (
@@ -270,6 +289,7 @@ class ElseCommentTest(unittest.TestCase):
             ("labels", chain("\n" + "// if (x)\n" * 60000, "if (x)"), 0),
             ("directive", "#define A /*\n" + " * text\n" * 300000 + " */\n", 0),
             ("conditions", "if (({ " * 2000 + "x" + f" }})) {{\n{last}}}" * 2000, 0),
+            ("frame", chain("/*" + "*" * 200000 + "\n" + "*" * 200000 + "x */", "if (x)"), 0),
             ("quotes", chain("/* if (" + '\\"' * 40000 + ") */", "if (x)"), 0),
             ("comments", chain("// if (" + "/* " * 60000 + ")\n", "if (x)"), 0),
         ):

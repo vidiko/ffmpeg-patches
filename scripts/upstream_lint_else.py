@@ -12,8 +12,10 @@ from itertools import islice
 
 COMMENT = re.compile(r"/\*(.*?)\*/|//([^\n]*)", re.DOTALL)
 COMMENTS = re.compile(rf"(?:\s*(?:{COMMENT.pattern}))+", re.DOTALL)
-# The stars, slashes and exclamation marks around the text belong to the comment frame.
-COMMENT_CONDITION = re.compile(r"[\s*/!]*if\s*(\(.*\))[\s*]*(?:\{[\s*]*)?", re.DOTALL)
+# Stars belong to the comment frame, as do slashes and an exclamation mark at its opening.
+COMMENT_CONDITION = re.compile(r"[*/]*+!?+[\s*]*+if\s*(\(.*\))[\s*]*(?:\{[\s*]*)?", re.DOTALL)
+# The star that starts a further line of a block comment, also part of the frame.
+FRAME = re.compile(r"\n[^\S\n]*\*+(?=\s|\Z)")
 NAME = r"[\w$]|[^\x00-\x7f\s]|\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}"
 # C tokens of text without line splices (C23 6.4); the first alternative that matches wins.
 # An unterminated comment or literal is one token to its end, as in clang.
@@ -131,7 +133,7 @@ def _named_conditions(logical: str, start: int) -> Iterator[tuple[int, str]]:
     """
     run = COMMENTS.match(logical, start)
     for comment in COMMENT.finditer(logical, *run.span()) if run else ():
-        named = COMMENT_CONDITION.fullmatch(comment[1] or comment[2] or "")
+        named = COMMENT_CONDITION.fullmatch(FRAME.sub("\n", comment[1] or comment[2] or ""))
         if named:
             yield comment.end(), named[1]
 

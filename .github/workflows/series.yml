@@ -107,7 +107,7 @@ jobs:
       # three days, so this step fails when a lock header has no such cutoff.
       - name: Check the release cutoff of the lock files
         if: github.event.pull_request.draft != true
-        uses: plurano/horistes/actions/lock-cutoff@3abb8d5f819850c32cff1da0fc0a03c2c00203d2 # feat/lock-cutoff-preset
+        uses: plurano/horistes/actions/lock-cutoff@b32d8de2a71ed488d9da33795a71d48dfde69747 # v0.2.0
       # numpy: requirements-dev.in pins CIEDE2000 arithmetic for scripts/tonemap_parity.py (ADR-0002).
       # PyYAML: requirements-dev.in pins YAML support for lefthook.yml and workflow tests.
       - name: Install the pinned development tools

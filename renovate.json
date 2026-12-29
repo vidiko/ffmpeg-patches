@@ -5,7 +5,8 @@
   ],
   "pip-compile": {
     "managerFilePatterns": [
-      "/(^|/)requirements-dev\\.txt$/"
+      "/(^|/)requirements-dev\\.txt$/",
+      "/^docs/requirements\\.txt$/"
     ]
   },
   "customManagers": [
@@ -32,11 +33,11 @@
       ],
       "currentValueTemplate": "main",
       "depNameTemplate": "praetor",
-      "packageNameTemplate": "https://github.com/cordanaLLM/praetor",
+      "packageNameTemplate": "https://github.com/tekmora/praetor",
       "datasourceTemplate": "git-refs"
     },
     {
-      "currentValueTemplate": "HEAD",
+      "currentValueTemplate": "main",
       "customType": "regex",
       "datasourceTemplate": "git-refs",
       "depNameTemplate": "praetor-workflow-engine-pin",
@@ -48,7 +49,7 @@
         "(?m)^[\\t ]*(PRAETOR_COMMIT)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-f]{40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$",
         "(?m)^[\\t ]*(PRAETOR_REF)[\\t ]*[:=][\\t ]*[\"']?(?<currentDigest>[0-9a-fA-F]{7,40})[\"']?[\\t ]*(#[^\\r\\n]*)?\\r?$"
       ],
-      "packageNameTemplate": "https://github.com/cordanaLLM/praetor"
+      "packageNameTemplate": "https://github.com/tekmora/praetor"
     }
   ],
   "packageRules": [
@@ -66,6 +67,8 @@
         "pip_requirements"
       ],
       "matchFileNames": [
+        "docs/requirements.in",
+        "docs/requirements.txt",
         "requirements-dev.in",
         "requirements-dev.txt"
       ],
@@ -84,7 +87,7 @@
         "git-refs"
       ],
       "matchPackageNames": [
-        "https://github.com/cordanaLLM/praetor"
+        "https://github.com/tekmora/praetor"
       ],
       "minimumReleaseAge": null
     },

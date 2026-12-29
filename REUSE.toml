@@ -52,6 +52,20 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2000-2026 the FFmpeg developers", "2003 Daniel Moreno", "2010 Baptiste Coudurier", "2012 Loren Merritt", "2026 Lusoris"]
 SPDX-License-Identifier = "LGPL-2.1-or-later AND GPL-2.0-or-later"
 
+# Fonts of the documentation site: subsets of the upstream releases, as each
+# vendor.json records, with the unchanged licence texts.
+[[annotations]]
+path = ["docs/assets/fonts/inter/*.woff2", "docs/assets/fonts/inter/LICENSE.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2016 The Inter Project Authors (https://github.com/rsms/inter)"
+SPDX-License-Identifier = "OFL-1.1"
+
+[[annotations]]
+path = ["docs/assets/fonts/jetbrains-mono/*.woff2", "docs/assets/fonts/jetbrains-mono/OFL.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)"
+SPDX-License-Identifier = "OFL-1.1"
+
 # The register skills' LICENSE files are the MIT texts of their upstreams,
 # installed byte for byte by Praetor. REUSE does not lint files named LICENSE,
 # so they need no table here.

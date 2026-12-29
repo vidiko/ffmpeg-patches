@@ -7,7 +7,7 @@ repository:
   default_branch: main
   visibility: public
   description: "Shared FFmpeg fix patch series for the VMAFx and Pelorus projects, tracked against FFmpeg master and sent upstream"
-  homepage: ""
+  homepage: "https://vidiko.github.io/ffmpeg-patches/"
   topics: []
 # Pinned by hand: auto-detection reads the README-only seed as template-seed.
 # Re-adopt with the patch-series archetype once cordanaLLM/praetor#1110 lands.

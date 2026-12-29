@@ -6,11 +6,16 @@ from __future__ import annotations
 
 import unittest
 
-from scripts import upstream_lint
+from scripts import upstream_lint, upstream_lint_else
 
 PATH = "libavcodec/libx264.c"
 CHANGED = "info->type == AV_VIDEO_HINT_TYPE_CHANGED"
 CONSTANT = "info->type == AV_VIDEO_HINT_TYPE_CONSTANT"
+NUMBERS = "0 1.5 .5 1. 1e5 1e+5 1E-5 0x1p+3 0X1P-3 1.5f 10ull 1'000 0xff'ff 1..2 9a$b"
+OPERATORS = (
+    "[ ] ( ) { } . -> ++ -- & * + - ~ ! / % << >> < > <= >= == != ^ | && || ? : :: ; ... "
+    "= *= /= %= += -= <<= >>= &= ^= |= , # ## <: :> <% %> %: %:%:"
+)
 
 
 def chain(comment: str, first: str = f"if ({CHANGED})") -> str:
@@ -104,7 +109,7 @@ class ElseCommentTest(unittest.TestCase):
                 self.assertEqual(self.count(source), 1)
 
     def test_operators_are_compared_as_tokens(self) -> None:
-        """White space separates operators, and a spliced line is only white space."""
+        """White space separates operators; line splices go before the tokens are read."""
         for taken, named, expected in (
             ("x + ++y", "x++ + y", 0),
             ("x - -y", "x --y", 0),
@@ -114,11 +119,51 @@ class ElseCommentTest(unittest.TestCase):
             ("sizeof x", "sizeofx", 0),
             ("x == \\\n  1", "x == 1", 1),
             ("x == 1", "x == \\\n  1", 1),
-            ('s("a\\\nb")', 's("ab")', 0),
+            ('s("a\\\nb")', 's("ab")', 1),
+            ("sizeof\\\nx", "sizeof x", 0),
+            ("sizeof\\\nx", "sizeofx", 1),
+            ("sizeof\\\r\nx", "sizeofx", 1),
+            ("a &\\\n& b", "a && b", 1),
+            ("a &\\\n& b", "a & &b", 0),
+            ("L'a' == x", "L 'a' == x", 0),
+            ('f(u8"x")', 'f(u8 "x")', 0),
+            ("L\\\n'a' == x", "L'a' == x", 1),
         ):
             with self.subTest(taken=taken, named=named):
                 source = chain(f"/* if ({named}) */", f"if ({taken})")
                 self.assertEqual(self.count(source), expected)
+
+    def test_each_kind_of_token_is_read_whole(self) -> None:
+        """Every literal prefix, number form and operator is one token, never two."""
+        prefixes = ("", "u8", "u", "U", "L")
+        literals = [f"{p}{body}" for p in prefixes for body in ("'a'", '"a b"', r"'\''", r'"\\"')]
+        words = ["x", "_a1", "sizeof", "u8x", "a$b", "\u00e9t", r"\u00e9t", r"a\U0001F600"]
+        for text in (*literals, *words, *NUMBERS.split(), *OPERATORS.split()):
+            with self.subTest(text=text):
+                self.assertEqual(upstream_lint_else._tokens(f" {text} "), (text,))
+
+    def test_neighbouring_tokens_split_at_the_longest_match(self) -> None:
+        """Without a space the longest token is taken first, as in C."""
+        for text, expected in (
+            ("LL'a'", ("LL", "'a'")),
+            ("0xe+1", ("0xe+1",)),
+            ("0xf+1", ("0xf", "+", "1")),
+            ("a.5", ("a", ".5")),
+            ("a+++++b", ("a", "++", "++", "+", "b")),
+            ("a/**/b//c", ("a", "b")),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(upstream_lint_else._tokens(text), expected)
+
+    def test_splices_keep_the_physical_lines(self) -> None:
+        """A splice before or inside the else comment does not move the reported lines."""
+        source = chain("/* if (\\\nx) */", "if (x\\\n)")
+        self.assertEqual([self.count(source, {line}) for line in (3, 4, 5, 6)], [0, 1, 1, 0])
+        reports = upstream_lint._file_rules(PATH, source, {4})[1]
+        self.assertTrue(any(line.startswith(f"finding: {PATH}:4: else ") for line in reports))
+        spliced = chain("/* if (x) */", "if (x)").replace("else", "el\\\nse")
+        self.assertEqual([self.count(spliced, {line}) for line in (2, 3, 4, 5)], [0, 1, 1, 0])
+        self.assertEqual(self.count("\\\\\n\n" + chain("/* if (x) */", "if (x)")), 1)
 
     def test_branches_of_different_configurations_are_no_chain(self) -> None:
         """A branch that a preprocessor conditional may take away is not compared."""

@@ -5,14 +5,23 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from bisect import bisect_left
+from collections.abc import Iterable, Iterator, Sequence
 
 ELSE_COMMENT = re.compile(r"\belse[ \t]*(?:/\*(.*?)\*/|//([^\n]*))", re.DOTALL)
 COMMENT_CONDITION = re.compile(r"\s*if\s*(\(.*\))\s*(?:\{\s*)?", re.DOTALL)
-LITERAL = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
-GAP = r"/\*.*?\*/|//[^\n]*|\s+|\\\r?\n"
-OPERATOR = r"<<=|>>=|\.\.\.|->|\+\+|--|<<|>>|&&|\|\||[-+*/%&|^<>=!]="
-TOKEN = re.compile(rf"{GAP}|({LITERAL}|\w+|{OPERATOR}|.)", re.DOTALL)
+# C tokens of text without line splices (C23 6.4); the first alternative that matches wins.
+TOKENS = {
+    "comment": r"/\*.*?\*/|//[^\n]*",
+    "space": r"\s+",
+    "literal": r"""(?:u8|[uUL])?(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')""",
+    "number": r"\.?[0-9](?:[eEpP][+-]|'\w|[\w$.])*",
+    "word": r"(?:[\w$]|\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8})+",
+    "operator": r"%:%:|<<=|>>=|\.\.\.|->|\+\+|--|<<|>>|&&|\|\||##|::"
+    r"|<:|:>|<%|%>|%:|[-+*/%&|^<>=!]=",
+    "other": r".",
+}
+TOKEN = re.compile("|".join(f"(?P<{kind}>{text})" for kind, text in TOKENS.items()), re.DOTALL)
 CONDITIONAL = re.compile(r"\s*#\s*(if|el|endif)")
 # The walk ends here; branches further back are not compared.
 MAX_CHAIN = 64
@@ -46,11 +55,13 @@ def _word_before(code: str, end: int, word: str) -> int:
     return match.start() if match else -1
 
 
-def _conditionals(source: str, directives: Iterable[tuple[int, str]]) -> list[tuple[int, str]]:
-    """Return the line offset and the kind of each preprocessor conditional."""
-    offsets = [0, *(match.end() for match in re.finditer("\n", source))]
+def _conditionals(
+    source: str, directives: Iterable[tuple[int, str]], offsets: Sequence[int]
+) -> list[tuple[int, str]]:
+    """Return the logical line offset and the kind of each preprocessor conditional."""
+    lines = [0, *(match.end() for match in re.finditer("\n", source))]
     kinds = ((line, CONDITIONAL.match(text)) for line, text in directives)
-    return [(offsets[line], kind[1]) for line, kind in kinds if kind]
+    return [(bisect_left(offsets, lines[line]), kind[1]) for line, kind in kinds if kind]
 
 
 def _between(conditionals: list[tuple[int, str]], start: int, end: int) -> list[str]:
@@ -94,31 +105,34 @@ def _taken_conditions(
 
 
 def _tokens(text: str) -> tuple[str, ...]:
-    """Return the C tokens; two spellings may differ in comments, spaces and spliced lines."""
-    return tuple(match[1] for match in TOKEN.finditer(text) if match[1])
+    """Return the C tokens of text without line splices; comments and spaces only separate."""
+    matches = TOKEN.finditer(text)
+    return tuple(match[0] for match in matches if match.lastgroup not in ("comment", "space"))
 
 
 def repeated_conditions(
-    source: str, code: str, directives: Iterable[tuple[int, str]]
+    source: str, code: str, directives: Iterable[tuple[int, str]], offsets: Sequence[int]
 ) -> list[tuple[int, int, str]]:
     """Return first line, last line and condition of each else comment naming a taken branch.
 
     code is source with comments, literals and directives blanked at equal offsets.
     directives holds the first line, counted from 0, and the text without line splices of each.
+    offsets maps each character left after the removal of line splices to its place in source.
     """
-    conditionals = _conditionals(source, directives)
+    conditionals = _conditionals(source, directives, offsets)
+    logical, code = ("".join(text[offset] for offset in offsets) for text in (source, code))
     found = []
     for word in re.finditer(r"\belse\b", code):
-        match = ELSE_COMMENT.match(source, word.start())
+        match = ELSE_COMMENT.match(logical, word.start())
         if match is None:
             continue
         named = COMMENT_CONDITION.fullmatch(match[1] if match[1] is not None else match[2])
         if named is None:
             continue
         spans = _taken_conditions(code, conditionals, match.start())
-        taken = {_tokens(source[a:b]) for a, b in spans}
+        taken = {_tokens(logical[a:b]) for a, b in spans}
         if _tokens(named[1]) in taken:
-            line = source.count("\n", 0, match.start()) + 1
-            last = line + match[0].count("\n")
+            line = source.count("\n", 0, offsets[match.start()]) + 1
+            last = source.count("\n", 0, offsets[match.end() - 1]) + 1
             found.append((line, last, " ".join(named[1].split())))
     return found

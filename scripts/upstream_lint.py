@@ -1086,7 +1086,8 @@ def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]
         if clean.strip():
             previous = clean.strip()
     numbered = zip(starts, directives, strict=True)
-    for number, last, condition in repeated_conditions(source, "\n".join(code), numbered):
+    offsets = _c_splice_lines(source)[1]
+    for number, last, condition in repeated_conditions(source, "\n".join(code), numbered, offsets):
         fresh = not added.isdisjoint(range(number, last + 1))
         findings += fresh
         label = "finding" if fresh else "pre-existing (untouched)"

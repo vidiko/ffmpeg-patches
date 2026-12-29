@@ -432,8 +432,8 @@ C_NONCODE = re.compile(
     # A literal ends at its line, so the apostrophe of "#error don't" hides no later code.
     r'/\*.*?(?:\*/|\Z)|//[^\n]*|"(?:\\.|[^"\\\n])*(?:"|\\?\Z|(?=\n))'
     r"|\'(?:\\.|[^\'\\\n])*(?:\'|\\?\Z|(?=\n))"
-    # A number with a digit separator matches so that its apostrophe opens no literal.
-    r"|(?<![\w$.])\.?[0-9](?:[eEpP][+-]|[\w$.])*\'\w(?:[eEpP][+-]|\'\w|[\w$.])*",
+    # Numbers match so that a digit separator opens no literal.
+    r"|(?<![\w$])\.?[0-9](?:[eEpP][+-]|\'\w|[\w$.])*",
     re.DOTALL | re.MULTILINE,
 )
 FIX_MESSAGE = re.compile(

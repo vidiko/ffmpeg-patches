@@ -161,7 +161,14 @@ class ElseCommentTest(unittest.TestCase):
         """The apostrophe of 1'000 hides neither the condition nor the code after it."""
         self.assertEqual(self.count(chain("/* if (x == 1'000) */", "if (x == 1'000)")), 1)
         self.assertEqual(self.count(chain("/* if (x == 1'001) */", "if (x == 1'000)")), 0)
-        for body in ("0xff'ff + '}'", "1'000'000 + '}'", ".5e+1'0 + '}'", "u8'}'", "f(L'}', x1)"):
+        for body in (
+            "0xff'ff + '}'",
+            "1'000'000 + '}'",
+            ".5e+1'0 + '}'",
+            "u8'}'",
+            "f(L'}', x1)",
+            "g(0 ...1'0, '}')",
+        ):
             with self.subTest(body=body):
                 source = chain("/* if (x) */", "if (x)").replace("f(1)", body)
                 self.assertEqual(self.count(source), 1)

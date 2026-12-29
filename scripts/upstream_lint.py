@@ -16,7 +16,9 @@ Brace detection deliberately covers only single-line function declarations and
 single-line control headers followed by a standalone brace. Comments, literals,
 preprocessor directives, multiline signatures and ambiguous constructs are not
 interpreted as declarations. Untouched whitespace violations in changed C/header
-files are listed as pre-existing, without failing. This is a mechanical subset,
+files are listed as pre-existing, without failing. An `else /* if (x) */` comment
+that names a condition an earlier braced branch of the same chain already took is
+judged the same way. This is a mechanical subset,
 not a replacement for upstream review or the remaining developer.texi rules.
 
 The fate-deps step checks lavfi video FATE registrations for LAVFI_INDEV and
@@ -329,6 +331,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 
 from scripts import series
 from scripts.process_group import kill_process_group  # noqa: E402
+from scripts.upstream_lint_else import repeated_conditions  # noqa: E402
 from scripts.upstream_lint_fate_drop import drop_tests as _fate_drop_tests  # noqa: E402
 from scripts.upstream_lint_fate_drop import findings as _fate_drop_findings  # noqa: E402
 from scripts.upstream_lint_fate_refs import fate_functions as _fate_functions  # noqa: E402
@@ -1081,6 +1084,13 @@ def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]
                 reports.append(f"pre-existing (untouched): {path}:{number}: {rule}")
         if clean.strip():
             previous = clean.strip()
+    for number, last, condition in repeated_conditions(source, "\n".join(code)):
+        fresh = not added.isdisjoint(range(number, last + 1))
+        findings += fresh
+        label = "finding" if fresh else "pre-existing (untouched)"
+        reports.append(
+            f"{label}: {path}:{number}: else comment repeats the condition of its if: {condition}"
+        )
     return findings, reports
 
 

@@ -1,0 +1,160 @@
+# SPDX-FileCopyrightText: 2026 Lusoris
+# SPDX-License-Identifier: EUPL-1.2
+"""Replay the else comment of FFmpeg's libx264.c that named the wrong hint type."""
+
+from __future__ import annotations
+
+import unittest
+
+from scripts import upstream_lint
+
+PATH = "libavcodec/libx264.c"
+CHANGED = "info->type == AV_VIDEO_HINT_TYPE_CHANGED"
+CONSTANT = "info->type == AV_VIDEO_HINT_TYPE_CONSTANT"
+
+
+def chain(comment: str, first: str = f"if ({CHANGED})") -> str:
+    """Return the two branches of setup_mb_info() with a chosen else comment."""
+    return f"    {first} {{\n        a = f(1);\n    }} else {comment} {{\n        a = 0;\n    }}\n"
+
+
+class ElseCommentTest(unittest.TestCase):
+    """An else comment may not name a condition its chain already took."""
+
+    def count(self, source: str, added: set[int] | None = None) -> int:
+        """Return how often the else comment rule fails, by default with every line added."""
+        lines = added or set(range(1, source.count("\n") + 2))
+        reports = upstream_lint._file_rules(PATH, source, lines)[1]
+        return sum("finding: " in line and "else comment" in line for line in reports)
+
+    def test_repeated_condition_fails(self) -> None:
+        """The comment as it stood in libx264.c fails with its line and condition."""
+        source = chain(f"/* if ({CHANGED}) */")
+        count, reports = upstream_lint._file_rules(PATH, source, {3})
+        self.assertEqual(count, 1)
+        self.assertEqual(
+            reports,
+            [
+                f"finding: {PATH}:3: else comment repeats the condition of its if: ({CHANGED})",
+            ],
+        )
+
+    def test_corrected_comment_passes(self) -> None:
+        """The comment that names the remaining type passes."""
+        self.assertEqual(self.count(chain(f"/* if ({CONSTANT}) */")), 0)
+
+    def test_untouched_comment_is_listed_only(self) -> None:
+        """An inherited comment is reported without failing."""
+        count, reports = upstream_lint._file_rules(PATH, chain(f"/* if ({CHANGED}) */"), {2})
+        self.assertEqual(count, 0)
+        self.assertEqual(len(reports), 1)
+        self.assertTrue(reports[0].startswith(f"pre-existing (untouched): {PATH}:3: "))
+
+    def test_any_added_line_of_the_comment_fails(self) -> None:
+        """A comment over two lines fails when either is added, not for the lines around it."""
+        source = chain("/* if (info->type ==\n        AV_VIDEO_HINT_TYPE_CHANGED) */")
+        for line, expected in ((2, 0), (3, 1), (4, 1), (5, 0)):
+            with self.subTest(line=line):
+                self.assertEqual(self.count(source, {line}), expected)
+
+    def test_literals_are_compared_verbatim(self) -> None:
+        """Slashes, spaces and escaped quotes inside a literal are part of the condition."""
+        for taken, named, expected in (
+            ('s(u, "http://a", 0)', 's(u, "http://b", 0)', 0),
+            ('s(u, "http://a", 0)', 's(u,"http://a",0)', 1),
+            ('s(a, "a b")', 's(a, "ab")', 0),
+            ("c == ' '", "c == ''", 0),
+            (r's(a, "\"//x")', r's(a, "\"//y")', 0),
+        ):
+            with self.subTest(taken=taken, named=named):
+                source = chain(f"/* if ({named}) */", f"if ({taken})")
+                self.assertEqual(self.count(source), expected)
+
+    def test_else_inside_a_string_does_not_hide_the_next(self) -> None:
+        """A string that opens a comment after else leaves the real comment visible."""
+        source = '    p("else /*");\n' + chain("/* if (x) */", "if (x)")
+        self.assertEqual(self.count(source), 1)
+
+    def test_spelling_variants_fail(self) -> None:
+        """Spacing, a tight comment, a line comment and a split comment do not hide it."""
+        for source in (
+            chain("/*if (info->type==AV_VIDEO_HINT_TYPE_CHANGED)*/"),
+            chain(f"/* if ({CHANGED}) {{ */"),
+            chain("/* if (info->type ==\n              AV_VIDEO_HINT_TYPE_CHANGED) */"),
+            f"    if ({CHANGED}) {{\n    }} else // if ({CHANGED})\n        a = 0;\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.count(source), 1)
+
+    def test_every_branch_of_the_chain_counts(self) -> None:
+        """The first and the middle condition are both taken before the last else."""
+        head = "    if (f(x) == 1) {\n        g();\n    } "
+        for named, expected in (("f(x) == 1", 1), ("x == 2", 1), ("x == 3", 0)):
+            with self.subTest(named=named):
+                tail = chain(f"/* if ({named}) */", "else if (x == 2)").lstrip()
+                self.assertEqual(self.count(head + tail), expected)
+
+    def test_text_between_else_and_if_does_not_end_the_chain(self) -> None:
+        """A long comment, blank lines or a directive keep the first branch in the chain."""
+        for gap in (f"/* {'long ' * 20}*/\n    ", "// two\n    // lines\n    ", "\n#endif\n" * 12):
+            source = (
+                f"    if (a) {{\n    }} else {gap}if (b) {{\n    }} else /* if (a) */ {{\n    }}\n"
+            )
+            with self.subTest(gap=gap):
+                self.assertEqual(self.count(source), 1)
+
+    def test_comment_inside_the_condition_does_not_hide_it(self) -> None:
+        """The condition is compared without the comments it carries."""
+        for taken in ("if (x /* set */)", "if (x // set\n        )"):
+            with self.subTest(taken=taken):
+                self.assertEqual(self.count(chain("/* if (x) */", taken)), 1)
+
+    def test_other_chains_do_not_count(self) -> None:
+        """An inner chain, an earlier chain and a loop have their own conditions."""
+        for source in (
+            "    if (y) {\n        if (x) {\n        }\n    } else /* if (x) */ {\n    }\n",
+            "    if (x) {\n    }\n    if (y) {\n    } else /* if (x) */ {\n    }\n",
+            chain("/* if (x) */", "while (x)"),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.count(source), 0)
+
+    def test_text_that_is_no_chain_passes(self) -> None:
+        """Prose, strings, comments, directives and broken code give no finding."""
+        for source in (
+            chain("/* not changed */"),
+            chain("/* if the type changed */", "if (the type changed)"),
+            f'    s = "if (x) {{ }} else /* if (x) */";\n    /* {CHANGED} */\n',
+            "#if X\n#else /* if (X) */\n#endif\n",
+            "    if (x)\n        g();\n    else /* if (x) */\n        h();\n",
+            "    if (x) {\n    }\n    if (y)\n        g();\n    else /* if (x) */\n        h();\n",
+            "    if (x) {\n    } /* else // if (x)\n    */\n",
+            "} else /* if (x) */ {\n",
+            "if (x) {\n} else if (y) do {\n} else /* if (x) */ {\n}\n",
+            "    foreach_if (x) {\n    } else /* if (x) */ {\n    }\n",
+            ") {} else /* if (x) */ {\n",
+            "else /* if (x) */\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.count(source), 0)
+
+    def test_braces_in_literals_do_not_shift_the_match(self) -> None:
+        """A brace inside a string or a comment is not a branch boundary."""
+        source = '    if (x) {\n        p("}"); /* } */\n    } else /* if (x) */ {\n    }\n'
+        self.assertEqual(self.count(source), 1)
+
+    def test_long_chain_stops_at_the_bound(self) -> None:
+        """Conditions beyond the chain bound are not read, the ones inside are."""
+        links = "".join(f"else if (x == {n}) {{\n}} " for n in range(1, 64))
+        for first, expected in (
+            ("if (x == 0) {\n} ", 1),
+            ("if (x == 0) {\n} else if (y) {\n} ", 0),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    self.count(f"{first}{links}else /* if (x == 0) */ {{\n}}\n"), expected
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

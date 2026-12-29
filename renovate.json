@@ -1,7 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "github>plurano/horistes"
+    "github>plurano/horistes",
+    "github>plurano/horistes:lock-cutoff"
   ],
   "pip-compile": {
     "managerFilePatterns": [

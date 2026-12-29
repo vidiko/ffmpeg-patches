@@ -30,7 +30,7 @@ Job elapsed time starts at the workflow's first step in CI, before checkout and 
 The same budget applies on a developer host and in the workflow, so a loaded host can fail it while the workflow would pass.
 The unit run reports the ten slowest scheduled class or singleton tasks (all tasks for smaller runs), their durations and shares of summed suite time, plus the sum and suite count; summed parallel suite time differs from wall time. It then reports the test count, unit wall time and aggregate result, including skips and other result counts.
 
-Pins live in `requirements-dev.in`; after editing it, recompile from the repository root with `uv pip compile --universal --generate-hashes --python-version=3.12 requirements-dev.in --output-file=requirements-dev.txt`.
+Pins live in `requirements-dev.in`; after editing it, recompile from the repository root with `uv pip compile --universal --generate-hashes --python-version=3.12 --exclude-newer=P3D requirements-dev.in --output-file=requirements-dev.txt`.
 
 Run the mutable-default check directly with `python3 scripts/lint_mutable_defaults.py`
 or through `make lint-mutable-defaults`. Its Pylint pin in `requirements-dev.in`

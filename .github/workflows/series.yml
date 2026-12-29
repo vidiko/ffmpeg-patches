@@ -102,6 +102,12 @@ jobs:
       - name: Mark the end of "checkout and Python"
         if: github.event.pull_request.draft != true
         run: echo "$(date +%s) checkout and Python" >> "$SERIES_SETUP_MARKS"
+      # The shared preset lets a lock refresh skip the release age wait. That
+      # holds only while every lock command leaves out releases younger than
+      # three days, so this step fails when a lock header has no such cutoff.
+      - name: Check the release cutoff of the lock files
+        if: github.event.pull_request.draft != true
+        uses: plurano/horistes/actions/lock-cutoff@3abb8d5f819850c32cff1da0fc0a03c2c00203d2 # feat/lock-cutoff-preset
       # numpy: requirements-dev.in pins CIEDE2000 arithmetic for scripts/tonemap_parity.py (ADR-0002).
       # PyYAML: requirements-dev.in pins YAML support for lefthook.yml and workflow tests.
       - name: Install the pinned development tools

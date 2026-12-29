@@ -95,13 +95,45 @@ class ElseCommentTest(unittest.TestCase):
                 self.assertEqual(self.count(head + tail), expected)
 
     def test_text_between_else_and_if_does_not_end_the_chain(self) -> None:
-        """A long comment, blank lines or a directive keep the first branch in the chain."""
-        for gap in (f"/* {'long ' * 20}*/\n    ", "// two\n    // lines\n    ", "\n#endif\n" * 12):
+        """A long comment or line comments keep the first branch in the chain."""
+        for gap in (f"/* {'long ' * 20}*/\n    ", "// two\n    // lines\n    "):
             source = (
                 f"    if (a) {{\n    }} else {gap}if (b) {{\n    }} else /* if (a) */ {{\n    }}\n"
             )
             with self.subTest(gap=gap):
                 self.assertEqual(self.count(source), 1)
+
+    def test_operators_are_compared_as_tokens(self) -> None:
+        """White space separates operators, and a spliced line is only white space."""
+        for taken, named, expected in (
+            ("x + ++y", "x++ + y", 0),
+            ("x - -y", "x --y", 0),
+            ("a & &b", "a && b", 0),
+            ("x+ ++y", "x + ++y", 1),
+            ("x+++y", "x++ + y", 1),
+            ("sizeof x", "sizeofx", 0),
+            ("x == \\\n  1", "x == 1", 1),
+            ("x == 1", "x == \\\n  1", 1),
+            ('s("a\\\nb")', 's("ab")', 0),
+        ):
+            with self.subTest(taken=taken, named=named):
+                source = chain(f"/* if ({named}) */", f"if ({taken})")
+                self.assertEqual(self.count(source), expected)
+
+    def test_branches_of_different_configurations_are_no_chain(self) -> None:
+        """A branch that a preprocessor conditional may take away is not compared."""
+        last = "else /* if (x == 2) */ {\n}\n"
+        two = "if (x == 2) {\n}"
+        for source, expected in (
+            (f"if (x) {{\n}}\n#if F\nelse {two}\n#else\n{last}#endif\n", 0),
+            (f"if (x) {{\n#if F\n}} else {two[:-1]}#else\n}} {last[:-2]}#endif\n}}\n", 0),
+            (f"{two}\n#  if F\nelse if (y) {{\n}}\n# endif\n{last}", 0),
+            (f"if (y) {{\n}} else\n#ifdef F\n{two}\n#endif\n{last}", 0),
+            (f"{two[:-1]}#if F\n#elif G\n#else\n#endif\n}} {last}", 1),
+            (f"{two[:-1]}#define E 1\n}} {last}", 1),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.count(source), expected)
 
     def test_comment_inside_the_condition_does_not_hide_it(self) -> None:
         """The condition is compared without the comments it carries."""

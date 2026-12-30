@@ -337,14 +337,15 @@ index 65546425d65f6c3ffc71e9ffe7ad88c5a8e72453..186303eeed8bec14485e2698fe7837d8
  extern const char *ff_source_neighbor_cl;
  extern const char *ff_source_nlmeans_cl;
 diff --git a/libavfilter/tests/.gitignore b/libavfilter/tests/.gitignore
-index 9899b1bf50c7faf4f4a9353ae0d5ca2bfa47b88c..d83d388e058b270a6bb3aacacdb7c142ab8ee0e2 100644
+index 9899b1bf50c7faf4f4a9353ae0d5ca2bfa47b88c..b33a00991ec5852531520340fe4482cc162f7a42 100644
 --- a/libavfilter/tests/.gitignore
 +++ b/libavfilter/tests/.gitignore
-@@ -12,3 +12,4 @@
+@@ -11,4 +11,5 @@
+ /filtfmts
  /formats
  /hqdn3d_vulkan
- /integral
 +/tonemap_opencl
+ /integral
 diff --git a/libavfilter/tests/tonemap_opencl.c b/libavfilter/tests/tonemap_opencl.c
 new file mode 100644
 index 0000000000000000000000000000000000000000..d331b0d769e11962c023353cae7d1016b0ac8f8e

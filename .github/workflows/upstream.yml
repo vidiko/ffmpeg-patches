@@ -70,8 +70,8 @@ jobs:
   links:
     name: upstream overlap scan
     runs-on: ubuntu-26.04
-    # One SCAN_BUDGET_SECONDS budget plus 10 minutes, including 5 for recorded.
-    timeout-minutes: 40
+    # One SCAN_BUDGET_SECONDS budget plus 35 minutes, including 30 for recorded.
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,7 +79,7 @@ jobs:
       - uses: ./.github/actions/setup-python
       - name: Check that every own open pull request is recorded
         id: recorded
-        timeout-minutes: 5
+        timeout-minutes: 30
         env:
           FFMPEG_FORGEJO_LOGIN: ${{ vars.FFMPEG_FORGEJO_LOGIN }}
         run: python3 scripts/upstream_conflicts.py --unrecorded

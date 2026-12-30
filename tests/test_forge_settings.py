@@ -110,7 +110,7 @@ class ForgeSettingsTestCase(unittest.TestCase):
         overrides = unittest.mock.patch.dict(os.environ)
         overrides.start()
         self.addCleanup(overrides.stop)
-        for name in ("HOST", "REPO", "BOT_REVIEWER", "LOGIN"):
+        for name in ("HOST", "REPO", "BOT_REVIEWER", "LOGIN", "PULL_PAGE"):
             os.environ.pop(f"FFMPEG_FORGEJO_{name}", None)
 
 
@@ -178,15 +178,14 @@ class ForgeSettingsPositiveTest(ForgeSettingsTestCase):
         """Fairy unanswered thread queries use the configured login."""
         calls = []
 
-        def fake_paginated(path: str, **kwargs: object) -> list[dict]:
+        def fake_get(path: str) -> dict | list:
             """Record discovery paths without network access."""
             calls.append(path)
-            return []
+            return {"max_response_items": 50} if path.endswith("/settings/api") else []
 
         with (
             unittest.mock.patch.dict(os.environ, {"FFMPEG_FORGEJO_LOGIN": "other_user"}),
-            unittest.mock.patch.object(fairy_unanswered, "paginated", side_effect=fake_paginated),
-            unittest.mock.patch.object(fairy_unanswered, "discover_page_size", return_value=50),
+            unittest.mock.patch.object(fairy_unanswered, "get", side_effect=fake_get),
             unittest.mock.patch.object(
                 fairy_unanswered, "discover_threads", wraps=fairy_unanswered.discover_threads
             ) as discovery,
@@ -195,8 +194,10 @@ class ForgeSettingsPositiveTest(ForgeSettingsTestCase):
         ):
             self.assertEqual(fairy_unanswered.main([]), 0)
             discovery.assert_called_once_with("other_user")
-            self.assertIn("/pulls?state=open&poster=other_user", calls)
-            self.assertIn("/issues?type=issues&state=open&created_by=other_user", calls)
+            self.assertIn("/pulls?state=open&poster=other_user&limit=10&page=1", calls)
+            self.assertIn(
+                "/issues?type=issues&state=open&created_by=other_user&limit=50&page=1", calls
+            )
 
     def test_dynamic_repo_attribute(self) -> None:
         """The dynamic REPO attribute and Fairy API use the configured repository."""
@@ -211,12 +212,13 @@ class ForgeSettingsPositiveTest(ForgeSettingsTestCase):
                 )
 
     def test_fixture_settings_isolation_and_restore(self) -> None:
-        """Default fixtures clear four overrides and restore them during cleanup."""
+        """Default fixtures clear five overrides and restore them during cleanup."""
         overrides = {
             "FFMPEG_FORGEJO_HOST": "https://fixture.forge",
             "FFMPEG_FORGEJO_REPO": "fixture/project",
             "FFMPEG_FORGEJO_BOT_REVIEWER": "FixtureBot",
             "FFMPEG_FORGEJO_LOGIN": "fixture_user",
+            "FFMPEG_FORGEJO_PULL_PAGE": "7",
         }
         with unittest.mock.patch.dict(os.environ, overrides):
             case = ForgeSettingsPositiveTest("test_defaults")

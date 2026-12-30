@@ -21,7 +21,8 @@ jobs:
   conflicts:
     name: upstream pull requests (conflicts on code.ffmpeg.org)
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # Two reads of 50 pulls with every page retried at its 60 s limit, plus setup.
+    timeout-minutes: 30
     env:
       FFMPEG_FORGEJO_HOST: ${{ vars.FFMPEG_FORGEJO_HOST || 'https://code.ffmpeg.org' }}
       FFMPEG_FORGEJO_REPO: ${{ vars.FFMPEG_FORGEJO_REPO || 'FFmpeg/FFmpeg' }}

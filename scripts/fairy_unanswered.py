@@ -6,12 +6,16 @@ show as owed; a rerun clears it.
 """
 
 import datetime
+import http.client
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from typing import Any
 
 try:
     import forge_settings
@@ -20,7 +24,9 @@ except ModuleNotFoundError:
     from scripts import forge_settings, series
 
 PAGE_CACHE = {}
-REQUEST_TIMEOUT_S = 30
+REQUEST_TIMEOUT_S = 60
+PULL_LIST_MAX = 200
+PULL_RETRY_PAUSE_S = 10
 
 
 def api_url():
@@ -89,19 +95,83 @@ def get(path):
         return json.load(r, object_pairs_hook=series.refuse_duplicates)
 
 
-class IncompleteListing(RuntimeError):
-    """Report a page limit reached before an empty page."""
+def pull_page_size() -> int:
+    """Return the configured pull list page size, capped by the forge limit."""
+    return min(forge_settings.pull_page(), discover_page_size())
 
 
-class _Listing(list):
-    """Keep the nonempty page count when the server returns short pages."""
+def max_pull_pages(page_size: int) -> int:
+    """Return the pages that PULL_LIST_MAX pulls fill plus the final empty page."""
+    return (PULL_LIST_MAX + page_size - 1) // page_size + 1
 
-    nonempty_pages: int
+
+def _read_pull_page(path: str) -> list:
+    """Read one pull list page and try once more after a pause; a second failure raises."""
+    try:
+        batch = get(path)
+    except (OSError, http.client.HTTPException) as error:
+        if isinstance(error, urllib.error.HTTPError):
+            error.close()
+        print(
+            f"warning: pull list page not read ({error}); "
+            f"one more try in {PULL_RETRY_PAUSE_S} s: {path}",
+            file=sys.stderr,
+        )
+        time.sleep(PULL_RETRY_PAUSE_S)
+        batch = get(path)
+    if not isinstance(batch, list):
+        raise ValueError(f"expected a list from {path}")
+    return batch
 
 
-def paginated(path, max_pages=1000, older="entries", *, until_empty: bool = False):
-    """Stop at a short page by default or require an empty page within the limit."""
-    result = _Listing() if until_empty else []
+def _read_pull_pages(login: str, page_size: int) -> list[list]:
+    """Read pull list pages of login until an empty page and return the nonempty ones."""
+    max_pages = max_pull_pages(page_size)
+    path = f"/pulls?state=open&poster={urllib.parse.quote(login, safe='')}"
+    pages: list[list] = []
+    while len(pages) < max_pages:
+        batch = _read_pull_page(f"{path}&limit={page_size}&page={len(pages) + 1}")
+        if not batch:
+            return pages
+        pages.append(batch)
+    raise RuntimeError(
+        f"incomplete pull listing: {path} returned no empty page in {max_pages} pages"
+    )
+
+
+def _compared_fields(rows: list, fields_of: Callable[[Any], tuple]) -> frozenset[tuple]:
+    """Return the compared fields of every row and refuse a repeated pull number."""
+    compared = {}
+    for row in rows:
+        fields = fields_of(row)
+        if fields[0] in compared:
+            raise RuntimeError(f"duplicate pull number in listing: {fields[0]}")
+        compared[fields[0]] = fields
+    return frozenset(compared.values())
+
+
+def read_open_pulls(login: str, fields_of: Callable[[Any], tuple]) -> list:
+    """Return the open pulls of login; a listing of a full page or more is read twice.
+
+    fields_of validates one row and returns its compared fields, number first.
+    A pull that closes between two pages moves another one out of the read, so
+    reads that differ raise.
+    """
+    page_size = pull_page_size()
+    pages = _read_pull_pages(login, page_size)
+    rows = [row for page in pages for row in page]
+    compared = _compared_fields(rows, fields_of)
+    if len(pages) <= 1 and len(rows) < page_size:
+        return rows
+    rows = [row for page in _read_pull_pages(login, page_size) for row in page]
+    if _compared_fields(rows, fields_of) != compared:
+        raise RuntimeError("pull listing changed during the read; rerun the scan")
+    return rows
+
+
+def paginated(path, max_pages=1000, older="entries"):
+    """Read pages until a short page; warn when max_pages full pages end the read."""
+    result = []
     page_size = discover_page_size()
     separator = "&" if "?" in path else "?"
     for page in range(1, max_pages + 1):
@@ -109,13 +179,8 @@ def paginated(path, max_pages=1000, older="entries", *, until_empty: bool = Fals
         if not isinstance(batch, list):
             raise ValueError(f"expected a list from {path}")
         result.extend(batch)
-        if until_empty and not batch:
-            result.nonempty_pages = page - 1
+        if len(batch) < page_size:
             return result
-        if not until_empty and len(batch) < page_size:
-            return result
-    if until_empty:
-        raise IncompleteListing(f"{path} returned no empty page in {max_pages} pages")
     print(
         f"warning: older {older} were not read; {path} reached {max_pages} full pages",
         file=sys.stderr,
@@ -171,15 +236,17 @@ def _open_issue_kind(number):
     return thread_kind(issue) if issue["state"] == "open" else None
 
 
+def _pull_owner(row: Any) -> tuple[int, str]:
+    """Return the number and poster of one pull row."""
+    if not isinstance(row, dict):
+        raise TypeError("expected a dict for pull")
+    return row["number"], row["user"]["login"]
+
+
 def discover_threads(login):
     """Dedupe own open PRs/issues and open threads found through comment activity."""
-    pulls = paginated(f"/pulls?state=open&poster={login}")
-    threads = {}
-    for p in pulls:
-        if not isinstance(p, dict):
-            raise TypeError("expected a dict for pull")
-        if p["user"]["login"] == login:
-            threads[p["number"]] = "pr"
+    owners = map(_pull_owner, read_open_pulls(login, _pull_owner))
+    threads = {number: "pr" for number, poster in owners if poster == login}
     issues = paginated(f"/issues?type=issues&state=open&created_by={login}")
     for issue in issues:
         if not isinstance(issue, dict):
@@ -344,6 +411,7 @@ def main(argv):
         return self_test()
     try:
         api_url()
+        forge_settings.pull_page()
     except ValueError as error:
         print(f"fairy_unanswered: {error}", file=sys.stderr)
         return 1
@@ -381,7 +449,7 @@ def _read_and_report():
     except RuntimeError as error:
         print(f"fairy_unanswered: {error}", file=sys.stderr)
         return 1
-    except OSError as error:
+    except (OSError, http.client.HTTPException) as error:
         print(f"error: {error}", file=sys.stderr)
         if isinstance(error, urllib.error.HTTPError):
             error.close()

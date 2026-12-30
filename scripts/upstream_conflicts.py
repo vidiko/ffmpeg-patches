@@ -3,8 +3,10 @@
 # SPDX-License-Identifier: EUPL-1.2
 """List own open FFmpeg forge pulls with merge conflicts or no open manifest row.
 
-The live scan filters open pulls by poster=<login> and uses a 30 s timeout
-for each HTTP GET. Each read must reach an empty page within 5 pages or the
+The live scan filters open pulls by poster=<login> and uses a 60 s timeout
+for each HTTP GET. It asks for FFMPEG_FORGEJO_PULL_PAGE pulls per page (1 to
+50, default 10) and tries an unread page once more after 10 s. Each read must
+reach an empty page after at most 200 pulls, rounded up to a full page, or the
 scan exits 2. A full first page or multiple nonempty pages trigger a second read.
 Any difference in pull number, mergeable, head.ref, URL or poster, or a
 repeated pull, exits 2.
@@ -39,7 +41,6 @@ import os
 import stat
 import sys
 import urllib.error
-import urllib.parse
 from pathlib import Path
 
 try:
@@ -49,8 +50,7 @@ try:
 except ModuleNotFoundError:
     from scripts import fairy_unanswered, forge_settings, series
 
-MAX_PAGES = 5
-# About three times a 5-page listing at the largest measured pull object.
+# About three times a listing of 200 pulls at the largest measured pull object.
 MAX_STUB_BYTES = 16 * 1024 * 1024
 
 
@@ -148,7 +148,8 @@ def _open_manifest_numbers(path: Path) -> set[int]:
 
 
 def _pull_fingerprint(row):
-    """Return the classification and output fields of one validated pull row."""
+    """Validate one pull row and return its classification and output fields."""
+    _validate_pull_shape(row)
     return (
         row["number"],
         row["mergeable"],
@@ -158,37 +159,10 @@ def _pull_fingerprint(row):
     )
 
 
-def _read_pull_snapshot(path):
-    """Read one bounded pull listing and return rows with their fingerprints."""
-    try:
-        pulls = fairy_unanswered.paginated(path, max_pages=MAX_PAGES, until_empty=True)
-    except fairy_unanswered.IncompleteListing as error:
-        raise RuntimeError(f"incomplete pull listing: {error}") from error
-    numbers = set()
-    fingerprints = []
-    for row in pulls:
-        _validate_pull_shape(row)
-        number = row["number"]
-        if number in numbers:
-            raise RuntimeError(f"duplicate pull number in listing: {number}")
-        numbers.add(number)
-        fingerprints.append(_pull_fingerprint(row))
-    return pulls, frozenset(fingerprints)
-
-
 def _read_forge_pulls(login):
-    """Read bounded open pull pages for login and re-read multi-page listings."""
+    """Read the open pulls of login with the page size of this run."""
     fairy_unanswered.PAGE_CACHE.clear()
-    page_size = fairy_unanswered.discover_page_size()
-    quoted = urllib.parse.quote(login, safe="")
-    path = f"/pulls?state=open&poster={quoted}"
-    pulls, first_fingerprints = _read_pull_snapshot(path)
-    if pulls.nonempty_pages <= 1 and len(pulls) < page_size:
-        return pulls
-    second_pulls, second_fingerprints = _read_pull_snapshot(path)
-    if second_fingerprints != first_fingerprints:
-        raise RuntimeError("pull listing changed during the read; rerun upstream_conflicts")
-    return second_pulls
+    return fairy_unanswered.read_open_pulls(login, _pull_fingerprint)
 
 
 def _parse_args(argv):
@@ -227,9 +201,9 @@ def _resolve_login(use_forge):
     """Validate and return the configured login, or None on settings failure."""
     try:
         if use_forge:
-            user_login = forge_settings.login()
             fairy_unanswered.api_url()
-            return user_login
+            forge_settings.pull_page()
+            return forge_settings.login()
         raw_login = os.environ.get("FFMPEG_FORGEJO_LOGIN")
         if raw_login is None:
             raise ValueError("FFMPEG_FORGEJO_LOGIN must be set with --from-json")

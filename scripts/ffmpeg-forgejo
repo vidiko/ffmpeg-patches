@@ -563,12 +563,15 @@ read_pull_page() {
 
 # read_open_pulls LOGIN: print the number of nonempty pages, then the login's open pulls, oldest first, as one JSON list.
 # Reads until an empty page and refuses an unread page or more pages than PULL_LIST_MAX pulls fill.
+# Pages hold PULL_PAGE pulls or fewer when the forge limit in page_size is lower.
 read_open_pulls() {
-  local encoded_me max_pages pull_page out parsed pages=""
+  local encoded_me max_pages pull_page out parsed limit="$PULL_PAGE" pages=""
+  [ -n "$page_size" ] || die "read_open_pulls: page size not discovered"
+  [ "$page_size" -ge "$limit" ] || limit="$page_size"
   encoded_me="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")" || return 1
-  max_pages=$(((PULL_LIST_MAX + PULL_PAGE - 1) / PULL_PAGE))
+  max_pages=$(((PULL_LIST_MAX + limit - 1) / limit))
   for ((pull_page = 1; pull_page <= max_pages + 1; pull_page++)); do
-    if ! out="$(read_pull_page "/repos/$REPO/pulls?state=open&sort=oldest&poster=$encoded_me&limit=$PULL_PAGE&page=$pull_page")"; then
+    if ! out="$(read_pull_page "/repos/$REPO/pulls?state=open&sort=oldest&poster=$encoded_me&limit=$limit&page=$pull_page")"; then
       printf 'ffmpeg-forgejo: cannot list own open pull requests: page %s not read.\n' "$pull_page" >&2
       return 1
     fi
@@ -656,6 +659,7 @@ check_pr_overlap() {
   local branch="$1" me="$2" allowed="$3" mode="${4:-first}"
   local round line number shared rc snapshot_a snapshot_b
   local -a lines=() numbers=() overlapping_records=()
+  discover_page_size
   prepare_overlap_candidates "$branch" || return 1
   for ((round = 1; round <= 3; round++)); do
     if ! snapshot_a="$(list_open_pulls "$me")"; then
@@ -987,6 +991,7 @@ print(f"closed {url}")
 own_open_pr_numbers() {
   local me out
   me="$(login)" || die "cannot read login"
+  discover_page_size
   out="$(own_open_pulls "$me")" || exit 1
   python3 -c 'import json,sys
 for row in json.load(sys.stdin):

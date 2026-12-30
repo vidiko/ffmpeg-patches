@@ -236,6 +236,7 @@ class Stub:
         self.open_pulls: list[dict] = []
         self.pull_files: dict[int, list[ChangedFile]] = {}
         self.fail_pulls = False
+        self.pull_page_failures: dict[str, int] = {}
         self.fail_files: set[int] = set()
         self.reviews: dict[int, list[dict]] = {}
         self.fail_reviews: set[int] = set()
@@ -407,10 +408,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Handle pull lists, the primary pull and configured dependency pull reads."""
 
         if url.path.endswith("/pulls"):
-            if stub.fail_pulls:
+            query = urllib.parse.parse_qs(url.query)
+            page = query.get("page", ["1"])[0]
+            if stub.fail_pulls or stub.pull_page_failures.get(page, 0) > 0:
+                stub.pull_page_failures[page] = stub.pull_page_failures.get(page, 0) - 1
                 self.reply(500, {"message": "pull list failed"})
             else:
-                self.reply(200, stub.pulls(urllib.parse.parse_qs(url.query)))
+                self.reply(200, stub.pulls(query))
             return True
         if url.path.endswith("/pulls/1"):
             stub.pull_headers.append(dict(self.headers.items()))
@@ -663,6 +667,7 @@ class ForgejoTest(unittest.TestCase):
         env.update(
             PATH=os.pathsep.join(dirs + [env.get("PATH", "")]),
             FFMPEG_FORGEJO_API=f"http://127.0.0.1:{server.server_port}/api/v1",
+            FFMPEG_FORGEJO_PULL_RETRY_PAUSE="0",
             FFMPEG_FORGEJO_GIT=str(self.upstream),
             FFMPEG_FORGEJO_POLL="0",
         )
@@ -965,19 +970,190 @@ class FairyReviewsTest(ForgejoTest):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertEqual(proc.stdout, "")
 
-    def test_pagination_limit_fails_without_partial_count(self) -> None:
-        """Neither review nor pull listings can exceed twenty page requests."""
+    def test_review_pagination_limit_fails_without_partial_count(self) -> None:
+        """Review listings cannot exceed twenty page requests."""
 
-        for explicit in (False, True):
-            stub = Stub()
-            stub.reviews = {1: [fairy_review()] * 1001}
-            stub.open_pulls = [open_pull(n) for n in range(1, 1002)]
-            with self.subTest(explicit=explicit):
-                proc = self.run_command(stub, "fairy-reviews", *(("1",) if explicit else ()))
-                self.assertNotEqual(proc.returncode, 0)
-                self.assertEqual(proc.stdout, "")
-                paths = [path for _, path, _ in stub.requests if "page=" in path]
-                self.assertEqual(len(paths), 20)
+        stub = Stub()
+        stub.reviews = {1: [fairy_review()] * 1001}
+        proc = self.run_command(stub, "fairy-reviews", "1")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout, "")
+        paths = [path for _, path, _ in stub.requests if "page=" in path]
+        self.assertEqual(len(paths), 20)
+
+    def pull_pages(self, stub: Stub) -> list[str]:
+        """Return the page number of each pull list request in order."""
+
+        return [
+            urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)["page"][0]
+            for _, path, _ in stub.requests
+            if "/pulls?" in path
+        ]
+
+    def test_pull_page_limit_accepts_950_pulls(self) -> None:
+        """Nineteen full pages of 50 are a complete list; the reviews are asked for next."""
+
+        stub = Stub()
+        stub.open_pulls = [open_pull(n) for n in range(1, 951)]
+        stub.fail_reviews = {1}
+        proc = self.run_command(
+            stub, "fairy-reviews", env_updates={"FFMPEG_FORGEJO_PULL_PAGE": "50"}
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertNotIn("pagination limit", proc.stderr)
+        self.assertEqual(self.pull_pages(stub), [str(n) for n in range(1, 21)] * 2)
+        self.assertTrue(any("/pulls/1/reviews" in path for _, path, _ in stub.requests))
+
+    def test_pull_page_limit_refuses_one_more_pull(self) -> None:
+        """Pull 951 on page 20 stops the overlap check without output."""
+
+        stub = overlap_stub(open_pulls=[open_pull(n) for n in range(1, 952)])
+        proc = self.run_command(
+            stub, "overlap", "topic", env_updates={"FFMPEG_FORGEJO_PULL_PAGE": "50"}
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("more than 19 pages", proc.stderr)
+        self.assertIn("overlap not proven absent", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertEqual(self.pull_pages(stub), [str(n) for n in range(1, 21)])
+
+    def test_pull_page_limit_rounds_up_to_a_full_page(self) -> None:
+        """Pages of 30 hold 950 pulls in 32 pages; a pull on page 33 is refused."""
+
+        stub = Stub()
+        stub.open_pulls = [open_pull(n) for n in range(1, 962)]
+        proc = self.run_command(
+            stub, "fairy-reviews", env_updates={"FFMPEG_FORGEJO_PULL_PAGE": "30"}
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("pagination limit reached: more than 32 pages", proc.stderr)
+        self.assertEqual(self.pull_pages(stub), [str(n) for n in range(1, 34)])
+
+    def test_full_last_pull_page_is_followed_by_an_empty_page(self) -> None:
+        """Twenty pulls fill two pages of ten; a third, empty page ends each read."""
+
+        stub = Stub()
+        stub.open_pulls = [open_pull(n) for n in range(1, 21)]
+        proc = self.run_command(stub, "fairy-reviews")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [f"{n}\t0\t-\t-" for n in range(1, 21)])
+        self.assertEqual(self.pull_pages(stub), ["1", "2", "3"] * 2)
+        self.assertTrue(
+            all("limit=10&" in path for _, path, _ in stub.requests if "/pulls?" in path)
+        )
+
+    def test_unread_pull_page_is_tried_once_more(self) -> None:
+        """One failed page read is repeated; a second failure refuses the listing."""
+
+        for failures, status in ((1, 0), (2, 1)):
+            with self.subTest(failures=failures):
+                stub = Stub()
+                stub.open_pulls = [open_pull(n) for n in range(1, 12)]
+                stub.pull_page_failures = {"2": failures}
+                proc = self.run_command(stub, "fairy-reviews")
+                self.assertEqual(proc.returncode, status, proc.stderr)
+                self.assertIn("one more try", proc.stderr)
+                self.assertEqual(self.pull_pages(stub)[:3], ["1", "2", "2"])
+                if status:
+                    self.assertEqual(proc.stdout, "")
+                    self.assertIn("page 2 not read", proc.stderr)
+                    self.assertEqual(len(self.pull_pages(stub)), 3)
+                else:
+                    self.assertEqual(len(proc.stdout.splitlines()), 11)
+
+    def test_pull_moving_between_pages_is_not_missed(self) -> None:
+        """A pull that moves to a page already read appears after the next reads."""
+
+        stub = Stub()
+        stub.open_pulls = [open_pull(n) for n in range(1, 13)]
+        original_pulls = stub.pulls
+        moved = False
+
+        def side_effect(query: dict[str, list[str]]) -> list[dict]:
+            """Close pull 1 right after the first read of page one."""
+            nonlocal moved
+            result = original_pulls(query)
+            if not moved:
+                moved = True
+                stub.open_pulls.pop(0)
+            return result
+
+        with unittest.mock.patch.object(stub, "pulls", side_effect=side_effect):
+            proc = self.run_command(stub, "fairy-reviews")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [f"{n}\t0\t-\t-" for n in range(2, 13)])
+        self.assertEqual(self.pull_pages(stub), ["1", "2", "3"] * 3)
+
+    def test_pull_moving_onto_the_only_page_is_not_missed(self) -> None:
+        """Of eleven pulls one closes after page one, page two is empty, pull 11 still appears."""
+
+        stub = Stub()
+        stub.open_pulls = [open_pull(n) for n in range(1, 12)]
+        original_pulls = stub.pulls
+        moved = False
+
+        def side_effect(query: dict[str, list[str]]) -> list[dict]:
+            """Close pull 1 right after the first read of page one."""
+            nonlocal moved
+            result = original_pulls(query)
+            if not moved:
+                moved = True
+                stub.open_pulls.pop(0)
+            return result
+
+        with unittest.mock.patch.object(stub, "pulls", side_effect=side_effect):
+            proc = self.run_command(stub, "fairy-reviews")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [f"{n}\t0\t-\t-" for n in range(2, 12)])
+        self.assertEqual(self.pull_pages(stub), ["1", "2"] * 3)
+
+    def test_empty_pull_list_is_read_once(self) -> None:
+        """An empty first page means no open pulls and needs no second read."""
+
+        stub = Stub()
+        proc = self.run_command(stub, "fairy-reviews")
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
+        self.assertEqual(self.pull_pages(stub), ["1"])
+
+    def test_pull_list_that_never_settles_is_refused(self) -> None:
+        """Pull numbers that differ on each of three reads give an error without output."""
+
+        stub = Stub()
+        reads = 0
+
+        def side_effect(query: dict[str, list[str]]) -> list[dict]:
+            """Return two pages whose last pull number changes with every read."""
+            nonlocal reads
+            page = query["page"][0]
+            if page == "1":
+                reads += 1
+                return [open_pull(n) for n in range(1, 11)]
+            return [open_pull(100 + reads)] if page == "2" else []
+
+        with unittest.mock.patch.object(stub, "pulls", side_effect=side_effect):
+            proc = self.run_command(stub, "fairy-reviews")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout, "")
+        self.assertIn("changed during 3 reads", proc.stderr)
+        self.assertEqual(reads, 3)
+
+    def test_invalid_pull_list_settings_fail_before_api_reads(self) -> None:
+        """Page sizes outside 1 to 50 and bad pauses are refused before any request."""
+
+        for name, value in (
+            ("FFMPEG_FORGEJO_PULL_PAGE", "0"),
+            ("FFMPEG_FORGEJO_PULL_PAGE", "51"),
+            ("FFMPEG_FORGEJO_PULL_PAGE", "ten"),
+            ("FFMPEG_FORGEJO_PULL_RETRY_PAUSE", "-1"),
+            ("FFMPEG_FORGEJO_PULL_RETRY_PAUSE", "1000"),
+        ):
+            with self.subTest(name=name, value=value):
+                stub = Stub()
+                proc = self.run_command(stub, "fairy-reviews", env_updates={name: value})
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(name, proc.stderr)
+                self.assertEqual(stub.requests, [])
 
     def test_invalid_number_is_rejected_before_api_reads(self) -> None:
         """Invalid pull arguments fail usage validation before any API request."""
@@ -2599,6 +2775,7 @@ class FairyRequestTestBase(unittest.TestCase):
             environment.update(
                 PATH=os.pathsep.join([str(self.bin_dir), environment.get("PATH", "")]),
                 FFMPEG_FORGEJO_API=f"http://127.0.0.1:{server.server_port}/api/v1",
+                FFMPEG_FORGEJO_PULL_RETRY_PAUSE="0",
                 FFMPEG_FORGEJO_GIT="fixture-upstream",
                 FFMPEG_FORGEJO_POLL="0",
                 FFMPEG_FORGEJO_BOT_REVIEWER="Forgejo_Fairy",
@@ -2903,11 +3080,12 @@ class FairyRequestsTest(FairyRequestTestBase):
             for _, path, _ in stub.requests
             if path.startswith("/api/v1/repos/")
         ]
-        for endpoint in ("pulls", "pulls/2/reviews"):
+        # Two reads of the pull list, each ending with an empty second page.
+        for endpoint, reads in (("pulls", 4), ("pulls/2/reviews", 1)):
             with self.subTest(endpoint=endpoint):
                 self.assertEqual(
                     [path for path in repository_paths if path.endswith(f"/{endpoint}")],
-                    [f"/api/v1/repos/example/custom/{endpoint}"],
+                    [f"/api/v1/repos/example/custom/{endpoint}"] * reads,
                 )
 
 
@@ -5437,7 +5615,7 @@ class PullOverlapMutantTest(unittest.TestCase):
                 ("test_every_overlapping_pull_is_listed",),
             ),
             (
-                '[ "$count" -ne 0 ] || break',
+                "[ \"${parsed%%$'\\n'*}\" -ne 0 ] || return 0",
                 ":",
                 ("test_zero_open_pulls_report_none",),
             ),

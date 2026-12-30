@@ -116,6 +116,7 @@ class FairyRequestCheckTest(forgejo.FairyRequestTestBase):
             env_updates={
                 "FFMPEG_FORGEJO_LOGIN": "tester",
                 "FFMPEG_FORGEJO_API": f"http://127.0.0.1:{port}/api/v1",
+                "FFMPEG_FORGEJO_PULL_RETRY_PAUSE": "0",
             },
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -132,6 +133,7 @@ class FairyRequestCheckTest(forgejo.FairyRequestTestBase):
             env_updates={
                 "FFMPEG_FORGEJO_LOGIN": "tester",
                 "FFMPEG_FORGEJO_API": f"http://127.0.0.1:{port}/api/v1",
+                "FFMPEG_FORGEJO_PULL_RETRY_PAUSE": "0",
             },
         )
         self.assertNotEqual(proc.returncode, 0)

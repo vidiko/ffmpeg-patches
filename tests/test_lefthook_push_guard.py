@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from collections.abc import Iterator
+from fnmatch import fnmatchcase
 from importlib import metadata
 from pathlib import Path
 from unittest.mock import patch
@@ -113,6 +114,28 @@ def _pylint_custom_manager(config: dict) -> dict:
 SERIES_WORKFLOW = ".github/workflows/series.yml"
 
 
+def _matches_series_workflow(pattern: str) -> bool:
+    """Match supported Renovate patterns and refuse ambiguous file globs."""
+    if pattern.startswith("/") and pattern.endswith("/i"):
+        return re.search(pattern[1:-2], SERIES_WORKFLOW, re.IGNORECASE) is not None
+    if pattern.startswith("/") and pattern.endswith("/"):
+        return re.search(pattern[1:-1], SERIES_WORKFLOW) is not None
+    if pattern == "*":
+        return True
+    # https://docs.renovatebot.com/string-pattern-matching/
+    # Match each component separately so a wildcard cannot consume a slash.
+    parts = pattern.lower().split("/")
+    path = SERIES_WORKFLOW.split("/")
+    if not re.fullmatch(r"[a-zA-Z0-9._?*/-]+", pattern) or parts.count("**") > 1:
+        raise AssertionError(f"unsupported Renovate file glob: {pattern}")
+    if "**" in parts:
+        index = parts.index("**")
+        parts[index : index + 1] = ["*"] * (len(path) - len(parts) + 1)
+    return len(parts) == len(path) and all(
+        fnmatchcase(name, part) for name, part in zip(path, parts, strict=True)
+    )
+
+
 def _praetor_custom_manager(config: dict) -> dict:
     """Count matches against the actual pin, even under a different dependency name."""
     content = (ROOT / SERIES_WORKFLOW).read_text(encoding="utf-8")
@@ -124,7 +147,7 @@ def _praetor_custom_manager(config: dict) -> dict:
         if manager.get("customType") != "regex":
             continue
         patterns = manager["managerFilePatterns"]
-        if not any(re.search(p.strip("/"), SERIES_WORKFLOW) for p in patterns):
+        if not any(_matches_series_workflow(p) for p in patterns):
             continue
         for expression in manager["matchStrings"]:
             pattern = re.sub(r"\(\?<([A-Za-z_][A-Za-z_0-9]*)>", r"(?P<\1>", expression)
@@ -526,6 +549,25 @@ class LefthookPushGuardTest(unittest.TestCase):
                 for rule in config["packageRules"]
             )
         )
+
+    def test_praetor_manager_workflow_globs(self) -> None:
+        """Count case-insensitive workflow globs without crossing path separators."""
+        config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
+        manager = _praetor_custom_manager(config)
+        for pattern in (".github/workflows/*.yml", "**/*.yml", ".GITHUB/**/SERIES.YML", "*"):
+            duplicate = dict(manager, managerFilePatterns=[pattern], depNameTemplate="praetor")
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(AssertionError, "got 2"):
+                _praetor_custom_manager({"customManagers": [manager, duplicate]})
+        self.assertTrue(_matches_series_workflow(".github/**/workflows/series.yml"))
+        self.assertTrue(_matches_series_workflow("/SERIES[.]YML$/i"))
+        self.assertFalse(_matches_series_workflow("/SERIES[.]YML$/"))
+        with self.assertRaisesRegex(AssertionError, "unsupported Renovate file glob"):
+            _matches_series_workflow("**/*.{yaml,yml}")
+        for pattern in (".github/*.yml", "*.yml", "docs/**/*.yml", "/^docs/"):
+            unrelated = dict(manager, managerFilePatterns=[pattern])
+            with self.subTest(pattern=pattern):
+                config_with_other = {"customManagers": [manager, unrelated]}
+                self.assertIs(_praetor_custom_manager(config_with_other), manager)
 
     def test_planted_renovate_praetor_omissions_are_refused(self) -> None:
         """Reject a missing or duplicate Praetor manager and missing release-age rule."""

@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts import raw_configure_guard
+from tests import raw_configure_support
 from tests.helpers import isolated_git_environment
 from tests.raw_configure_support import CLIENTS, CONFIGS, ROOT, RawConfigureGuardBase
 
@@ -92,6 +93,53 @@ class RawConfigureGuardTest(RawConfigureGuardBase):
                     result = self.run_guard(client, self.payload(client, command, cwd))
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertFalse(self.marker.exists())
+
+    def test_in_process_run_matches_a_guard_process(self) -> None:
+        """Give the same status and text in both ways for every client and kind of answer."""
+        paths = []
+        for name, body in (("clean", "echo clean"), ("raw", f"{self.tree}/configure --x")):
+            directory = self.root / f"bin-{name}"
+            directory.mkdir()
+            driver = directory / "driver"
+            driver.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+            driver.chmod(0o755)
+            paths.append({"PATH": f"{directory}:{os.defpath}", "LC_ALL": "C.UTF-8"})
+        for client in CLIENTS:
+            no_directory = self.payload(client, "bash scripts/no-such-script.sh", self.root)
+            del no_directory["cwd"]
+            cases = (
+                (self.payload(client, "ls -la", self.tree), None, 0),
+                (self.payload(client, "./configure --x", self.tree), None, 2),
+                (self.payload(client, "echo 'open", self.tree), None, 2),
+                (self.payload(client, None, self.tree), None, 0),
+                ("{", None, 2),
+                ("[]", None, 2),
+                (no_directory, None, 2),
+                (self.payload(client, "driver", self.root), paths[0], 0),
+                (self.payload(client, "driver", self.root), paths[1], 2),
+                (self.payload(client, "driver", self.root), paths[0], 0),
+            )
+            for payload, env, expected in cases:
+                with self.subTest(client=client, payload=payload, env=env):
+                    inside = self.run_guard(client, payload, env=env)
+                    process = self.run_guard_process(client, payload, env=env)
+                    self.assertEqual(process.returncode, expected, process.stderr)
+                    self.assertEqual(
+                        (inside.returncode, inside.stdout, inside.stderr),
+                        (process.returncode, process.stdout, process.stderr),
+                    )
+        self.assertFalse(self.marker.exists())
+
+    def test_in_process_run_stops_at_the_deadline(self) -> None:
+        """Raise the timeout of a guard process when an inspection stalls."""
+        with (
+            patch.object(raw_configure_support, "GUARD_TIMEOUT", 0.2),
+            patch.object(
+                raw_configure_support.GUARD_MOD, "_inspect", side_effect=lambda *_: time.sleep(1)
+            ),
+            self.assertRaises(subprocess.TimeoutExpired),
+        ):
+            self.run_guard("claude", self.payload("claude", "ls", self.root))
 
     def test_input_and_depth_boundaries(self) -> None:
         """Fail closed on malformed input and ambiguous bounds while allowing safe limits."""

@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess  # nosec B404 - fixed guard and shell-hook commands, never configure.
@@ -12,6 +14,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from scripts import raw_configure_files
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "scripts" / "raw_configure_guard.py"
@@ -26,6 +31,17 @@ if SPEC is None or SPEC.loader is None:
     raise RuntimeError(f"Cannot load module from {GUARD}")
 GUARD_MOD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GUARD_MOD)
+GUARD_TIMEOUT = 5.0
+
+
+def guard_input(payload: object) -> str:
+    """Encode a payload as JSON and keep a string payload as raw hook input."""
+    return payload if isinstance(payload, str) else json.dumps(payload)
+
+
+def guard_environment(env: dict[str, str] | None) -> dict[str, str]:
+    """Return the environment of a guard run, minimal unless the case gives one."""
+    return {"PATH": os.defpath, "LC_ALL": "C.UTF-8"} if env is None else env
 
 
 class RawConfigureGuardBase(unittest.TestCase):
@@ -67,18 +83,41 @@ class RawConfigureGuardBase(unittest.TestCase):
     def run_guard(
         self, client: str, payload: object, env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:
-        """Run only the guard with JSON on stdin and a short deadline."""
-        data = payload if isinstance(payload, str) else json.dumps(payload)
-        run_env = {"PATH": os.defpath, "LC_ALL": "C.UTF-8"} if env is None else env
+        """Run the guard's main in this process with the state a new process would have.
+
+        A process per case costs about 80 times as much; run_guard_process is the real start.
+        """
+        args = ["--client", client]
+        stdin = io.TextIOWrapper(io.BytesIO(guard_input(payload).encode()), encoding="utf-8")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, guard_environment(env), clear=True),
+            patch.dict(raw_configure_files._PATH_PROGRAMS, clear=True),
+            patch.object(GUARD_MOD, "DEADLINE_SECONDS", GUARD_TIMEOUT),
+            patch.object(GUARD_MOD.os, "_exit", side_effect=SystemExit),
+            patch.object(sys, "stdin", stdin),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            try:
+                status = GUARD_MOD.main(args)
+            except SystemExit as exc:
+                raise subprocess.TimeoutExpired(args, GUARD_TIMEOUT) from exc
+        return subprocess.CompletedProcess(args, status, stdout.getvalue(), stderr.getvalue())
+
+    def run_guard_process(
+        self, client: str, payload: object, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """Start the guard as a hook does, with JSON on stdin and a short deadline."""
         return subprocess.run(  # nosec B603 - fixed guard argv with explicit interpreter.
             [sys.executable, "-I", str(GUARD), "--client", client],
-            input=data,
+            input=guard_input(payload),
             text=True,
             capture_output=True,
             cwd=ROOT,
-            timeout=5,
+            timeout=GUARD_TIMEOUT,
             check=False,
-            env=run_env,
+            env=guard_environment(env),
         )
 
     def _next_client(self) -> str:

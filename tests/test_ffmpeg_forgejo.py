@@ -606,7 +606,8 @@ def serve(stub: Stub) -> http.server.HTTPServer:
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     server.stub = stub  # type: ignore[attr-defined]
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # shutdown() waits for the next poll; the default of 0.5 s cost 0.36 s per helper call.
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     return server
 
 

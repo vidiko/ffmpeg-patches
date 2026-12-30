@@ -69,4 +69,6 @@ The forge helper scripts share configuration through environment variables, impl
 - `FFMPEG_FORGEJO_HOST`: forge URL (default: `https://code.ffmpeg.org`).
 - `FFMPEG_FORGEJO_REPO`: repository path (default: `FFmpeg/FFmpeg`).
 - `FFMPEG_FORGEJO_BOT_REVIEWER`: bot reviewer login (default: `Forgejo_Fairy`).
+- `FFMPEG_FORGEJO_PULL_PAGE`: own open pulls that `scripts/ffmpeg-forgejo` asks for per list page, 1 to 50 (default: 10). Small pages answer when the forge is slow. A list that is not empty is read until two reads in a row agree, or the command refuses. The limit is 950 pulls in total, rounded up to a full page.
+- `FFMPEG_FORGEJO_PULL_RETRY_PAUSE`: seconds before `scripts/ffmpeg-forgejo` repeats an unread list page once, 0 to 999 (default: 10).
 - `FFMPEG_FORGEJO_LOGIN`: user login on the forge; when unset, discovered from `/user` with the keyring token.

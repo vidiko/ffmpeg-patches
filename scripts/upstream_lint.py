@@ -16,7 +16,9 @@ Brace detection deliberately covers only single-line function declarations and
 single-line control headers followed by a standalone brace. Comments, literals,
 preprocessor directives, multiline signatures and ambiguous constructs are not
 interpreted as declarations. Untouched whitespace violations in changed C/header
-files are listed as pre-existing, without failing. This is a mechanical subset,
+files are listed as pre-existing, without failing. An `else /* if (x) */` comment
+that names a condition an earlier braced branch of the same chain already took is
+judged the same way. This is a mechanical subset,
 not a replacement for upstream review or the remaining developer.texi rules.
 
 The fate-deps step checks lavfi video FATE registrations for LAVFI_INDEV and
@@ -316,6 +318,7 @@ import subprocess  # nosec B404 - explicit argv, process-group cleanup, bounded 
 import sys
 import tempfile
 import time
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -329,6 +332,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 
 from scripts import series
 from scripts.process_group import kill_process_group  # noqa: E402
+from scripts.upstream_lint_else import repeated_conditions  # noqa: E402
 from scripts.upstream_lint_fate_drop import drop_tests as _fate_drop_tests  # noqa: E402
 from scripts.upstream_lint_fate_drop import findings as _fate_drop_findings  # noqa: E402
 from scripts.upstream_lint_fate_refs import fate_functions as _fate_functions  # noqa: E402
@@ -428,7 +432,9 @@ CONTROL = re.compile(r"(?:}\s*)?(?:(?:else\s+)?(?:if|for|while|switch)\s*\(.*\)|
 C_NONCODE = re.compile(
     # A literal ends at its line, so the apostrophe of "#error don't" hides no later code.
     r'/\*.*?(?:\*/|\Z)|//[^\n]*|"(?:\\.|[^"\\\n])*(?:"|\\?\Z|(?=\n))'
-    r"|\'(?:\\.|[^\'\\\n])*(?:\'|\\?\Z|(?=\n))",
+    r"|\'(?:\\.|[^\'\\\n])*(?:\'|\\?\Z|(?=\n))"
+    # Numbers match so that a digit separator opens no literal.
+    r"|(?<![\w$])\.?[0-9](?:[eEpP][+-]|\'[0-9A-Za-z_]|[\w$.])*",
     re.DOTALL | re.MULTILINE,
 )
 FIX_MESSAGE = re.compile(
@@ -977,7 +983,7 @@ def _c_mask_noncode(source: str, code_splices: set[int]) -> tuple[list[str], set
     prefixes: list[str] = []
     spanning: set[int] = set()
     offset, line = 0, 0
-    matches = list(C_NONCODE.finditer(source))
+    matches = [match for match in C_NONCODE.finditer(source) if match[0][0] in "/\"'"]
     for index in range(len(matches)):
         match = matches[index]
         code_splices.difference_update(range(match.start() + 1, match.end()))
@@ -1016,7 +1022,7 @@ def _c_lex_lines(
     logical, offsets = _c_splice_lines(source)
     splices = _c_code_splices(logical, offsets) if reject_token_splices else set()
     code, spanning, prefixes = _c_mask_noncode(logical, splices)
-    directives: list[str] = []
+    directives: list[list[str]] = []
     directive_lines: list[int] = []
     continued = False
     offset = 0
@@ -1030,14 +1036,14 @@ def _c_lex_lines(
         if continued or starts:
             splices.difference_update(range(offset, end + 1))
             if not continued:
-                directives.append(code[index])
+                directives.append([code[index]])
                 if positions:
                     phys = offsets[offset]
                     line_num += source.count("\n", last_counted, phys)
                     directive_lines.append(line_num)
                     last_counted = phys
             elif positions:
-                directives[-1] += " " + code[index]
+                directives[-1].append(code[index])
             continued = index in spanning
             code[index] = " " * len(code[index])
         offset = end + 1
@@ -1047,7 +1053,8 @@ def _c_lex_lines(
     physical = list(re.sub(r"[^\r\n]", " ", source))
     for index in range(len(offsets)):
         physical[offsets[index]] = masked[index]
-    return "".join(physical).split("\n"), directives, directive_lines
+    texts = [" ".join(parts) for parts in directives]
+    return "".join(physical).split("\n"), texts, directive_lines
 
 
 def _code_lines(source: str) -> list[str]:
@@ -1069,7 +1076,8 @@ def _line_rules(raw: str, code: str, previous: str) -> list[str]:
 
 
 def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]]:
-    lines, code = source.split("\n"), _code_lines(source)
+    lines = source.split("\n")
+    code, directives, starts = _c_lex_lines(source, positions=True)
     findings, reports, previous = 0, [], ""
     for number, (raw, clean) in enumerate(zip(lines, code, strict=True), 1):
         rules = _line_rules(raw, clean, previous)
@@ -1081,6 +1089,20 @@ def _file_rules(path: str, source: str, added: set[int]) -> tuple[int, list[str]
                 reports.append(f"pre-existing (untouched): {path}:{number}: {rule}")
         if clean.strip():
             previous = clean.strip()
+    numbered = zip(starts, directives, strict=True)
+    offsets = _c_splice_lines(source)[1]
+    ordered = sorted(added)
+    for word, comment, condition in repeated_conditions(source, "\n".join(code), numbered, offsets):
+        number = word[0]
+        fresh = any(
+            bisect_left(ordered, first) < bisect_right(ordered, last)
+            for first, last in (word, comment)
+        )
+        findings += fresh
+        label = "finding" if fresh else "pre-existing (untouched)"
+        reports.append(
+            f"{label}: {path}:{number}: else comment repeats the condition of its if: {condition}"
+        )
     return findings, reports
 
 

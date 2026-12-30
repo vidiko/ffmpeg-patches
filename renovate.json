@@ -23,20 +23,6 @@
       "datasourceTemplate": "pypi"
     },
     {
-      "customType": "regex",
-      "description": "Update the Praetor engine commit pinned by the series workflow",
-      "managerFilePatterns": [
-        "/^\\.github/workflows/series\\.yml$/"
-      ],
-      "matchStrings": [
-        "(?:^|\\r?\\n)[ \\t]*PRAETOR_REF:[ \\t]+(?<currentDigest>[0-9a-f]{40})[ \\t]*(?:\\r?\\n|$)"
-      ],
-      "currentValueTemplate": "main",
-      "depNameTemplate": "praetor",
-      "packageNameTemplate": "https://github.com/tekmora/praetor",
-      "datasourceTemplate": "git-refs"
-    },
-    {
       "currentValueTemplate": "main",
       "customType": "regex",
       "datasourceTemplate": "git-refs",

@@ -110,15 +110,29 @@ def _pylint_custom_manager(config: dict) -> dict:
     return managers[0]
 
 
+SERIES_WORKFLOW = ".github/workflows/series.yml"
+
+
 def _praetor_custom_manager(config: dict) -> dict:
-    """Require exactly one regex manager for the Praetor engine pin."""
-    managers = [
-        manager
-        for manager in config.get("customManagers", [])
-        if manager.get("customType") == "regex" and manager.get("depNameTemplate") == "praetor"
-    ]
+    """Count matches against the actual pin, even under a different dependency name."""
+    content = (ROOT / SERIES_WORKFLOW).read_text(encoding="utf-8")
+    digest = yaml.safe_load(content)["env"]["PRAETOR_REF"]
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{40}", digest):
+        raise AssertionError("expected a full lower-case Praetor commit")
+    managers = []
+    for manager in config.get("customManagers", []):
+        if manager.get("customType") != "regex":
+            continue
+        patterns = manager["managerFilePatterns"]
+        if not any(re.search(p.strip("/"), SERIES_WORKFLOW) for p in patterns):
+            continue
+        for expression in manager["matchStrings"]:
+            pattern = re.sub(r"\(\?<([A-Za-z_][A-Za-z_0-9]*)>", r"(?P<\1>", expression)
+            for match in re.finditer(pattern, content):
+                if match.groupdict().get("currentDigest") == digest:
+                    managers.append(manager)
     if len(managers) != 1:
-        raise AssertionError("expected exactly one Praetor regex manager")
+        raise AssertionError(f"expected exactly one Praetor regex manager, got {len(managers)}")
     return managers[0]
 
 
@@ -497,17 +511,7 @@ class LefthookPushGuardTest(unittest.TestCase):
         self.assertEqual(manager["datasourceTemplate"], "git-refs")
         self.assertEqual(manager["currentValueTemplate"], "main")
         self.assertEqual(manager["packageNameTemplate"], "https://github.com/tekmora/praetor")
-        self.assertEqual(len(manager["managerFilePatterns"]), 1)
-        workflow = ".github/workflows/series.yml"
-        self.assertRegex(workflow, manager["managerFilePatterns"][0].strip("/"))
-        self.assertEqual(len(manager["matchStrings"]), 1)
-        pattern = re.sub(r"\(\?<([A-Za-z_][A-Za-z_0-9]*)>", r"(?P<\1>", manager["matchStrings"][0])
-        content = (ROOT / workflow).read_text(encoding="utf-8")
-        matches = list(re.finditer(pattern, content))
-        self.assertEqual(len(matches), 1)
-        digest = matches[0].group("currentDigest")
-        self.assertEqual(digest, yaml.safe_load(content)["env"]["PRAETOR_REF"])
-        self.assertRegex(digest, r"\A[0-9a-f]{40}\Z")
+        self.assertEqual(manager["depNameTemplate"], "praetor-workflow-engine-pin")
 
     def test_renovate_praetor_has_no_release_age(self) -> None:
         """Renovate exempts the Praetor git digest from timestamp-based release age."""
@@ -528,7 +532,8 @@ class LefthookPushGuardTest(unittest.TestCase):
         config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
         manager = _praetor_custom_manager(config)
         others = [item for item in config["customManagers"] if item != manager]
-        for managers in (others, [*others, manager, manager]):
+        legacy = dict(manager, depNameTemplate="praetor")
+        for managers in (others, [*others, manager, manager], [*others, manager, legacy]):
             with (
                 self.subTest(managers=managers),
                 self.assertRaisesRegex(AssertionError, "exactly one Praetor regex manager"),
@@ -543,21 +548,29 @@ class LefthookPushGuardTest(unittest.TestCase):
             ],
         )
         result = run_with_fixture(
-            "test_renovate_praetor_has_no_release_age", {"renovate.json": json.dumps(without_rule)}
+            "test_renovate_praetor_has_no_release_age",
+            {
+                "renovate.json": json.dumps(without_rule),
+                SERIES_WORKFLOW: (ROOT / SERIES_WORKFLOW).read_text(encoding="utf-8"),
+            },
         )
         self.assertEqual(len(result.failures), 1)
         self.assertFalse(result.errors)
 
     def test_planted_renovate_praetor_invalid_refs_are_refused(self) -> None:
         """Reject shortened, tagged, uppercase and overlong Praetor pins."""
-        config = json.loads((ROOT / "renovate.json").read_text(encoding="utf-8"))
-        manager = _praetor_custom_manager(config)
-        pattern = re.sub(r"\(\?<([A-Za-z_][A-Za-z_0-9]*)>", r"(?P<\1>", manager["matchStrings"][0])
-        content = (ROOT / ".github/workflows/series.yml").read_text(encoding="utf-8")
+        config = (ROOT / "renovate.json").read_text(encoding="utf-8")
+        content = (ROOT / SERIES_WORKFLOW).read_text(encoding="utf-8")
         digest = yaml.safe_load(content)["env"]["PRAETOR_REF"]
         for invalid in (digest[:7], "v1.0.0", digest.upper(), digest + "a"):
             with self.subTest(ref=invalid):
-                self.assertEqual(list(re.finditer(pattern, content.replace(digest, invalid))), [])
+                result = run_with_fixture(
+                    "test_renovate_praetor_manager_matches_workflow",
+                    {"renovate.json": config, SERIES_WORKFLOW: content.replace(digest, invalid)},
+                )
+                self.assertFalse(result.errors)
+                self.assertEqual(len(result.failures), 1)
+                self.assertIn("full lower-case Praetor commit", result.failures[0][1])
 
     def test_development_lock_matches_input_pins(self) -> None:
         """Every development input pin has the same version and hashes in the lockfile."""

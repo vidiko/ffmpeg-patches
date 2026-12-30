@@ -1,5 +1,5 @@
-status = "unsubmitted"
-upstream = ""
+status = "submitted"
+upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27481"
 consumers = ["vmafx", "pelorus"]
 origin = "review of the hqdn3d_vulkan fault tests: a failure inside ff_vk_exec_pool_init left Vulkan objects behind"
 notes = """

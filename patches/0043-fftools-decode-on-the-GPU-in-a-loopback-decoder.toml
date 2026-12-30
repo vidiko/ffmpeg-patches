@@ -1,5 +1,5 @@
-status = "unsubmitted"
-upstream = ""
+status = "submitted"
+upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27483"
 consumers = ["vmafx"]
 origin = "the VMAFx fork, so an encoder's loopback decode output stays on the GPU instead of round-tripping through system memory"
 notes = """

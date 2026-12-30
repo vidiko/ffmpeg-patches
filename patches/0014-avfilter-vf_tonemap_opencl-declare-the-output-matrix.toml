@@ -1,5 +1,5 @@
-status = "unsubmitted"
-upstream = ""
+status = "submitted"
+upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27484"
 consumers = ["vmafx", "pelorus"]
 origin = "part 2 of the Dolby Vision profile 5 tone-mapping series without libplacebo (ADR-0002): tonemap_opencl output matrix on the link"
 notes = """

@@ -1,5 +1,5 @@
 {
-  "checked": "2026-12-28",
+  "checked": "2026-12-31",
   "contributions": [
     {
       "number": 24045,
@@ -17459,6 +17459,66 @@
       "patch": "",
       "project": "vmafx",
       "note": "Standalone FFmpeg change; no series patch is linked to it.",
+      "fixes_issues": [],
+      "related": []
+    },
+    {
+      "number": 27481,
+      "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27481",
+      "title": "avutil/vulkan: release a partly created execution pool",
+      "base": "master",
+      "state": "open",
+      "merged_at": "",
+      "merged_commit": "",
+      "in_release": "",
+      "patch": "0046-avutil-vulkan-release-a-partly-created-execution-poo.patch",
+      "project": "vmafx, pelorus",
+      "note": "The bug is in FFmpeg itself; the pull frees the pool in every failed init.",
+      "fixes_issues": [],
+      "related": []
+    },
+    {
+      "number": 27482,
+      "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27482",
+      "title": "avcodec/qsvdec: discard the right frames on MP4 edit lists",
+      "base": "master",
+      "state": "open",
+      "merged_at": "",
+      "merged_commit": "",
+      "in_release": "",
+      "patch": "0008-avcodec-qsvdec-discard-the-right-frames-on-MP4-edit-.patch",
+      "project": "pelorus",
+      "note": "QSV decoders dropped the wrong frames of an MP4 with an edit list.",
+      "fixes_issues": [],
+      "related": []
+    },
+    {
+      "number": 27483,
+      "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27483",
+      "title": "fftools: support hwaccel options for loopback decoders",
+      "base": "master",
+      "state": "open",
+      "merged_at": "",
+      "merged_commit": "",
+      "in_release": "",
+      "patch": "0043-fftools-decode-on-the-GPU-in-a-loopback-decoder.patch",
+      "project": "vmafx",
+      "note": "Two commits: the shared option parsing, then the loopback decoder options.",
+      "fixes_issues": [],
+      "related": []
+    },
+    {
+      "number": 27484,
+      "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27484",
+      "title": "avfilter/vf_tonemap_opencl: declare the output matrix and range",
+      "base": "master",
+      "state": "open",
+      "merged_at": "",
+      "merged_commit": "",
+      "in_release": "",
+      "patch": "0014-avfilter-vf_tonemap_opencl-declare-the-output-matrix.patch",
+      "project": "vmafx, pelorus",
+      "note": "The filter now declares the matrix and range it writes.",
       "fixes_issues": [],
       "related": []
     }

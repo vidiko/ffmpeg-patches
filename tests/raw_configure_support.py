@@ -12,8 +12,10 @@ import os
 import subprocess  # nosec B404 - fixed guard and shell-hook commands, never configure.
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 from scripts import raw_configure_files
@@ -44,6 +46,10 @@ def guard_environment(env: dict[str, str] | None) -> dict[str, str]:
     return {"PATH": os.defpath, "LC_ALL": "C.UTF-8"} if env is None else env
 
 
+class GuardDeadline(BaseException):
+    """Stands for the guard's hard exit at its deadline, apart from an argparse exit."""
+
+
 class RawConfigureGuardBase(unittest.TestCase):
     """Base fixture providing temporary trees and guard runner helper methods.
 
@@ -51,6 +57,7 @@ class RawConfigureGuardBase(unittest.TestCase):
     """
 
     all_clients: bool = False
+    _stalled: ClassVar[set[threading.Thread]] = set()
 
     def setUp(self) -> None:
         """Create FFmpeg-shaped and unrelated trees without running configure."""
@@ -86,24 +93,32 @@ class RawConfigureGuardBase(unittest.TestCase):
         """Run the guard's main in this process with the state a new process would have.
 
         A process per case costs about 80 times as much; run_guard_process is the real start.
+        It also runs the case while an inspector that missed its deadline can still write state.
         """
+        if any(worker.is_alive() for worker in self._stalled):
+            return self.run_guard_process(client, payload, env=env)
+        running = set(threading.enumerate())
         args = ["--client", client]
         stdin = io.TextIOWrapper(io.BytesIO(guard_input(payload).encode()), encoding="utf-8")
-        stdout, stderr = io.StringIO(), io.StringIO()
+        stdout = io.StringIO()
+        stderr = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="backslashreplace")
         with (
             patch.dict(os.environ, guard_environment(env), clear=True),
             patch.dict(raw_configure_files._PATH_PROGRAMS, clear=True),
             patch.object(GUARD_MOD, "DEADLINE_SECONDS", GUARD_TIMEOUT),
-            patch.object(GUARD_MOD.os, "_exit", side_effect=SystemExit),
+            patch.object(GUARD_MOD.os, "_exit", side_effect=GuardDeadline),
             patch.object(sys, "stdin", stdin),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
             try:
                 status = GUARD_MOD.main(args)
-            except SystemExit as exc:
+            except GuardDeadline as exc:
+                self._stalled.update(set(threading.enumerate()) - running)
                 raise subprocess.TimeoutExpired(args, GUARD_TIMEOUT) from exc
-        return subprocess.CompletedProcess(args, status, stdout.getvalue(), stderr.getvalue())
+        stderr.flush()
+        errors = stderr.buffer.getvalue().decode()
+        return subprocess.CompletedProcess(args, status, stdout.getvalue(), errors)
 
     def run_guard_process(
         self, client: str, payload: object, env: dict[str, str] | None = None

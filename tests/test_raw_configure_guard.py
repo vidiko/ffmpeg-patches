@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess  # nosec B404 - fixed guard and shell-hook commands, never configure.
 import tempfile
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -112,6 +113,7 @@ class RawConfigureGuardTest(RawConfigureGuardBase):
                 (self.payload(client, "./configure --x", self.tree), None, 2),
                 (self.payload(client, "echo 'open", self.tree), None, 2),
                 (self.payload(client, None, self.tree), None, 0),
+                (self.payload(client, "\ud800/configure --x", self.tree), None, 2),
                 ("{", None, 2),
                 ("[]", None, 2),
                 (no_directory, None, 2),
@@ -131,15 +133,32 @@ class RawConfigureGuardTest(RawConfigureGuardBase):
         self.assertFalse(self.marker.exists())
 
     def test_in_process_run_stops_at_the_deadline(self) -> None:
-        """Raise the timeout of a guard process when an inspection stalls."""
+        """Raise the timeout of a guard process, then keep its inspector out of later runs."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+        payload = self.payload("claude", "ls", self.root)
         with (
             patch.object(raw_configure_support, "GUARD_TIMEOUT", 0.2),
             patch.object(
-                raw_configure_support.GUARD_MOD, "_inspect", side_effect=lambda *_: time.sleep(1)
+                raw_configure_support.GUARD_MOD, "_inspect", side_effect=lambda *_: release.wait(60)
             ),
             self.assertRaises(subprocess.TimeoutExpired),
         ):
-            self.run_guard("claude", self.payload("claude", "ls", self.root))
+            self.run_guard("claude", payload)
+        with patch.object(self, "run_guard_process", wraps=self.run_guard_process) as process:
+            self.assertEqual(self.run_guard("claude", payload).returncode, 0)
+            process.assert_called_once()
+            release.set()
+            for worker in self._stalled:
+                worker.join(timeout=60)
+            self.assertEqual(self.run_guard("claude", payload).returncode, 0)
+            process.assert_called_once()
+
+    def test_in_process_run_keeps_an_argparse_exit(self) -> None:
+        """Report a refused argument as the exit it is, never as a deadline."""
+        with self.assertRaises(SystemExit) as caught:
+            self.run_guard("nope", self.payload("claude", "ls", self.root))
+        self.assertEqual(caught.exception.code, 2)
 
     def test_input_and_depth_boundaries(self) -> None:
         """Fail closed on malformed input and ambiguous bounds while allowing safe limits."""

@@ -164,6 +164,7 @@ class ResponseReadTest(unittest.TestCase):
         ):
             upstream_drift.fetch_json(f"{API}1")
         self.assertIn(f"{API}1", str(caught.exception))
+        self.assertIsInstance(caught.exception.__cause__, http.client.IncompleteRead)
 
     def test_http_protocol_failure_is_wrapped_with_request_address(self) -> None:
         """Malformed chunk framing becomes an identified DriftError with its cause."""

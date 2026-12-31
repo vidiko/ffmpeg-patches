@@ -174,7 +174,7 @@ def read_response(answer: object, url: str) -> bytes:
         answer.close()
         raise DriftError(
             f"{url}: short response: received {len(content)} of {declared} declared bytes"
-        )
+        ) from http.client.IncompleteRead(content, int(declared) - len(content))
     return content
 
 

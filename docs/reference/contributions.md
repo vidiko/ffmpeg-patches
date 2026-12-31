@@ -160,10 +160,10 @@ Each run pauses 0.5 seconds before every request, including the first, and
 retains the 30-second timeout of each blocking network operation
 (`REQUEST_TIMEOUT`). The pull list is the slow request: it is read in pages of
 10 (`FFMPEG_FORGEJO_PULL_PAGE`, 1 to 50) with a 60-second limit
-(`PULL_LIST_TIMEOUT`), and a page lost to a network failure or an HTTP error
-status is tried once more after 10 seconds. If it stays unread, the command
-names the page and exits 2; without budget left for the second try, only the
-warning before it names the page.
+(`PULL_LIST_TIMEOUT`), and a page lost to a network failure, a cut-off body or an
+HTTP error status is tried once more after 10 seconds. If it stays unread, or
+70.5 seconds of the scan budget are not left for the second try, the command
+names the page and exits 2.
 File listings keep pages of 50. A first fill costs `N + P + F`
 requests for `N` own pulls, `P` list pages and `F` total fetched file pages
 across distinct own and eligible candidate pulls (with one file page per

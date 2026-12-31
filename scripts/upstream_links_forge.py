@@ -559,6 +559,13 @@ def _read_pull_page(url: str, fetch: Fetch) -> dict | list | None:
     except DriftError as exc:
         if not isinstance(exc.__cause__, (OSError, http.client.HTTPException)):
             raise
+        if isinstance(fetch, RequestBudget):
+            try:
+                fetch.ensure_time(
+                    PULL_RETRY_PAUSE_SECONDS + REQUEST_PAUSE_SECONDS + _request_timeout(url)
+                )
+            except DriftError as late:
+                raise DriftError(f"{exc}; no time for a second try: {late}") from exc
         print(
             f"warning: pull list page not read; one more try in {PULL_RETRY_PAUSE_SECONDS} s: "
             f"{exc}",

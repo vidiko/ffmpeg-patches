@@ -3837,6 +3837,10 @@ class PullListPageTest(unittest.TestCase):
 
     def read(self, *answers: object) -> tuple[unittest.mock.Mock, list[float], object, str]:
         """Read the list through a budget; return the fetch, pauses, result and stderr."""
+        return self.read_with(answers)
+
+    def read_with(self, answers: object) -> tuple[unittest.mock.Mock, list[float], object, str]:
+        """Read the list from a sequence of answers or a function of the address."""
         fetch, pauses, err = unittest.mock.Mock(side_effect=answers), [], io.StringIO()
         request = upstream_forge.RequestBudget(fetch, 5, pauses.append)
         self.addCleanup(request.reader.close)
@@ -3863,6 +3867,43 @@ class PullListPageTest(unittest.TestCase):
         self.assertIsInstance(result, upstream_parse.DriftError)
         self.assertIn(self.url, str(result))
         self.assertEqual(fetch.call_count, 2)
+
+    def test_cut_off_page_is_read_once_more(self) -> None:
+        """A body shorter than its Content-Length counts as a network failure."""
+        cut, whole = io.BytesIO(b"[]"), io.BytesIO(json.dumps([forge_pull(101)]).encode())
+        cut.headers, whole.headers = {"Content-Length": "100"}, {"X-Total-Count": "1"}
+        opener = unittest.mock.Mock(side_effect=[cut, whole])
+        with unittest.mock.patch.object(upstream_forge.upstream_drift, "open_url", opener):
+            fetch, pauses, result, err = self.read_with(upstream_forge.fetch_forge)
+        self.assertEqual([row["number"] for row in result], [101])
+        self.assertEqual((fetch.call_count, pauses), (2, [0.5, 10, 0.5]))
+        self.assertIn("short response: received 2 of 100", err)
+
+    def test_no_pause_without_time_for_the_second_try(self) -> None:
+        """The second try needs 70.5 seconds: with less left the scan stops before the pause."""
+        for left, tries in ((70.5, 1), (70.6, 2)):
+            with self.subTest(left=left):
+                clock = unittest.mock.Mock(return_value=0.0)
+                page = HeaderPage([forge_pull(101)], {"X-Total-Count": "1"})
+                answers = [self.lost, page]
+
+                def answer(_: str, clock=clock, left=left, answers=answers) -> object:
+                    """Leave the given seconds of the budget once the first request is out."""
+                    clock.return_value = upstream_forge.SCAN_BUDGET_SECONDS - left
+                    result = answers.pop(0)
+                    if isinstance(result, Exception):
+                        raise result
+                    return result
+
+                with unittest.mock.patch.object(upstream_forge.time, "monotonic", clock):
+                    fetch, pauses, result, err = self.read_with(answer)
+                self.assertEqual(fetch.call_count, tries)
+                if tries == 1:
+                    self.assertEqual((pauses, err), ([0.5], ""))
+                    self.assertIn(self.url, str(result))
+                    self.assertIn("no time for a second try", str(result))
+                else:
+                    self.assertEqual([row["number"] for row in result], [101])
 
     def test_wrong_answer_is_not_retried(self) -> None:
         """An answer that arrived but does not parse stops the scan at once."""

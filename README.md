@@ -172,6 +172,7 @@ Pull requests on the FFmpeg forge that came out of this series and its consumers
 | [27482](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27482) | `master` | open | avcodec/qsvdec: discard the right frames on MP4 edit lists | 0008 |
 | [27483](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27483) | `master` | open | fftools: support hwaccel options for loopback decoders | 0043 |
 | [27484](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27484) | `master` | open | avfilter/vf_tonemap_opencl: declare the output matrix and range | 0014 |
+| [27498](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27498) | `master` | open | avfilter/vf_tonemap: signal the peak of the tone-mapped output | none |
 
 State read from the FFmpeg forge on 2026-12-31.
 <!-- upstream-contributions:end -->

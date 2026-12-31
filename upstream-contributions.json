@@ -17521,6 +17521,21 @@
       "note": "The filter now declares the matrix and range it writes.",
       "fixes_issues": [],
       "related": []
+    },
+    {
+      "number": 27498,
+      "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27498",
+      "title": "avfilter/vf_tonemap: signal the peak of the tone-mapped output",
+      "base": "master",
+      "state": "open",
+      "merged_at": "",
+      "merged_commit": "",
+      "in_release": "",
+      "patch": "",
+      "project": "vmafx",
+      "note": "Standalone FFmpeg change; no series patch is linked to it.",
+      "fixes_issues": [],
+      "related": []
     }
   ]
 }

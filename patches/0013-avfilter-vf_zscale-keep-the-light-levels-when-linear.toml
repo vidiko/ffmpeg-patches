@@ -1,6 +1,6 @@
 status = "submitted"
 upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25867"
-master_form = { base = "19f8b009889b5506f964e74c76b2c3f1b0f30503", head = "1d3391c72f5d673220f241a6d7fcf29cc3d77683" }
+master_form = { base = "19f8b009889b5506f964e74c76b2c3f1b0f30503", head = "c179d7d408fd92ddc3a2719db974d603d2d71f14" }
 consumers = ["vmafx", "pelorus"]
 origin = "part 2 of the Dolby Vision profile 5 tone-mapping series without libplacebo (ADR-0002): light levels survive zscale=t=linear"
 notes = """

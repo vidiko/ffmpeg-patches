@@ -254,13 +254,14 @@ def fetch_json(
     allow_list: bool = False,
     allow_null: bool = False,
     response_headers: dict[str, str] | None = None,
+    timeout: float = REQUEST_TIMEOUT,
 ) -> dict | list | None:
     """Fetch HTTPS JSON as an object, or a list when allow_list is set, or None when allow_null."""
     if urllib.parse.urlsplit(url).scheme != "https":
         raise DriftError(f"{url}: URL scheme must be https")
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
-        with open_url(request, timeout=REQUEST_TIMEOUT) as answer:
+        with open_url(request, timeout=timeout) as answer:
             if response_headers is not None:
                 response_headers.clear()
                 headers = getattr(answer, "headers", {})

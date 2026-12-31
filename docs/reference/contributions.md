@@ -94,8 +94,10 @@ before this boundary, fill prints `N: candidates updated before DATE not read
 (fill age limit)`. This includes old open candidates that could still overlap;
 the line reports incomplete history, and the manifest makes no claim that
 those candidates were checked. Widen the history with `fill --max-age-days 30`
-(accepted range: 1 through 365 days). The candidate list fails with exit 2 and
-writes nothing only when its 20th page ends without completion evidence: no
+(accepted range: 1 through 365 days). A candidate list that is too long fails
+with exit 2 and writes nothing. That happens when more than 1000 pulls match
+(`MAX_PULL_ROWS`), or when the last permitted page (the 100th at the default
+page size, `max_pull_pages`) ends without completion evidence: no
 empty page, no `Link` header with relations but no `next`, no reached
 `X-Total-Count` and no update older than the window (`read_candidate_pulls` in
 `scripts/upstream_links_forge.py`, `_listing_complete` in
@@ -156,42 +158,50 @@ own pull listings fail with exit 2.
 
 Each run pauses 0.5 seconds before every request, including the first, and
 retains the 30-second timeout of each blocking network operation
-(`REQUEST_TIMEOUT`). A first fill costs `N + P + F`
+(`REQUEST_TIMEOUT`). The pull list is the slow request: it is read in pages of
+10 (`FFMPEG_FORGEJO_PULL_PAGE`, 1 to 50) with a 60-second limit
+(`PULL_LIST_TIMEOUT`), and a page lost to a network failure or an HTTP error
+status is tried once more after 10 seconds. If it stays unread, the command
+names the page and exits 2; without budget left for the second try, only the
+warning before it names the page.
+File listings keep pages of 50. A first fill costs `N + P + F`
 requests for `N` own pulls, `P` list pages and `F` total fetched file pages
 across distinct own and eligible candidate pulls (with one file page per
-pull, the measured two-pull, 12-page window needs at most 519 requests and
-259.5 seconds of pauses plus network time, before author and memo savings).
+pull, the measured two-pull window of 556 candidates needs 56 list pages, at
+most 563 requests and 281.5 seconds of pauses plus network time, before author and memo savings).
 `RequestBudget.__call__` in `scripts/upstream_links_forge.py` admits a request
 only while more than `REQUEST_TIMEOUT` plus the 0.5-second pause (30.5 seconds)
-of the scan budget remains. Before request 519 the scan has paused 518 times
-(259 seconds), so 1510.5 seconds remain (1800 minus the 30.5-second reserve
-minus 259) for the network and local work of the 518 earlier requests, about
-2.9 seconds each. At 25 ms per request, all 519 requests are admitted, and the
-window still exits 2 when the earlier requests average more than about 2.9
+of the scan budget remains; a list page needs 60.5 seconds. Before request 563
+the scan has paused 562 times (281 seconds), so 1848.5 seconds remain (2160
+minus the 30.5-second reserve minus 281) for the network and local work of the
+562 earlier requests, about 3.3 seconds each. At 25 ms per request, all 563
+requests are admitted, and the
+window still exits 2 when the earlier requests average more than about 3.3
 seconds; narrow a fill with
 `fill --pull N` (`_fill_targets` in `scripts/upstream_links_manifest.py`), or
 narrow a check's candidate window with `check --since YYYY-MM-DD`
 (`check_window` in `scripts/upstream_links.py`), or add check targets with
 `check --pull N` (`_check_targets` in `scripts/upstream_links.py`).
 Both commands derive their request cap as
-`N + 20 + (N + 1000) * 30` from the own-pull count, 20 list pages, 1000
-candidate rows and 30 file pages per pull. Before reading files, a progress
+`N + 200 + (N + 1000) * 30` from the own-pull count, 100 list pages with one
+retry each, 1000 candidate rows and 30 file pages per pull. The list pages
+follow the page size, so the list always holds 1000 rows. Before reading files, a progress
 line gives the candidate count, expected requests assuming one file page per
 pull and a file-page upper bound.
-The monotonic `SCAN_BUDGET_SECONDS` budget is 1800 seconds for network waits
+The monotonic `SCAN_BUDGET_SECONDS` budget is 2160 seconds for network waits
 in either command; detected exhaustion prints `incomplete scan` and exits 2
 before publishing.
 
-That 1800-second budget (1769.5 usable seconds after the 30.5-second reserve)
+That 2160-second budget (2129.5 usable seconds after the 30.5-second reserve)
 is sized from the 1000-candidate cap: for `N` open targets in
-`upstream-contributions.json`, a cap-sized scan makes at most `N + 20`
-pre-plan requests and `N + 1000` single-page file listings. At the pace
+`upstream-contributions.json`, a cap-sized scan makes at most `N + 100`
+pre-plan requests (retries not counted) and `N + 1000` single-page file listings. At the pace
 measured in one scheduled `upstream.yml` run on 2026-11-24 (about 3.6 seconds
 per pre-plan request and 1.08 seconds per file listing, 0.5-second pacing
-included), the 23 open targets of that run need 1259.64 seconds, or
-1511.57 seconds with a 1.2 headroom factor.
+included; its list pages held 50 rows), the 23 open targets of that run need
+1547.64 seconds, or 1857.17 seconds with a 1.2 headroom factor.
 `test_scan_budget_covers_candidate_cap_at_measured_ci_pace` in
-`tests/test_workflow_actions.py` pins this bound and turns red at 69 open
+`tests/test_workflow_actions.py` pins this bound and turns red at 72 open
 targets.
 
 Admission reserves pacing and a full network-operation
@@ -206,10 +216,10 @@ Local CPU work and local file operations are not interrupted, so the budget is
 not a hard whole-run time limit. On detected expiry no further fetch is
 admitted; the process can exit while the outstanding read finishes. Overlaps run
 in a separate workflow job, independent of drift, with a timeout of that
-budget plus 35 minutes (65 minutes); a workflow test pins this relationship.
-The maximum 4096 own pulls admit 106036 requests:
-53018 seconds of pacing, or 3234098 seconds including one 30-second blocking
-operation per request, so the request cap alone cannot bound job time.
+budget plus 35 minutes (71 minutes); a workflow test pins this relationship.
+The maximum 4096 own pulls admit 157176 requests:
+78588 seconds of pacing, or 4799868 seconds including one blocking operation
+of 30 seconds per request (60 per list page), so the request cap alone cannot bound job time.
 A request above the cap exits 2 with its
 count, cap, window start, candidate count and narrowing option. A failure
 before publication leaves the manifest unchanged and reports the original error

@@ -21,15 +21,17 @@ Exit status: 0 on success or non-overlapping check, 1 on an overlap by
 another author or undecided file comparison in check without --warn-file,
 2 on a read, input or incomplete-scan error,
 3 when fill published the manifest but cleanup left a staging file or lock.
-SCAN_BUDGET_SECONDS gives network waits an 1800-second monotonic budget;
+SCAN_BUDGET_SECONDS gives network waits a 2160-second monotonic budget;
 requests reserve pacing and a full per-operation timeout. Waiting for a fetch
 ends at the deadline even if its blocking operations keep renewing their timeout.
 Fill checks the same deadline during preparation and immediately before atomic
 replacement; detected expiry refuses publication with status 2 and attempts
 staging-file and lock cleanup, reporting every failed path. Local CPU work and
 file operations are not interrupted, so the budget is not a hard whole-run time limit.
-CI gives the overlap job this budget plus 10 minutes.
-REQUEST_TIMEOUT is the 30-second timeout of each blocking network operation.
+CI gives the overlap job this budget plus 35 minutes.
+REQUEST_TIMEOUT is the 30-second timeout of each blocking network operation;
+a pull list page gets PULL_LIST_TIMEOUT, 60 seconds, and one retry after a network failure
+or an HTTP error status.
 Pagination reads each Link entry's rel parameter regardless of parameter order,
 case or quoting, splitting space-separated relation values. Only an exact next
 relation continues; other relations prove completion, and no rel supplies no evidence.

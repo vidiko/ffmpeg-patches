@@ -3,6 +3,7 @@
 """Network-free fixtures for Fairy turn detection and Forgejo discovery."""
 
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -57,10 +58,11 @@ def _routes():
     """Build mixed threads with paged reviews, stale rows, and missing rows."""
     return {
         fairy.settings_url(): {"max_response_items": 50},
-        "/pulls?state=open&poster=lusoris&limit=50&page=1": [
+        "/pulls?state=open&poster=lusoris&limit=10&page=1": [
             {"number": 1, "user": {"login": "lusoris"}},
             {"number": 99, "user": {"login": "other"}},
         ],
+        "/pulls?state=open&poster=lusoris&limit=10&page=2": [],
         "/issues?type=issues&state=open&created_by=lusoris&limit=50&page=1": [{"number": 2}],
         FEED + "?only-performed-by=true&limit=50&page=1": [
             _activity(1),
@@ -107,7 +109,7 @@ class FairyUnansweredTest(unittest.TestCase):
         login_env = unittest.mock.patch.dict(os.environ)
         login_env.start()
         self.addCleanup(login_env.stop)
-        for name in ("HOST", "REPO", "BOT_REVIEWER", "LOGIN"):
+        for name in ("HOST", "REPO", "BOT_REVIEWER", "LOGIN", "PULL_PAGE"):
             os.environ.pop(f"FFMPEG_FORGEJO_{name}", None)
         os.environ["FFMPEG_FORGEJO_LOGIN"] = "lusoris"
         if hasattr(fairy, "PAGE_CACHE"):
@@ -155,7 +157,7 @@ class FairyUnansweredTest(unittest.TestCase):
 
     def test_main_invalid_settings_reported_before_network(self):
         """Bad host and repo settings fail before network or login discovery."""
-        for name, value in (("HOST", "http://bad"), ("REPO", "bad")):
+        for name, value in (("HOST", "http://bad"), ("REPO", "bad"), ("PULL_PAGE", "51")):
             output, errors = io.StringIO(), io.StringIO()
             with (
                 self.subTest(setting=name),
@@ -212,9 +214,9 @@ class FairyUnansweredTest(unittest.TestCase):
         self.assertEqual(
             request.call_args_list,
             [
-                unittest.mock.call("https://custom.forge/api/v1/settings/api", timeout=30),
+                unittest.mock.call("https://custom.forge/api/v1/settings/api", timeout=60),
                 unittest.mock.call(
-                    "https://custom.forge/api/v1/repos/owner/project/issues/1/comments", timeout=30
+                    "https://custom.forge/api/v1/repos/owner/project/issues/1/comments", timeout=60
                 ),
             ],
         )
@@ -307,6 +309,7 @@ class FairyUnansweredTest(unittest.TestCase):
                 side_effect=AssertionError("keyring forbidden"),
             ) as keyring,
             unittest.mock.patch.object(fairy, "paginated", return_value=[]),
+            unittest.mock.patch.object(fairy, "read_open_pulls", return_value=[]),
         ):
             for who in ("other_user", ""):
                 with self.subTest(login=who):
@@ -457,6 +460,83 @@ class FairyUnansweredTest(unittest.TestCase):
         self.assertEqual(output, "")
         self.assertIn("checked_prs=1 checked_issues=0 unanswered=0", errors)
 
+    def test_unread_pull_page_fails_without_threads(self):
+        """Exit 1 without output when a pull page stays unread after its one retry."""
+        output, errors = io.StringIO(), io.StringIO()
+        error = TimeoutError("timed out")
+        with (
+            unittest.mock.patch.object(
+                fairy, "get", side_effect=[{"max_response_items": 50}, error, error]
+            ) as get,
+            unittest.mock.patch.object(fairy.time, "sleep") as sleep,
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(errors),
+        ):
+            self.assertEqual(fairy.main([]), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(get.call_count, 3)
+        sleep.assert_called_once_with(10)
+
+    def _run_with_get(self, get):
+        """Run main with a stubbed get and return its status and output."""
+        output, errors = io.StringIO(), io.StringIO()
+        with (
+            unittest.mock.patch.object(fairy, "get", side_effect=get),
+            unittest.mock.patch.object(fairy.time, "sleep"),
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(errors),
+        ):
+            return fairy.main([]), output.getvalue(), errors.getvalue()
+
+    def test_pull_closed_between_pages_fails(self):
+        """Exit 1 without threads when a closing pull moves another one out of the read."""
+        numbers = list(range(1, 16))
+        pages = []
+
+        def fetch(path):
+            """Serve pull pages and close pull 1 after the first page was read."""
+            if not path.startswith("/pulls?"):
+                return [_word()] if path.endswith("/comments") else _settings_get(path)
+            pages.append(path)
+            if len(pages) == 2:
+                numbers.remove(1)
+            start = 10 * (int(path.rsplit("=", 1)[1]) - 1)
+            return [
+                {"number": number, "user": {"login": "lusoris"}}
+                for number in numbers[start : start + 10]
+            ]
+
+        status, output, errors = self._run_with_get(fetch)
+        self.assertEqual((status, output), (1, ""), errors)
+        self.assertIn("pull listing changed during the read; rerun the scan", errors)
+
+    def test_repeated_pull_fails(self):
+        """Exit 1 when a new pull moves a read one onto the next page."""
+        rows = [{"number": number, "user": {"login": "lusoris"}} for number in range(1, 11)]
+
+        def fetch(path):
+            """Repeat the last pull of page one on page two."""
+            if not path.startswith("/pulls?"):
+                return _settings_get(path)
+            return {"1": rows, "2": rows[-1:]}.get(path.rsplit("=", 1)[1], [])
+
+        status, output, errors = self._run_with_get(fetch)
+        self.assertEqual((status, output), (1, ""), errors)
+        self.assertIn("duplicate pull number in listing: 10", errors)
+
+    def test_cut_response_reported(self):
+        """Exit 1 with one error line when the forge cuts a response twice."""
+
+        def fetch(path):
+            """Answer settings and cut every other response."""
+            if path == fairy.settings_url():
+                return _settings_get(path)
+            raise http.client.IncompleteRead(b"")
+
+        status, output, errors = self._run_with_get(fetch)
+        self.assertEqual((status, output), (1, ""), errors)
+        self.assertIn("error: IncompleteRead", errors)
+
     def test_main_refused_feed_url_reported(self):
         """Refused feed URLs fail distinctly from malformed JSON before network I/O."""
         read_pages = fairy.paginated
@@ -473,6 +553,7 @@ class FairyUnansweredTest(unittest.TestCase):
                     unittest.mock.patch.object(fairy, "discover_page_size", return_value=50),
                     unittest.mock.patch.object(fairy.forge_settings, "api_base", return_value=base),
                     unittest.mock.patch.object(fairy, "paginated", side_effect=pages),
+                    unittest.mock.patch.object(fairy, "read_open_pulls", return_value=[]),
                     unittest.mock.patch.object(fairy.urllib.request, "urlopen") as request,
                     contextlib.redirect_stdout(output),
                     contextlib.redirect_stderr(errors),
@@ -500,7 +581,7 @@ class FairyUnansweredTest(unittest.TestCase):
                     issue = {"number": 3, "state": "open", **metadata}
                     routes = {
                         fairy.settings_url(): {"max_response_items": 50},
-                        "/pulls?state=open&poster=lusoris&limit=50&page=1": [],
+                        "/pulls?state=open&poster=lusoris&limit=10&page=1": [],
                         "/issues?type=issues&state=open&created_by=lusoris&limit=50&page=1": []
                         if from_activity
                         else [issue],
@@ -592,7 +673,7 @@ class FairyUnansweredTest(unittest.TestCase):
                 unittest.mock.patch.object(fairy.urllib.request, "urlopen") as unrestricted,
             ):
                 self.assertEqual(fairy.get(path), [])
-            request.assert_called_once_with(url, timeout=30)
+            request.assert_called_once_with(url, timeout=60)
             unrestricted.assert_not_called()
 
     def test_redirect_refuses_http(self):
@@ -717,7 +798,7 @@ class FairyUnansweredTest(unittest.TestCase):
         """A comment row missing 'user' exits 1 with malformed response message."""
         routes = {
             fairy.settings_url(): {"max_response_items": 50},
-            "/pulls?state=open&poster=lusoris&limit=50&page=1": [],
+            "/pulls?state=open&poster=lusoris&limit=10&page=1": [],
             "/issues?type=issues&state=open&created_by=lusoris&limit=50&page=1": [{"number": 1}],
             FEED + "?only-performed-by=true&limit=50&page=1": [],
             "/issues/1/comments": [{"body": "no user field", "created_at": NEW}],
@@ -736,9 +817,10 @@ class FairyUnansweredTest(unittest.TestCase):
         """A reviews payload that is a dict instead of a list exits 1 with message."""
         routes = {
             fairy.settings_url(): {"max_response_items": 50},
-            "/pulls?state=open&poster=lusoris&limit=50&page=1": [
+            "/pulls?state=open&poster=lusoris&limit=10&page=1": [
                 {"number": 1, "user": {"login": "lusoris"}}
             ],
+            "/pulls?state=open&poster=lusoris&limit=10&page=2": [],
             "/issues?type=issues&state=open&created_by=lusoris&limit=50&page=1": [],
             FEED + "?only-performed-by=true&limit=50&page=1": [],
             "/issues/1/comments": [],
@@ -752,13 +834,16 @@ class FairyUnansweredTest(unittest.TestCase):
         ):
             self.assertEqual(fairy.main([]), 1)
         self.assertEqual(output.getvalue(), "")
-        self.assertIn("fairy_unanswered: malformed API response:", errors.getvalue())
+        self.assertEqual(
+            errors.getvalue(),
+            "fairy_unanswered: malformed API response: expected a list from /pulls/1/reviews\n",
+        )
 
     def test_malformed_issue_row_missing_number(self):
         """An issue row missing 'number' exits 1 with malformed response message."""
         routes = {
             fairy.settings_url(): {"max_response_items": 50},
-            "/pulls?state=open&poster=lusoris&limit=50&page=1": [],
+            "/pulls?state=open&poster=lusoris&limit=10&page=1": [],
             "/issues?type=issues&state=open&created_by=lusoris&limit=50&page=1": [
                 {"state": "open"}
             ],
@@ -928,7 +1013,7 @@ class FairyUnansweredTest(unittest.TestCase):
         self.assertEqual(rc2, 0)
         self.assertEqual(calls.count(fairy.settings_url()), 2)
         self.assertIn("checked_prs=45", errors_run2.getvalue())
-        self.assertIn("/pulls?state=open&poster=lusoris&limit=20&page=3", calls)
+        self.assertIn("/pulls?state=open&poster=lusoris&limit=10&page=6", calls)
 
     def test_page_size_negative_invalid_settings_reported(self):
         """Invalid max_response_items values raise ValueError and exit 1 in main."""

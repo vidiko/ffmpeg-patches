@@ -28,7 +28,7 @@ CI_PRE_PLAN_SECONDS = 3.6
 CI_FILE_LISTING_SECONDS = 1.08
 BUDGET_HEADROOM = 1.2
 # Overhead for setup, the recorded pull check and upload.
-OVERLAP_JOB_OVERHEAD_SECONDS = 600
+OVERLAP_JOB_OVERHEAD_SECONDS = 2100
 
 
 def github_yaml_files() -> list[Path]:
@@ -302,7 +302,7 @@ class WorkflowActionsTest(unittest.TestCase):
             upstream_forge.SCAN_BUDGET_SECONDS + OVERLAP_JOB_OVERHEAD_SECONDS,
         )
         recorded = next(step for step in job["steps"] if step.get("id") == "recorded")
-        self.assertEqual(recorded.get("timeout-minutes"), 5)
+        self.assertEqual(recorded.get("timeout-minutes"), 30)
         self.assertLessEqual(
             upstream_forge.SCAN_BUDGET_SECONDS
             + upstream_forge.REQUEST_TIMEOUT

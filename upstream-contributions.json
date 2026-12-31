@@ -1,5 +1,5 @@
 {
-  "checked": "2026-12-23",
+  "checked": "2026-12-28",
   "contributions": [
     {
       "number": 24045,
@@ -17358,6 +17358,109 @@
           "seen": "2026-12-23"
         }
       ]
+    },
+    {
+      "number": 27253,
+      "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27253",
+      "title": "avcodec/libx264: keep mb_info rectangles inside the map",
+      "base": "master",
+      "state": "open",
+      "merged_at": "",
+      "merged_commit": "",
+      "in_release": "",
+      "patch": "",
+      "project": "vmafx",
+      "note": "Standalone FFmpeg change; no series patch is linked to it.",
+      "fixes_issues": [],
+      "related": [
+        {
+          "number": 25829,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-28"
+        },
+        {
+          "number": 26215,
+          "kind": "pull",
+          "author": "GeekQAQ",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-28"
+        },
+        {
+          "number": 26372,
+          "kind": "pull",
+          "author": "clementperon",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-28"
+        },
+        {
+          "number": 26467,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-28"
+        },
+        {
+          "number": 26508,
+          "kind": "pull",
+          "author": "luoye-cpu",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-28"
+        },
+        {
+          "number": 26595,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "merged",
+          "seen": "2026-12-28"
+        },
+        {
+          "number": 26692,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-28"
+        },
+        {
+          "number": 26904,
+          "kind": "pull",
+          "author": "bcoudurier",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-28"
+        },
+        {
+          "number": 27084,
+          "kind": "pull",
+          "author": "yuygfgg",
+          "reason": "same-files",
+          "state": "open",
+          "seen": "2026-12-28"
+        }
+      ]
+    },
+    {
+      "number": 27268,
+      "url": "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27268",
+      "title": "avcodec/libx264: do not build an mb_info map that x264 will not free",
+      "base": "master",
+      "state": "merged",
+      "merged_at": "2026-12-28T17:19:01Z",
+      "merged_commit": "3aec909fd9671ba37503f151cc9ceece0c69d25d",
+      "in_release": "",
+      "patch": "",
+      "project": "vmafx",
+      "note": "Standalone FFmpeg change; no series patch is linked to it.",
+      "fixes_issues": [],
+      "related": []
     }
   ]
 }

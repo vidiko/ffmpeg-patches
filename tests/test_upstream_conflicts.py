@@ -91,7 +91,7 @@ class UpstreamConflictsTest(unittest.TestCase):
         login_env = unittest.mock.patch.dict(os.environ)
         login_env.start()
         self.addCleanup(login_env.stop)
-        for name in ("HOST", "REPO", "BOT_REVIEWER", "LOGIN"):
+        for name in ("HOST", "REPO", "BOT_REVIEWER", "LOGIN", "PULL_PAGE"):
             os.environ.pop(f"FFMPEG_FORGEJO_{name}", None)
         os.environ["FFMPEG_FORGEJO_LOGIN"] = "lusoris"
         fairy.PAGE_CACHE.clear()
@@ -269,8 +269,8 @@ class UpstreamConflictsTest(unittest.TestCase):
 
     def test_forge_red_and_green(self):
         """Query open pulls filtered by poster=lusoris and return 1 or 0 accordingly."""
-        listing_path = "/pulls?state=open&poster=lusoris&limit=50&page=1"
-        empty_path = "/pulls?state=open&poster=lusoris&limit=50&page=2"
+        listing_path = "/pulls?state=open&poster=lusoris&limit=10&page=1"
+        empty_path = "/pulls?state=open&poster=lusoris&limit=10&page=2"
         settings_path = "https://code.ffmpeg.org/api/v1/settings/api"
         red_rows = [_pull(25713, True), _pull(25664, False), _pull(25707, True)]
         green_rows = [_pull(25713, True), _pull(25664, True), _pull(25707, True)]
@@ -323,7 +323,7 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertEqual(
             get.call_args_list[1:],
             [
-                unittest.mock.call(f"/pulls?state=open&poster=lusoris&limit=50&page={page}")
+                unittest.mock.call(f"/pulls?state=open&poster=lusoris&limit=10&page={page}")
                 for page in (1, 2, 3, 1, 2, 3)
             ],
         )
@@ -354,30 +354,158 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertIn("pull listing changed", stderr)
 
     def test_short_pages_exhaust_cap(self) -> None:
-        """Refuse five nonempty pages without a warning or partial findings."""
-        pages = [[_pull(number, False)] for number in range(1, 6)]
+        """Refuse a listing without an empty page and print no partial findings."""
+        limit = fairy.max_pull_pages(10)
+        pages = [[_pull(number, False)] for number in range(1, limit + 1)]
         with unittest.mock.patch.object(
             fairy, "get", side_effect=[{"max_response_items": 50}, *pages]
         ) as get:
             rc, stdout, stderr = _run_main()
         self.assertEqual(rc, 2, stderr)
         self.assertEqual(stdout, "")
-        self.assertEqual(get.call_count, 6)
+        self.assertEqual(get.call_count, 1 + limit)
         self.assertTrue(stderr.startswith("upstream_conflicts: incomplete pull listing"))
         self.assertIn("/pulls?state=open&poster=lusoris", stderr)
-        self.assertIn("5 pages", stderr)
+        self.assertIn("21 pages", stderr)
         self.assertNotIn("warning", stderr)
 
     def test_empty_page_at_cap(self) -> None:
-        """Accept an empty fifth page after four short pages."""
-        pages = [[_pull(number, True)] for number in range(1, 5)] + [[]]
+        """Accept an empty last allowed page after short pages."""
+        limit = fairy.max_pull_pages(10)
+        pages = [[_pull(number, True)] for number in range(1, limit)] + [[]]
         with unittest.mock.patch.object(
             fairy, "get", side_effect=[{"max_response_items": 50}, *pages, *pages]
         ) as get:
             rc, stdout, stderr = _run_main()
         self.assertEqual((rc, stdout), (0, ""), stderr)
-        self.assertIn("open_pulls=4 mergeable_false=0", stderr)
-        self.assertEqual(get.call_count, 11)
+        self.assertIn(f"open_pulls={limit - 1} mergeable_false=0", stderr)
+        self.assertEqual(get.call_count, 1 + 2 * limit)
+
+    def test_unread_page_stops_scan(self) -> None:
+        """Exit 2 without findings when a page stays unread after its one retry."""
+        page_1 = "/pulls?state=open&poster=lusoris&limit=10&page=1"
+        page_2 = "/pulls?state=open&poster=lusoris&limit=10&page=2"
+        rows = [_pull(number, False) for number in range(1, 11)]
+        for error in (
+            TimeoutError("timed out"),
+            urllib.error.URLError("unreachable"),
+            http.client.IncompleteRead(b""),
+        ):
+            with (
+                self.subTest(error=type(error).__name__),
+                unittest.mock.patch.object(
+                    fairy, "get", side_effect=[{"max_response_items": 50}, rows, error, error]
+                ) as get,
+                unittest.mock.patch.object(fairy.time, "sleep") as sleep,
+            ):
+                rc, stdout, stderr = _run_main()
+                self.assertEqual((rc, stdout), (2, ""), stderr)
+                self.assertIn("warning: pull list page not read", stderr)
+                self.assertNotIn("open_pulls=", stderr)
+                self.assertEqual(
+                    [call.args[0] for call in get.call_args_list[1:]], [page_1, page_2, page_2]
+                )
+                sleep.assert_called_once_with(10)
+
+    def test_retry_that_succeeds(self) -> None:
+        """Report every conflict when the second try of one page answers."""
+        page_1 = [_pull(number, True) for number in range(1, 11)]
+        page_2 = [_pull(11, False)]
+        with (
+            unittest.mock.patch.object(
+                fairy,
+                "get",
+                side_effect=[
+                    {"max_response_items": 50},
+                    page_1,
+                    TimeoutError("timed out"),
+                    page_2,
+                    [],
+                    page_1,
+                    page_2,
+                    [],
+                ],
+            ) as get,
+            unittest.mock.patch.object(fairy.time, "sleep") as sleep,
+        ):
+            rc, stdout, stderr = _run_main()
+        self.assertEqual(rc, 1, stderr)
+        self.assertEqual(
+            stdout,
+            "11\tmergeable=false\tbranch-11\thttps://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/11\n",
+        )
+        self.assertIn("open_pulls=11 mergeable_false=1", stderr)
+        self.assertEqual(get.call_count, 8)
+        sleep.assert_called_once_with(10)
+
+    def test_full_last_page(self) -> None:
+        """Read the empty page behind a full last page and keep every pull."""
+        page_1 = [_pull(number, True) for number in range(1, 11)]
+        page_2 = [_pull(number, number != 20) for number in range(11, 21)]
+        with unittest.mock.patch.object(
+            fairy,
+            "get",
+            side_effect=[{"max_response_items": 50}, *([page_1, page_2, []] * 2)],
+        ) as get:
+            rc, stdout, stderr = _run_main()
+        self.assertEqual(rc, 1, stderr)
+        self.assertTrue(stdout.startswith("20\tmergeable=false\t"), stdout)
+        self.assertIn("open_pulls=20 mergeable_false=1", stderr)
+        self.assertEqual(
+            get.call_args_list[3],
+            unittest.mock.call("/pulls?state=open&poster=lusoris&limit=10&page=3"),
+        )
+
+    def test_malformed_page_is_not_retried(self) -> None:
+        """Exit 2 at once when a pull page is not a list."""
+        with (
+            unittest.mock.patch.object(
+                fairy, "get", side_effect=[{"max_response_items": 50}, {"message": "error"}]
+            ) as get,
+            unittest.mock.patch.object(fairy.time, "sleep") as sleep,
+        ):
+            rc, stdout, stderr = _run_main()
+        self.assertEqual((rc, stdout), (2, ""), stderr)
+        self.assertIn("expected a list", stderr)
+        self.assertEqual(get.call_count, 2)
+        sleep.assert_not_called()
+
+    def test_page_size_override(self) -> None:
+        """Ask for the configured page size, capped by the forge limit."""
+        for raw, forge_limit, wanted in (
+            ("", 50, 10),
+            ("50", 50, 50),
+            ("1", 50, 1),
+            ("30", 20, 20),
+        ):
+            with (
+                self.subTest(raw=raw, forge_limit=forge_limit),
+                unittest.mock.patch.dict(os.environ, {"FFMPEG_FORGEJO_PULL_PAGE": raw}),
+                unittest.mock.patch.object(
+                    fairy, "get", side_effect=[{"max_response_items": forge_limit}, []]
+                ) as get,
+            ):
+                rc, _, stderr = _run_main()
+                self.assertEqual(rc, 0, stderr)
+                self.assertEqual(
+                    get.call_args_list[1],
+                    unittest.mock.call(f"/pulls?state=open&poster=lusoris&limit={wanted}&page=1"),
+                )
+
+    def test_invalid_page_size_reported_before_network(self) -> None:
+        """Exit 2 and name the setting before any request."""
+        for raw in ("0", "51", "08", "ten", "10\n"):
+            with (
+                self.subTest(raw=raw),
+                unittest.mock.patch.dict(os.environ, {"FFMPEG_FORGEJO_PULL_PAGE": raw}),
+                unittest.mock.patch.object(fairy, "get") as get,
+                unittest.mock.patch.object(conflicts.forge_settings, "login") as login,
+            ):
+                rc, stdout, stderr = _run_main()
+                self.assertEqual((rc, stdout), (2, ""))
+                self.assertIn("invalid FFMPEG_FORGEJO_PULL_PAGE", stderr)
+                get.assert_not_called()
+                login.assert_not_called()
 
     def test_empty_first_page(self) -> None:
         """Finish an empty listing after the first page without a second read."""
@@ -389,8 +517,8 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertIn("open_pulls=0 mergeable_false=0", stderr)
         self.assertEqual(get.call_count, 2)
 
-    def test_paginated_default_stops_on_short_page(self) -> None:
-        """Keep the original short-page stop for callers using default pagination."""
+    def test_paginated_stops_on_short_page(self) -> None:
+        """Stop generic pagination at the first short page."""
         rows = [_pull(1, True)]
         with unittest.mock.patch.object(
             fairy, "get", side_effect=[{"max_response_items": 50}, rows]
@@ -422,7 +550,7 @@ class UpstreamConflictsTest(unittest.TestCase):
     def test_incomplete_listing(self):
         """Exit 2 when every page up to the configured page cap is full."""
         routes = {"https://code.ffmpeg.org/api/v1/settings/api": {"max_response_items": 2}}
-        for page in range(1, conflicts.MAX_PAGES + 1):
+        for page in range(1, fairy.max_pull_pages(2) + 1):
             routes[f"/pulls?state=open&poster=lusoris&limit=2&page={page}"] = [
                 _pull(page * 2 - 1, True),
                 _pull(page * 2, True),
@@ -466,8 +594,8 @@ class UpstreamConflictsTest(unittest.TestCase):
         os.environ.pop("FFMPEG_FORGEJO_LOGIN", None)
         routes = {
             "https://code.ffmpeg.org/api/v1/settings/api": {"max_response_items": 50},
-            "/pulls?state=open&poster=lusoris&limit=50&page=1": [_pull(25664, False)],
-            "/pulls?state=open&poster=lusoris&limit=50&page=2": [],
+            "/pulls?state=open&poster=lusoris&limit=10&page=1": [_pull(25664, False)],
+            "/pulls?state=open&poster=lusoris&limit=10&page=2": [],
         }
         with (
             unittest.mock.patch.object(
@@ -663,10 +791,10 @@ class UpstreamConflictsTest(unittest.TestCase):
         """Reject a pull row whose user.login does not match the configured login."""
         routes = {
             "https://code.ffmpeg.org/api/v1/settings/api": {"max_response_items": 50},
-            "/pulls?state=open&poster=lusoris&limit=50&page=1": [
+            "/pulls?state=open&poster=lusoris&limit=10&page=1": [
                 _pull(25664, False, login="other")
             ],
-            "/pulls?state=open&poster=lusoris&limit=50&page=2": [],
+            "/pulls?state=open&poster=lusoris&limit=10&page=2": [],
         }
         with unittest.mock.patch.object(fairy, "get", side_effect=routes.__getitem__):
             rc, stdout, stderr = _run_main()
@@ -766,7 +894,7 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertIn("key 'number' is written twice", stderr)
 
     def test_request_deadline(self):
-        """Pass timeout=30 to OPENER.open for settings discovery and pull listing reads."""
+        """Pass timeout=60 to OPENER.open for settings discovery and pull listing reads."""
         listing_bytes = json.dumps([_pull(25664, False)]).encode("utf-8")
         with unittest.mock.patch.object(
             fairy.OPENER,
@@ -783,16 +911,16 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertEqual(
             opener_mock.call_args_list,
             [
-                unittest.mock.call("https://code.ffmpeg.org/api/v1/settings/api", timeout=30),
+                unittest.mock.call("https://code.ffmpeg.org/api/v1/settings/api", timeout=60),
                 unittest.mock.call(
                     "https://code.ffmpeg.org/api/v1/repos/FFmpeg/FFmpeg/"
-                    "pulls?state=open&poster=lusoris&limit=50&page=1",
-                    timeout=30,
+                    "pulls?state=open&poster=lusoris&limit=10&page=1",
+                    timeout=60,
                 ),
                 unittest.mock.call(
                     "https://code.ffmpeg.org/api/v1/repos/FFmpeg/FFmpeg/"
-                    "pulls?state=open&poster=lusoris&limit=50&page=2",
-                    timeout=30,
+                    "pulls?state=open&poster=lusoris&limit=10&page=2",
+                    timeout=60,
                 ),
             ],
         )
@@ -844,7 +972,10 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertIn("refused URL:", refused_err)
         stream = io.BytesIO(b"boom")
         http_error = urllib.error.HTTPError("https://code.ffmpeg.org", 502, "bad", {}, stream)
-        with unittest.mock.patch.object(fairy, "get", side_effect=http_error):
+        with (
+            unittest.mock.patch.object(fairy, "get", side_effect=http_error),
+            unittest.mock.patch.object(fairy.time, "sleep"),
+        ):
             err_rc, err_out, err_stderr = _run_main()
         self.assertEqual(err_rc, 2)
         self.assertEqual(err_out, "")
@@ -902,8 +1033,13 @@ class UpstreamConflictsTest(unittest.TestCase):
             unittest.mock.patch.object(
                 fairy,
                 "get",
-                side_effect=[{"max_response_items": 50}, http.client.IncompleteRead(b"[")],
+                side_effect=[
+                    {"max_response_items": 50},
+                    http.client.IncompleteRead(b"["),
+                    http.client.IncompleteRead(b"["),
+                ],
             ) as get_mock,
+            unittest.mock.patch.object(fairy.time, "sleep"),
         ):
             try:
                 rc, stdout, stderr = _run_main()
@@ -912,10 +1048,10 @@ class UpstreamConflictsTest(unittest.TestCase):
             else:
                 self.assertEqual(rc, 2)
                 self.assertEqual(stdout, "")
-                self.assertTrue(stderr.startswith("upstream_conflicts: "))
+                self.assertIn("\nupstream_conflicts: ", stderr)
                 self.assertEqual(
                     get_mock.call_args_list[1],
-                    unittest.mock.call("/pulls?state=open&poster=lusoris&limit=50&page=1"),
+                    unittest.mock.call("/pulls?state=open&poster=lusoris&limit=10&page=1"),
                 )
         with (
             self.subTest(stage="login"),
@@ -935,15 +1071,15 @@ class UpstreamConflictsTest(unittest.TestCase):
                 self.assertTrue(login_err.startswith("upstream_conflicts: "))
 
     def test_workflow_timeout_covers_worst_case_scan(self):
-        """Ensure job timeout-minutes covers settings plus two MAX_PAGES scans and setup."""
+        """Cover setup, settings and two reads of 50 pulls with every page retried at the limit."""
         if not (ROOT / ".github").is_dir():
             self.skipTest("workflow directory absent in isolated archive fixture")
         workflow_path = ROOT / ".github" / "workflows" / "upstream-conflicts.yml"
         workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
         timeout_seconds = workflow["jobs"]["conflicts"]["timeout-minutes"] * 60
-        worst_case_seconds = (
-            1 + 2 * conflicts.MAX_PAGES
-        ) * conflicts.fairy_unanswered.REQUEST_TIMEOUT_S + 180
+        pages = 2 * (50 // int(conflicts.forge_settings.DEFAULT_PULL_PAGE) + 1)
+        limit = fairy.REQUEST_TIMEOUT_S
+        worst_case_seconds = limit + pages * (2 * limit + fairy.PULL_RETRY_PAUSE_S) + 180
         self.assertGreaterEqual(timeout_seconds, worst_case_seconds)
 
     def test_workflow_shape(self):
@@ -957,7 +1093,7 @@ class UpstreamConflictsTest(unittest.TestCase):
         self.assertIn("workflow_dispatch", workflow["on"])
         self.assertEqual(workflow["permissions"], {"contents": "read"})
         job = workflow["jobs"]["conflicts"]
-        self.assertEqual(job["timeout-minutes"], 10)
+        self.assertEqual(job["timeout-minutes"], 30)
         self.assertIn("vars.FFMPEG_FORGEJO_LOGIN", job["env"]["FFMPEG_FORGEJO_LOGIN"])
         check_steps = [
             step

@@ -57,6 +57,8 @@
 # Environment: FFMPEG_FORGEJO_HOST (default https://code.ffmpeg.org),
 #   FFMPEG_FORGEJO_REPO (default FFmpeg/FFmpeg), FFMPEG_FORGEJO_BASE (default master),
 #   FFMPEG_FORGEJO_API (API base override, for tests), FFMPEG_FORGEJO_GIT (upstream Git URL override),
+#   FFMPEG_FORGEJO_PULL_PAGE (own open pulls per list page, 1 to 50, default 10),
+#   FFMPEG_FORGEJO_PULL_RETRY_PAUSE (seconds before the one retry of an unread page, default 10),
 #   FFMPEG_FORGEJO_BOT_REVIEWER (default Forgejo_Fairy), FFMPEG_FORGEJO_OFFLINE=1 (skip optional check).
 set -euo pipefail
 
@@ -82,6 +84,11 @@ REPO="${FFMPEG_FORGEJO_REPO:-FFmpeg/FFmpeg}"
 BASE="${FFMPEG_FORGEJO_BASE:-master}"
 GIT_URL="${FFMPEG_FORGEJO_GIT:-$HOST/$REPO.git}"
 page_size=""
+PULL_LIST_MAX=950
+PULL_PAGE="${FFMPEG_FORGEJO_PULL_PAGE:-10}"
+[[ "$PULL_PAGE" =~ ^([1-9]|[1-4][0-9]|50)$ ]] || die "FFMPEG_FORGEJO_PULL_PAGE must be an integer from 1 to 50: $PULL_PAGE"
+PULL_RETRY_PAUSE="${FFMPEG_FORGEJO_PULL_RETRY_PAUSE:-10}"
+[[ "$PULL_RETRY_PAUSE" =~ ^[0-9]{1,3}$ ]] || die "FFMPEG_FORGEJO_PULL_RETRY_PAUSE must be 0 to 999 seconds: $PULL_RETRY_PAUSE"
 BOT_REVIEWER="${FFMPEG_FORGEJO_BOT_REVIEWER:-Forgejo_Fairy}"
 SWEPT_SHA=""
 
@@ -584,26 +591,64 @@ for item in items:
   fi
 }
 
+# read_pull_page PATH: read one pull list page; try once more after a pause.
+read_pull_page() {
+  local out
+  if out="$(api GET "$1")"; then
+    printf '%s\n' "$out"
+    return 0
+  fi
+  printf 'ffmpeg-forgejo: pull list page not read; one more try in %s s: %s\n' "$PULL_RETRY_PAUSE" "$1" >&2
+  sleep "$PULL_RETRY_PAUSE"
+  out="$(api GET "$1")" || return 1
+  printf '%s\n' "$out"
+}
+
+# read_open_pulls LOGIN: print the number of nonempty pages, then the login's open pulls, oldest first, as one JSON list.
+# Reads until an empty page and refuses an unread page or more pages than PULL_LIST_MAX pulls fill.
+# Pages hold PULL_PAGE pulls or fewer when the forge limit in page_size is lower.
+read_open_pulls() {
+  local encoded_me max_pages pull_page out parsed limit="$PULL_PAGE" pages=""
+  [ -n "$page_size" ] || die "read_open_pulls: page size not discovered"
+  [ "$page_size" -ge "$limit" ] || limit="$page_size"
+  encoded_me="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")" || return 1
+  max_pages=$(((PULL_LIST_MAX + limit - 1) / limit))
+  for ((pull_page = 1; pull_page <= max_pages + 1; pull_page++)); do
+    if ! out="$(read_pull_page "/repos/$REPO/pulls?state=open&sort=oldest&poster=$encoded_me&limit=$limit&page=$pull_page")"; then
+      printf 'ffmpeg-forgejo: cannot list own open pull requests: page %s not read.\n' "$pull_page" >&2
+      return 1
+    fi
+    if ! parsed="$(python3 -c 'import json, sys
+rows = json.load(sys.stdin)
+if not isinstance(rows, list): raise SystemExit(1)
+print(len(rows))
+print(json.dumps(rows))' <<<"$out" 2>/dev/null)"; then
+      printf 'ffmpeg-forgejo: cannot parse own open pull requests: page %s.\n' "$pull_page" >&2
+      return 1
+    fi
+    if [ "${parsed%%$'\n'*}" -eq 0 ]; then
+      python3 -c 'import json, sys
+print(sys.argv[1])
+print(json.dumps([row for page in sys.stdin if page.strip() for row in json.loads(page)]))' \
+        "$((pull_page - 1))" <<<"$pages"
+      return
+    fi
+    pages+="${parsed#*$'\n'}"$'\n'
+  done
+  printf 'ffmpeg-forgejo: pagination limit reached: more than %s pages of own open pull requests.\n' "$max_pages" >&2
+  return 1
+}
+
 # list_open_pulls LOGIN: list open pulls oldest first as NUMBER HEAD-SHA BASE-REF MERGE-BASE lines; base.sha is left out because it moves with every base commit.
 list_open_pulls() {
-  local me="$1" pull_page out parsed count encoded_me
-  encoded_me="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$me")"
-  for ((pull_page = 1; pull_page <= 20; pull_page++)); do
-    if ! out="$(api GET "/repos/$REPO/pulls?state=open&sort=oldest&poster=$encoded_me&limit=50&page=$pull_page")"; then
-      printf 'ffmpeg-forgejo: cannot list own open pull requests; overlap not proven absent.\n' >&2
-      return 1
-    fi
-    if ! parsed="$(parse_open_pulls "$out")"; then
-      return 1
-    fi
-    count="${parsed%%$'\n'*}"
-    [ "$count" -ne 0 ] || break
-    if [ "$pull_page" -eq 20 ]; then
-      printf 'ffmpeg-forgejo: more than 19 pages of own open pull requests; overlap not proven absent.\n' >&2
-      return 1
-    fi
-    printf '%s\n' "${parsed#*$'\n'}"
-  done
+  local out parsed
+  if ! out="$(read_open_pulls "$1")"; then
+    printf 'ffmpeg-forgejo: overlap not proven absent.\n' >&2
+    return 1
+  fi
+  parsed="$(parse_open_pulls "${out#*$'\n'}")" || return 1
+  [ "${parsed%%$'\n'*}" -ne 0 ] || return 0
+  printf '%s\n' "${parsed#*$'\n'}"
 }
 
 # report_overlap_all RECORDS...: report overlapping pulls and own-open summary.
@@ -657,6 +702,7 @@ check_pr_overlap() {
   local branch="$1" me="$2" allowed="$3" mode="${4:-first}"
   local round line number shared rc snapshot_a snapshot_b
   local -a lines=() numbers=() overlapping_records=()
+  discover_page_size
   prepare_overlap_candidates "$branch" || return 1
   for ((round = 1; round <= 3; round++)); do
     if ! snapshot_a="$(list_open_pulls "$me")"; then
@@ -749,11 +795,34 @@ print(json.dumps([row for page in sys.stdin if page.strip() for row in json.load
   die "pagination limit reached for $path after $max_pages pages; listing incomplete"
 }
 
-# own_open_pulls LOGIN: list only the login's open pulls.
+# pull_numbers: print the sorted pull numbers of a JSON pull list on stdin; a row without one counts as itself, its reader judges it.
+pull_numbers() {
+  python3 -c 'import json, sys
+print(sorted(json.dumps(row.get("number", row) if isinstance(row, dict) else row) for row in json.load(sys.stdin)))' 2>/dev/null
+}
+
+# own_open_pulls LOGIN: list only the login's open pulls as JSON.
+# A pull can move to a page already read, so a list counts only when two reads in a row name the same pulls.
 own_open_pulls() {
-  local encoded_me
-  encoded_me="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1")" || return 1
-  api_list "/repos/$REPO/pulls?state=open&poster=$encoded_me&"
+  local me="$1" round out numbers previous=""
+  for ((round = 1; round <= 3; round++)); do
+    out="$(read_open_pulls "$me")" || return 1
+    if [ "${out%%$'\n'*}" -eq 0 ]; then
+      printf '%s\n' "${out#*$'\n'}"
+      return 0
+    fi
+    if ! numbers="$(pull_numbers <<<"${out#*$'\n'}")"; then
+      printf 'ffmpeg-forgejo: cannot parse own open pull numbers.\n' >&2
+      return 1
+    fi
+    if [ "$numbers" = "$previous" ]; then
+      printf '%s\n' "${out#*$'\n'}"
+      return 0
+    fi
+    previous="$numbers"
+  done
+  printf 'ffmpeg-forgejo: own open pull requests changed during 3 reads; listing incomplete.\n' >&2
+  return 1
 }
 
 # check_comment_duplicate NUMBER BODY-FILE LOGIN: reject an own matching comment from JSON stdin.
@@ -965,6 +1034,7 @@ print(f"closed {url}")
 own_open_pr_numbers() {
   local me out
   me="$(login)" || die "cannot read login"
+  discover_page_size
   out="$(own_open_pulls "$me")" || exit 1
   python3 -c 'import json,sys
 for row in json.load(sys.stdin):

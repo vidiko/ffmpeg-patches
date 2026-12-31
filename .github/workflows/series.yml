@@ -23,7 +23,7 @@ env:
   # The Praetor engine of this repository. No job here runs it: the local hooks
   # and `make verify-all` read this pin through .config/lefthook/engine.sh, so
   # a newer praetorctl on a workstation cannot change what the gates decide.
-  PRAETOR_REF: 37f99c0218c6f9587fb129c942e81e467a888ad2
+  PRAETOR_REF: 700c8f740be94ddc2ba278b5d944283b49c266d8
 
 concurrency:
   # In a called run the context is the caller's, so the workflow name keeps a
@@ -102,6 +102,13 @@ jobs:
       - name: Mark the end of "checkout and Python"
         if: github.event.pull_request.draft != true
         run: echo "$(date +%s) checkout and Python" >> "$SERIES_SETUP_MARKS"
+      # The shared preset lets a pip-compile lock refresh skip the release age
+      # wait. That is safe only while each of those locks leaves out releases
+      # younger than three days. This step reads the locks that the pip-compile
+      # patterns in renovate.json name, and fails when one has no such cutoff.
+      - name: Check the release cutoff of the lock files
+        if: github.event.pull_request.draft != true
+        uses: plurano/horistes/actions/lock-cutoff@b32d8de2a71ed488d9da33795a71d48dfde69747 # v0.2.0
       # numpy: requirements-dev.in pins CIEDE2000 arithmetic for scripts/tonemap_parity.py (ADR-0002).
       # markdown-it-py: requirements-dev.in pins the Markdown parser of scripts/base_claims.py.
       # PyYAML: requirements-dev.in pins YAML support for lefthook.yml and workflow tests.

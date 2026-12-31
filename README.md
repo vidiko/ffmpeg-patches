@@ -166,8 +166,10 @@ Pull requests on the FFmpeg forge that came out of this series and its consumers
 | [25879](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25879) | `master` | open | avfilter/vf_hqdn3d_vulkan: add a Vulkan hqdn3d filter | 0023 |
 | [25885](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25885) | `master` | open | avfilter/vf_tonemap: add the bt2408_hable tone map | 0011, 0012 |
 | [25893](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25893) | `master` | open | avfilter/vf_hqdn3d: clamp the lowpass result to 16 bits | none |
+| [27253](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27253) | `master` | open | avcodec/libx264: keep mb_info rectangles inside the map | none |
+| [27268](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27268) | `master` | merged 2026-12-28 (`3aec909fd967`), in no release yet | avcodec/libx264: do not build an mb_info map that x264 will not free | none |
 
-State read from the FFmpeg forge on 2026-12-23.
+State read from the FFmpeg forge on 2026-12-28.
 <!-- upstream-contributions:end -->
 
 </details>

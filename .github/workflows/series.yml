@@ -23,7 +23,7 @@ env:
   # The Praetor engine of this repository. No job here runs it: the local hooks
   # and `make verify-all` read this pin through .config/lefthook/engine.sh, so
   # a newer praetorctl on a workstation cannot change what the gates decide.
-  PRAETOR_REF: 141849bb88326da0dd618c47742eb277f62b20c5
+  PRAETOR_REF: b21ed6d8a2dfdc051fb1c9cb7b1b79202b2de8ca
 
 concurrency:
   # In a called run the context is the caller's, so the workflow name keeps a

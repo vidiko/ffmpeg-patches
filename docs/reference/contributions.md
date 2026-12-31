@@ -44,9 +44,12 @@ review it and submit the update through the usual pull request process.
 Run `python3 scripts/upstream_conflicts.py` to list your open pull requests
 that the FFmpeg forge marks as unmergeable. It prints one line per pull and
 exits 1 when it finds any. The live scan filters by the configured login and
-reads until an empty page. If no empty page appears within 5 pages, it exits 2.
-A full first page or multiple nonempty pages trigger a second read. The scan
-exits 2 if the reads differ in pull number, `mergeable`, `head.ref`, URL or
+reads until an empty page. It asks for 10 pulls per page, which the forge still
+answers when a page of 50 times out; `FFMPEG_FORGEJO_PULL_PAGE` changes the
+size (1 to 50). A page without an answer after 60 s is tried once more after
+10 s. If it stays unread, or if more than 200 pulls (rounded up to a full page)
+are open, the scan exits 2 and prints no pull. A full first page or multiple
+nonempty pages trigger a second read. The scan exits 2 if the reads differ in pull number, `mergeable`, `head.ref`, URL or
 poster, if a pull appears twice in one read, or if a settings or network
 error occurs. `--from-json FILE` requires `FFMPEG_FORGEJO_LOGIN` and reads the
 saved listing from a regular file of at most 16 MiB without network or keyring
@@ -203,7 +206,7 @@ Local CPU work and local file operations are not interrupted, so the budget is
 not a hard whole-run time limit. On detected expiry no further fetch is
 admitted; the process can exit while the outstanding read finishes. Overlaps run
 in a separate workflow job, independent of drift, with a timeout of that
-budget plus 10 minutes (40 minutes); a workflow test pins this relationship.
+budget plus 35 minutes (65 minutes); a workflow test pins this relationship.
 The maximum 4096 own pulls admit 106036 requests:
 53018 seconds of pacing, or 3234098 seconds including one 30-second blocking
 operation per request, so the request cap alone cannot bound job time.

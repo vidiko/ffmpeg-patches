@@ -17,9 +17,11 @@ from typing import Any
 DEFAULT_HOST = "https://code.ffmpeg.org"
 DEFAULT_REPO = "FFmpeg/FFmpeg"
 DEFAULT_BOT_REVIEWER = "Forgejo_Fairy"
+DEFAULT_PULL_PAGE = "10"
 
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 LOGIN_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
+PULL_PAGE_PATTERN = re.compile(r"[1-9]|[1-4][0-9]|50")
 
 
 def validate_host(raw: str) -> str:
@@ -59,6 +61,14 @@ def validate_login(raw: str) -> str:
     if not isinstance(raw, str) or not LOGIN_PATTERN.fullmatch(raw):
         raise ValueError(f"invalid FFMPEG_FORGEJO_LOGIN: {raw!r}")
     return raw
+
+
+def pull_page() -> int:
+    """Return the validated number of own open pulls per list page."""
+    raw = os.environ.get("FFMPEG_FORGEJO_PULL_PAGE") or DEFAULT_PULL_PAGE
+    if not PULL_PAGE_PATTERN.fullmatch(raw):
+        raise ValueError(f"invalid FFMPEG_FORGEJO_PULL_PAGE (expected 1 to 50): {raw!r}")
+    return int(raw)
 
 
 def host() -> str:

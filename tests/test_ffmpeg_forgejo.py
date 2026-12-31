@@ -858,7 +858,7 @@ class FairyReviewsTest(ForgejoTest):
         self.assertEqual(proc.stdout, f"1\t2\tAPPROVED\t{A[:12]}\n2\t0\t-\t-\n")
         self.assertEqual(stub.requests.count(("GET", "/api/v1/settings/api", "")), 1)
         paths = [path for _, path, _ in stub.requests if "page=" in path]
-        self.assertTrue(all("limit=1" in path for path in paths))
+        self.assertTrue(all(path.endswith("limit=1") or "limit=1&" in path for path in paths))
 
     def test_server_page_cap_above_fifty_uses_fifty(self) -> None:
         """A larger server maximum preserves the client fifty-row limit."""
@@ -1029,6 +1029,24 @@ class FairyReviewsTest(ForgejoTest):
         self.assertEqual(proc.stdout, "")
         self.assertIn("pagination limit reached: more than 32 pages", proc.stderr)
         self.assertEqual(self.pull_pages(stub), [str(n) for n in range(1, 34)])
+
+    def test_pull_page_limit_follows_the_forge_limit(self) -> None:
+        """A forge limit of 30 below the setting of 50 still allows 950 pulls."""
+
+        for command in (("fairy-reviews",), ("overlap", "topic")):
+            with self.subTest(command=command[0]):
+                stub = overlap_stub(open_pulls=[open_pull(n) for n in range(1, 962)])
+                stub.max_response_items = 30
+                proc = self.run_command(
+                    stub, *command, env_updates={"FFMPEG_FORGEJO_PULL_PAGE": "50"}
+                )
+                self.assertEqual(proc.returncode, 1)
+                self.assertEqual(proc.stdout, "")
+                self.assertIn("pagination limit reached: more than 32 pages", proc.stderr)
+                self.assertEqual(self.pull_pages(stub), [str(n) for n in range(1, 34)])
+                self.assertTrue(
+                    all("limit=30&" in path for _, path, _ in stub.requests if "/pulls?" in path)
+                )
 
     def test_full_last_pull_page_is_followed_by_an_empty_page(self) -> None:
         """Twenty pulls fill two pages of ten; a third, empty page ends each read."""

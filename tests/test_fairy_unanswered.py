@@ -820,6 +820,7 @@ class FairyUnansweredTest(unittest.TestCase):
             "/pulls?state=open&poster=lusoris&limit=10&page=1": [
                 {"number": 1, "user": {"login": "lusoris"}}
             ],
+            "/pulls?state=open&poster=lusoris&limit=10&page=2": [],
             "/issues?type=issues&state=open&created_by=lusoris&limit=50&page=1": [],
             FEED + "?only-performed-by=true&limit=50&page=1": [],
             "/issues/1/comments": [],
@@ -833,7 +834,10 @@ class FairyUnansweredTest(unittest.TestCase):
         ):
             self.assertEqual(fairy.main([]), 1)
         self.assertEqual(output.getvalue(), "")
-        self.assertIn("fairy_unanswered: malformed API response:", errors.getvalue())
+        self.assertEqual(
+            errors.getvalue(),
+            "fairy_unanswered: malformed API response: expected a list from /pulls/1/reviews\n",
+        )
 
     def test_malformed_issue_row_missing_number(self):
         """An issue row missing 'number' exits 1 with malformed response message."""

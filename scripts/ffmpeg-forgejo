@@ -367,9 +367,18 @@ require_unmoved_dependency() {
 }
 
 # claims_python SELF: print the interpreter of the checkout of SELF, which has the Markdown parser, or python3.
+# A .venv that Git tracks is content of a change, so it never checks one. A copy without .git is trusted as a whole, like this script in it.
 claims_python() {
-  local venv="${1%/*/*}/.venv/bin/python3"
-  if [ -x "$venv" ]; then printf '%s\n' "$venv"; else printf 'python3\n'; fi
+  local root="${1%/*/*}" tracked=""
+  local venv="$root/.venv/bin/python3"
+  if [ -x "$venv" ] \
+    && { tracked="$(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; timeout 30 git -C "$root" ls-files -- .venv 2>/dev/null)" \
+      || [ ! -e "$root/.git" ]; } \
+    && [ -z "$tracked" ]; then
+    printf '%s\n' "$venv"
+  else
+    printf 'python3\n'
+  fi
 }
 
 # check_base_and_dependencies SELF BODY BODY-FILE ARGS...: check claims with bounded fetches and 120-second checker deadlines; clean private files; stale claims return 80.

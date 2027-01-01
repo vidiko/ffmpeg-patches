@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import subprocess  # nosec B404 - fixed git and helper argv in temporary test repositories.
+import sys
 import tempfile
 import threading
 import unittest
@@ -1541,25 +1542,63 @@ class EditBodyTest(ForgejoTest):
         self.assertEqual(self.patches(stub), [body])
         self.assertIn(("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/12", ""), stub.requests)
 
-    def test_edit_body_reads_claims_with_the_interpreter_of_its_checkout(self) -> None:
-        """The claim reader runs under the checkout's .venv, where its Markdown parser is."""
+    def checkout_with_python(self, script: str) -> Path:
+        """Make a checkout whose .venv interpreter is a shell script, and use its helper."""
         checkout = self.tmp / "checkout"
         (checkout / "scripts").mkdir(parents=True)
         (checkout / ".venv/bin").mkdir(parents=True)
         for name in ("ffmpeg-forgejo", "base_claims.py", "forge_text.py"):
             shutil.copyfile(HELPER.parent / name, checkout / "scripts" / name)
         python = checkout / ".venv/bin/python3"
-        python.write_text("#!/bin/sh\necho checkout python >&2\nexit 2\n", encoding="utf-8")
+        python.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
         python.chmod(0o755)
         (self.tmp / "body.md").write_text("Depends on #12 (head aaaaaaa).\n", encoding="utf-8")
         self.helper = checkout / "scripts/ffmpeg-forgejo"
+        return checkout
+
+    def test_edit_body_reads_claims_with_the_interpreter_of_its_checkout(self) -> None:
+        """The claim reader runs under the checkout's .venv, where its Markdown parser is."""
+        checkout = self.checkout_with_python("echo checkout python >&2; exit 2")
+        for is_repository in (False, True):
+            if is_repository:
+                git(checkout, "init", "-q")
+            stub = Stub([A], {A: [[label("success")]]})
+            with self.subTest(is_repository=is_repository):
+                proc = self.run_command(
+                    stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+                )
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("checkout python", proc.stderr)
+                self.assertIn("dependency listing exited 2", proc.stderr)
+                self.assertEqual(self.patches(stub), [])
+
+    def test_edit_body_does_not_run_an_interpreter_that_git_tracks(self) -> None:
+        """A .venv that a change brings along cannot approve the claims of that change."""
+        mark = self.tmp / "tracked-python-ran"
+        checkout = self.checkout_with_python(f"touch {shlex.quote(str(mark))}; exit 0")
+        git(checkout, "init", "-q")
+        git(checkout, "add", "-f", ".venv")
         stub = Stub([A], {A: [[label("success")]]})
+        stub.dependency_pulls[12] = (200, {"head": {"sha": "b" * 40}})
         proc = self.run_command(
             stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
         )
-        self.assertEqual(proc.returncode, 1, proc.stderr)
-        self.assertIn("checkout python", proc.stderr)
-        self.assertIn("dependency listing exited 2", proc.stderr)
+        self.assertNotEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(mark.exists())
+        self.assertEqual(self.patches(stub), [])
+
+    def test_edit_body_does_not_run_an_interpreter_git_cannot_judge(self) -> None:
+        """A checkout whose repository Git cannot read uses python3, not its .venv."""
+        mark = self.tmp / "unjudged-python-ran"
+        checkout = self.checkout_with_python(f"touch {shlex.quote(str(mark))}; exit 0")
+        (checkout / ".git").write_text("gitdir: /nonexistent\n", encoding="utf-8")
+        stub = Stub([A], {A: [[label("success")]]})
+        stub.dependency_pulls[12] = (200, {"head": {"sha": "b" * 40}})
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(mark.exists())
         self.assertEqual(self.patches(stub), [])
 
     def test_edit_body_ambiguous_dependency_list_names_the_listing(self) -> None:
@@ -5537,6 +5576,10 @@ def mutant_case(
         shutil.copyfile(HELPER.parent / "base_claims.py", scripts / "base_claims.py")
         shutil.copyfile(HELPER.parent / "forge_text.py", scripts / "forge_text.py")
         copy_sweep_validator(scripts)
+        python = checkout / ".venv/bin/python3"
+        python.parent.mkdir(parents=True)
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+        python.chmod(0o755)
         mutant = scripts / "ffmpeg-forgejo"
         mutant.write_text(source.replace(old, new), encoding="utf-8")
         yield type(name, (base,), {"helper": mutant})

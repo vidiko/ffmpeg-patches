@@ -13,14 +13,18 @@ optional pull-head validation.
 Dependency lists pair each reference with its own head; an ambiguous lone
 trailing head is rejected. Only members that name a head count toward the limit.
 Dependency claims are read from the text as markdown-it renders it, without code fences and
-quotes. Indented code is read too, because a list line with a few spaces too many becomes
-code. A linked reference with a head must open the pull it names: the link target is a
-plain address of pull N, relative or in the repository of the pull JSON. Any other link
-around it, and a raw HTML link, is rejected.
+quotes. Indented code is read too, because a list line with a few spaces too many becomes code. A
+linked reference with a head must open the pull it names: the link target is a plain address of
+pull N, relative or in the repository of the pull JSON. Any other link around it, and a raw HTML
+link, is rejected. So is a line or HTML block with a raw tag or comment in which a dependency
+wording, a reference and seven hex digits follow each other. As a browser may hide the text between
+any two tags, parts that only come together without such text count too. The HTML blocks of a text
+are judged as one line. The text of a comment is read apart from the line around it.
 Known limits: a head on another line than its reference, a head after a plain "at",
 a head with other words between marker and hex, and a pull of another repository
 (owner/repo#N) are not read. Without html_url in the pull JSON, or for a link such as
-../pulls/N, only the number of a link is compared. A browser repairs broken HTML and the
+../pulls/N, only the number of a link is compared. An html_url that is no pull address is an
+error for a claim whose link names a repository. A browser repairs broken HTML and the
 check does not: text between a raw <table> tag and its cells is read as if it stayed there,
 and </a> ends an open raw link even where a browser ignores it, as in a table cell.
 """
@@ -29,7 +33,10 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import contextlib
 import dataclasses
+import ipaddress
+import itertools
 import json
 import re
 import sys
@@ -77,23 +84,41 @@ SENTENCE_BREAK = re.compile(r"[.!?]\s|;")
 CLAUSE_BREAK = re.compile(r"[;,|()]|\.\s")
 # The only link targets that are read as a pull: no escape, entity, percent sign or dot segment.
 PULL_TARGET = re.compile(
-    r"((?:https?:)?//[\w.:-]++(?:/[\w.-]++)*/|/(?:[\w.-]++/)*|\.\./)"
+    r"((?:https?:)?//(?:\[[0-9a-f:.]++\](?::[0-9]*+)?|[\w.:-]++)(?:/[\w.-]++)*/"
+    r"|/(?:[\w.-]++/)*|\.\./)"
     r"(?:pulls?|issues)/([0-9]{1,18})(?:/(?:files|changes|commits?|checks)(?:/[0-9a-f]++)?)?/?"
     r"(?:\?[\w=&.-]*+)?(?:#[\w.-]*+)?",
     re.ASCII | re.IGNORECASE,
 )
+# The parser escapes the brackets of an IPv6 host.
+ESCAPED_HOST = re.compile(r"(//)%5B([0-9a-f:.]++)%5D", re.IGNORECASE)
+DEFAULT_PORTS = {"http:": ":80", "https:": ":443"}
 # The sign of a quote at a line start, also behind the markers of list items.
 QUOTE_SIGN = re.compile(r"\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*>")
-# Stands in the text of an HTML block where a raw link starts or ends. No entity gives
-# this character, and _show replaces it in the text it reads.
-SWITCH = "\ud800"
 LINE_BREAK = re.compile(r"\r\n?|\n")
-# Marks that stay in rendered text because a space or word stands next to them.
-MARKS = re.compile(r"[*]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
+# Marks that stay in rendered text because a space or word stands next to them. A star or backtick
+# before a word still parts it from the text in front.
+WORD_MARK = re.compile(r"[*`](?=\w)")
+MARKS = re.compile(r"[*`]|(?<!\w)__(?=[^\s_])|(?<=[^\s_])__(?!\w)")
+# Stands in a line for a raw tag or comment. _show replaces it in the text it reads.
+TAG = "\ud801"
+# The parts of a claim in their order, at least as wide as what the readers below accept in a line
+# whose tags and square brackets are dropped. A space stands for any number of spaces, N for a
+# digit and H for a hex digit.
+CLAIM_PARTS = (
+    ("depends on", "stacked on", "builds on", "based on", "on top of"),
+    ("#N", "pr N", "pull request N"),
+    ("H" * 7,),
+)
+CLAIM_SIGNS = {"N": "0123456789", "H": "0123456789abcdef"}
+# Letters that a pattern without regard to case takes for a plain one; square brackets are dropped.
+FOLDED = str.maketrans("\u017f\u0131\u0130", "sii", "[]")
 # A reference in brackets that no definition turns into a link.
-UNLINKED = re.compile(r"\[([^\[\]]*)\](?:\[[^\[\]]*\])?")
+UNLINKED = re.compile(r"\[([^\[\]\n]*)\](?:\[[^\[\]\n]*\])?")
 # A deeper block is dropped by the parser, so a text that comes close is refused.
 MAX_NESTING = 100
+# The most inline tokens of one block; each of them needs at least one character of the text.
+MAX_INLINE_TOKENS = 1_000_000
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HISTORY_WORDS = re.compile(r"\b(previous|prior|earlier|former|old)\b", re.IGNORECASE)
 # A dependency or a head is old when only words of these lists follow the history word.
@@ -688,61 +713,58 @@ def _check_dependency_count(records: list[tuple[int, str | None]]) -> None:
         raise ValueError(f"more than {MAX_DEPENDENCIES} dependency PRs with a named head")
 
 
-class _RawLinks(HTMLParser):
-    """State of the raw links in a piece of HTML."""
+class _RawHtml(HTMLParser):
+    """The text with a sign for each tag, the comments and the link state of a piece of HTML."""
 
     def __init__(self, html: str, *, is_open: bool, tags_in_text: bool) -> None:
         """Read html after a given state; tags_in_text reads tags in a title or script too."""
         super().__init__()
         self.is_open = is_open
-        self.switches: list[tuple[int, bool]] = []
-        self.line_starts = [0, *(end.end() for end in re.finditer("\n", html))]
-        if tags_in_text:
-            self.CDATA_CONTENT_ELEMENTS = self.RCDATA_CONTENT_ELEMENTS = ()
+        self.tags_in_text = tags_in_text
+        self.texts: list[str] = []
+        self.comments: list[str] = []
         # A browser ends a CDATA section at the first ">", like any other declaration.
         # The next tag of the page ends one that is cut off here.
         self.feed(html.replace("<![", "<! ") + ">")
         self.close()
 
-    def switch(self, *, is_open: bool) -> None:
-        """Set the state from the tag at the current position on."""
-        line, column = self.getpos()
-        self.is_open = is_open
-        self.switches.append((self.line_starts[line - 1] + column, is_open))
+    def set_cdata_mode(self, *args: object, **kwargs: object) -> None:
+        """Start to read tags as text, as a browser does in a title or script."""
+        if not self.tags_in_text:
+            super().set_cdata_mode(*args, **kwargs)
+
+    def handle_data(self, data: str) -> None:
+        """Keep the text."""
+        self.texts.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        """Keep the text of the comment."""
+        self.texts.append(TAG)
+        self.comments.append(data)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Open a link at a link tag with an address; a named anchor ends an open link."""
+        self.texts.append(TAG)
         if tag == "a":
-            self.switch(is_open=any(name == "href" for name, _value in attrs))
+            self.is_open = any(name == "href" for name, _value in attrs)
 
     # A browser ignores the slash of <a href="x"/>, so the link stays open.
     handle_startendtag = handle_starttag
 
     def handle_endtag(self, tag: str) -> None:
         """End the open link."""
+        self.texts.append(TAG)
         if tag == "a":
-            self.switch(is_open=False)
+            self.is_open = False
+
+    def text(self) -> str:
+        """Return the text on one line, without the character that __init__ adds."""
+        return "".join(self.texts).removesuffix(">").replace("\n", " ")
 
 
-def _mark_raw_links(html: str, *, is_open: bool) -> tuple[str, bool]:
-    """Return html with a SWITCH where a raw link starts or ends, and whether one stays open.
-
-    A forge shows a title or script as HTML or as text, so a link in either reading counts.
-    """
-    readings = [_RawLinks(html, is_open=is_open, tags_in_text=tags) for tags in (True, False)]
-    switches = [
-        (*switch, index) for index, links in enumerate(readings) for switch in links.switches
-    ]
-    states = [is_open, is_open]
-    pieces = []
-    start = 0
-    for offset, state, index in sorted(switches):
-        before = any(states)
-        states[index] = state
-        if any(states) != before:
-            pieces.append(html[start:offset])
-            start = offset
-    return SWITCH.join([*pieces, html[start:]]), any(states)
+def _raw_readings(html: str, *, is_open: bool) -> list[_RawHtml]:
+    """Read HTML both ways: a forge shows a title or script as HTML or as text."""
+    return [_RawHtml(html, is_open=is_open, tags_in_text=tags) for tags in (True, False)]
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -754,24 +776,49 @@ class _Piece:
     last: int
     in_image: bool
 
-    def text(self) -> str:
-        """Return the shown text: that of a comment, or a space for a tag."""
-        kind, content = self.token.type, self.token.content
-        if kind in ("softbreak", "hardbreak"):
+    def content_outside(self, quoted: list[bool]) -> str:
+        """Return the content, without its quoted lines when other lines continue it."""
+        flags = quoted[self.first : self.last + 1]
+        source = self.token.meta.get("source", self.token.content).split("\n")
+        if len(source) != len(flags) or not any(flags):
+            return self.token.content
+        kept = [line for line, flag in zip(source, flags, strict=True) if not flag]
+        return "\n".join(kept).strip("`")
+
+    def is_raw(self) -> bool:
+        """Report whether this is a raw tag or comment outside an image description."""
+        return self.token.type == "html_inline" and not self.in_image
+
+    def note(self, quoted: list[bool]) -> str:
+        """Return the lines of a comment, and nothing for any other token."""
+        is_comment = self.is_raw() and self.token.content.startswith("<!--")
+        return self.content_outside(quoted) if is_comment else ""
+
+    def text(self, quoted: list[bool]) -> str:
+        """Return the shown text, with a sign for a raw tag or comment.
+
+        A browser can end a comment or declaration before the parser does and show the rest.
+        """
+        if self.is_raw():
+            return TAG + _RawHtml(self.token.content, is_open=False, tags_in_text=True).text()
+        if self.token.type in ("softbreak", "hardbreak"):
             return "\n"
-        if kind == "html_inline" and not self.in_image:
-            return content if content.startswith("<!--") else " "
-        content = content.replace("\n", " ")
-        return UNLINKED.sub(_bare_reference, MARKS.sub("", content)) if kind == "text" else content
+        content = self.content_outside(quoted).replace("\n", " ")
+        return MARKS.sub("", WORD_MARK.sub(" ", content)) if self.token.type == "text" else content
 
 
 def _pieces(tokens: list[Token]) -> list[_Piece]:
-    """Return the inline tokens with their source lines, an image as those of its description."""
+    """Return the inline tokens with their source lines, an image as those of its description.
+
+    Raises ValueError for more than MAX_INLINE_TOKENS tokens.
+    """
     pieces = []
     line = images = 0
     starts: list[int] = []
     pending = tokens[::-1]
-    while pending:
+    for _ in range(MAX_INLINE_TOKENS + 1):
+        if not pending:
+            return pieces
         token = pending.pop()
         if token.type == "image":
             end = dataclasses.replace(token, type="image_close", content="", children=None)
@@ -791,88 +838,132 @@ def _pieces(tokens: list[Token]) -> list[_Piece]:
             line += token.meta.get("breaks", 0)
         if token.type not in ("image", "image_close"):
             pieces.append(_Piece(token, first, line, images > 0))
-    return pieces
+    raise ValueError(f"more than {MAX_INLINE_TOKENS} inline tokens in one block")
 
 
-class _Shown:
-    """Rendered text of a Markdown document with the targets of the links in it."""
+class _Track:
+    """Text with the target of the link around each part of it."""
 
     def __init__(self) -> None:
-        """Start without text and outside any link."""
+        """Start without text."""
         self.pieces: list[str] = []
         self.length = 0
         self.starts: list[int] = []
         self.targets: list[str | None] = []
-        self.linked: str | None = None
-        self.raw = False
 
-    def add(self, piece: str) -> None:
-        """Append shown text with the target of the link around it, or None outside links."""
+    def add(self, piece: str, target: str | None = None) -> None:
+        """Append text with the target of the link around it, or None outside links."""
         self.starts.append(self.length)
-        self.targets.append("" if self.raw else self.linked)
+        self.targets.append(target)
         self.pieces.append(piece)
         self.length += len(piece)
 
-    def add_block(
-        self, block: Token, parse: Callable[[str], list[Token]], quoted: list[bool]
-    ) -> None:
-        """Append the shown text of an HTML or code block.
-
-        A raw link that Markdown reads as part of another mark counts for the whole block.
-        Tags in code are text for a browser, so they do not change the state after the block.
-        """
-        before = self.raw
-        html = block.content.removesuffix("\n")
-        marked, is_open = _mark_raw_links(html, is_open=before)
-        pieces = _pieces(parse(marked))
-        if sum(piece.text().count(SWITCH) for piece in pieces) != marked.count(SWITCH):
-            self.raw = True
-            pieces = _pieces(parse(html))
-        self.add_inline(pieces, quoted, in_html=True)
-        self.raw = before if block.type == "code_block" else is_open
-
-    def add_inline(
-        self, pieces: list[_Piece], quoted: list[bool], *, in_html: bool = False
-    ) -> None:
-        """Append the shown text of inline tokens, except those that only quoted lines hold."""
-        for piece in pieces:
-            token = piece.token
-            if token.type == "html_inline" and not (in_html or piece.in_image):
-                self.raw = _mark_raw_links(token.content, is_open=self.raw)[1]
-            if token.type == "link_open" and not piece.in_image:
-                self.linked = str(token.attrGet("href") or "")
-            elif token.type == "link_close" and not piece.in_image:
-                self.linked = None
-            text = piece.text()
-            is_shown = text == "\n" or not all(quoted[piece.first : piece.last + 1] or [False])
-            for index, part in enumerate(text.split(SWITCH)):
-                self.raw ^= index > 0
-                self.add(part if is_shown else "")
-
-    def lines(self, text: str | None = None) -> list[str]:
-        """Return the shown lines, or those of a changed copy."""
-        return ("".join(self.pieces) if text is None else text).split("\n")
+    def text(self) -> str:
+        """Return the text."""
+        return "".join(self.pieces)
 
     def target_at(self, position: int) -> str | None:
         """Return the target of the link around a position, or None without a link."""
         return self.targets[bisect.bisect_right(self.starts, position) - 1]
 
+    def without_brackets(self) -> _Track:
+        """Return the track without the brackets around references that are no links."""
+        text = self.text()
+        kept = []
+        start = 0
+        for brackets in UNLINKED.finditer(text):
+            if DEPENDENCY_MEMBER.fullmatch(brackets.group(1).strip()):
+                kept += [(start, brackets.start()), brackets.span(1)]
+                start = brackets.end()
+        track = _Track()
+        for first, last in [*kept, (start, len(text))]:
+            places = range(
+                bisect.bisect_right(self.starts, first), bisect.bisect_left(self.starts, last)
+            )
+            cuts = [first, *(self.starts[place] for place in places), last]
+            for left, right in itertools.pairwise(cuts):
+                if left < right:
+                    track.add(text[left:right], self.target_at(left))
+        return track
 
-def _bare_reference(brackets: re.Match[str]) -> str:
-    """Return a reference without the brackets around it, and any other text unchanged."""
-    text = brackets.group(1)
-    return text if DEPENDENCY_MEMBER.fullmatch(text.strip()) else brackets.group(0)
+
+class _Shown:
+    """Rendered text of a Markdown document and the lines of its comments."""
+
+    def __init__(self) -> None:
+        """Start without text and outside any link."""
+        self.body = _Track()
+        self.notes: list[str] = []
+        # The text of the HTML blocks, once for each reading: a browser can show two on one line.
+        self.html = ("", "")
+        # The other blocks with a raw tag, and the text of the one that is not ended yet.
+        self.raw_blocks: list[str] = []
+        self.block: list[str] = []
+        self.linked: str | None = None
+        self.raw = False
+
+    def add_html(self, html: str, *, is_quoted: bool) -> None:
+        """Note the text of an HTML block, once for each reading."""
+        readings = _raw_readings(html, is_open=self.raw)
+        self.raw = any(reading.is_open for reading in readings)
+        if is_quoted:
+            return
+        as_html, as_text = (TAG + reading.text() for reading in readings)
+        self.html = (self.html[0] + as_html, self.html[1] + as_text)
+        notes = [
+            line for reading in readings for note in reading.comments for line in note.split("\n")
+        ]
+        self.notes += dict.fromkeys(notes)
+
+    def add_inline(
+        self, pieces: list[_Piece], quoted: list[bool], *, in_code: bool = False
+    ) -> None:
+        """Append the shown text of inline tokens, except what quoted lines hold.
+
+        A raw tag in code is text for a browser, so it opens and ends no link.
+        """
+        for piece in pieces:
+            token = piece.token
+            if piece.is_raw() and not in_code:
+                readings = _raw_readings(token.content, is_open=self.raw)
+                self.raw = any(reading.is_open for reading in readings)
+            if token.type == "link_open" and not piece.in_image:
+                self.linked = ESCAPED_HOST.sub(r"\1[\2]", str(token.attrGet("href") or ""), count=1)
+            elif token.type == "link_close" and not piece.in_image:
+                self.linked = None
+            text = piece.text(quoted)
+            if text == "\n" or not all(quoted[piece.first : piece.last + 1] or [False]):
+                self.body.add(text, "" if self.raw else self.linked)
+                self.block.append(text)
+                self.notes += piece.note(quoted).split("\n")
+
+    def end(self, sign: str) -> None:
+        """Append the sign behind a table cell, or the line break that ends a block."""
+        self.body.add(sign)
+        self.block.append(sign)
+        if sign == "\n":
+            block = "".join(self.block)
+            self.block.clear()
+            if TAG in block:
+                self.raw_blocks.append(block)
+
+    def lines(self) -> list[str]:
+        """Return the shown lines and, after them, those of the comments."""
+        return [*self.body.text().split("\n"), *self.notes]
 
 
 def _count_breaks(rule: Callable[[StateInline, bool], bool]) -> Callable[[StateInline, bool], bool]:
-    """Return an inline rule that notes the line breaks it reads on the last token it adds."""
+    """Return an inline rule that notes what it reads on the last token it adds."""
 
     def counted(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - set by the parser.
-        """Run the rule and count the breaks between its start and its end."""
+        """Run the rule and note the breaks in its source, and the source of a code span."""
         start, count = state.pos, len(state.tokens)
         found = rule(state, silent)
         if len(state.tokens) > count:
-            state.tokens[-1].meta["breaks"] = state.src.count("\n", start, state.pos)
+            token = state.tokens[-1]
+            token.meta["breaks"] = state.src.count("\n", start, state.pos)
+            if token.type == "code_inline":
+                token.meta["source"] = state.src[start : state.pos]
         return found
 
     return counted
@@ -908,16 +999,12 @@ def _show(text: str) -> _Shown:
     A line without the quote sign that continues a quoted paragraph is shown.
     """
     parser = _markdown_parser()
-    text = LINE_BREAK.sub("\n", text).replace(SWITCH, "\ufffd")
+    text = LINE_BREAK.sub("\n", text).replace(TAG, "\ufffd")
     source = text.split("\n")
     references: dict[str, object] = {}
     shown = _Shown()
     quotes = 0
     in_row = False
-
-    def parse(html: str) -> list[Token]:
-        """Return the inline tokens of a block that the parser leaves as it is."""
-        return parser.parseInline(html, references)[0].children or []
 
     for token in parser.parse(text, references):
         if token.level >= MAX_NESTING - 2:
@@ -925,7 +1012,7 @@ def _show(text: str) -> _Shown:
         quotes += token.nesting * (token.type in ("blockquote_open", "blockquote_close"))
         if token.type in ("tr_open", "tr_close"):
             in_row = token.nesting > 0
-            shown.add("\n")
+            shown.end("\n")
         if token.type not in ("inline", "html_block", "code_block"):
             continue
         lines = source[slice(*(token.map or (0, 0)))] if quotes else []
@@ -934,14 +1021,19 @@ def _show(text: str) -> _Shown:
         quoted = [QUOTE_SIGN.match(line) is not None for line in lines]
         if token.type == "inline":
             shown.add_inline(_pieces(token.children or []), quoted)
+        elif token.type == "html_block":
+            shown.add_html(token.content, is_quoted=bool(quoted) and all(quoted))
         else:
-            shown.add_block(token, parse, quoted)
-        shown.add("|" if in_row else "\n")
+            # A list line with a few spaces too many is code for the parser.
+            code = parser.parseInline(token.content.removesuffix("\n"), references)
+            shown.add_inline(_pieces(code[0].children or []), quoted, in_code=True)
+        shown.end("|" if in_row else "\n")
+    shown.body = shown.body.without_brackets()
     return shown
 
 
 def _plain_line_records(plain: str) -> list[tuple[int, str | None]]:
-    """Collect the member records of one rendered line."""
+    """Collect the member records of one rendered line without raw tags."""
     return [
         claim
         for sentence in _split_claim_sentences(plain)
@@ -949,9 +1041,60 @@ def _plain_line_records(plain: str) -> list[tuple[int, str | None]]:
     ]
 
 
+def _advance(place: tuple[int, str], char: str) -> set[tuple[int, str]]:
+    """Return the places in a claim after one more character.
+
+    A place is the index of a part and what is left of it; nothing left of it stands for the text
+    in front of the part.
+    """
+    part, left = place
+    found = set() if left else {place}
+    for rest in (left,) if left else CLAIM_PARTS[part]:
+        if rest[0] == " " and char.isspace():
+            found.add((part, rest))
+        needed = rest.removeprefix(" ")
+        if char in CLAIM_SIGNS.get(needed[0], needed[0]):
+            found.add((part, needed[1:]) if needed[1:] else (part + 1, ""))
+    return found
+
+
+def _may_claim(block: str) -> bool:
+    """Report whether a line with a raw tag may show the parts of a claim.
+
+    Any text between two tags of the block may be hidden, so a part that is begun at one tag can
+    go on at each later one.
+    """
+    at_tags: set[tuple[int, str]] = set()
+    for line in block.translate(FOLDED).lower().split("\n"):
+        if TAG not in line:
+            continue
+        places: set[tuple[int, str]] = set()
+        for char in line:
+            if char == TAG:
+                at_tags |= places
+                places = set(at_tags)
+                continue
+            places = {after for place in {*places, (0, "")} for after in _advance(place, char)}
+            if (len(CLAIM_PARTS), "") in places:
+                return True
+    return False
+
+
+def _refuse_raw_claims(blocks: list[str]) -> None:
+    """Raise ValueError for a block with a raw tag that may show a claim."""
+    for block in blocks:
+        if _may_claim(block):
+            shown = " ".join(block.replace(TAG, " ").split())
+            raise ValueError(
+                "write the dependency without raw HTML, in a paragraph of its own: " + shown[:200]
+            )
+
+
 def _dependency_records(text: str) -> list[tuple[int, str | None]]:
     """Collect bounded member records of the rendered text, rejecting ambiguous lists."""
-    records = [claim for line in _show(text).lines() for claim in _plain_line_records(line)]
+    shown = _show(text)
+    _refuse_raw_claims([*shown.raw_blocks, *dict.fromkeys(shown.html)])
+    records = [claim for line in shown.lines() for claim in _plain_line_records(line)]
     _check_dependency_count(records)
     return records
 
@@ -961,24 +1104,43 @@ def find_dependency_claims(text: str) -> list[tuple[int, str]]:
     return [(number, head) for number, head in _dependency_records(text) if head is not None]
 
 
+def _plain_address(prefix: str, scheme: str) -> str:
+    """Return scheme://host/owner/repo/ in one spelling, without a default port.
+
+    scheme counts for a prefix that names none.
+    """
+    given, _, place = prefix.casefold().partition("//")
+    authority, _, path = place.partition("/")
+    scheme = given or scheme
+    host = authority.removesuffix(DEFAULT_PORTS[scheme]).removesuffix(":")
+    if host.startswith("["):
+        literal, _, port = host[1:].partition("]")
+        # A literal that is no address stays as written and equals only the same text.
+        with contextlib.suppress(ValueError):
+            host = f"[{ipaddress.IPv6Address(literal).compressed}]{port}"
+    return f"{scheme}//{host}/{path}"
+
+
 def _pull_repository(payload: dict[str, object]) -> str | None:
-    """Return //host/owner/repo/ from the html_url of the pull JSON, or None without one."""
+    """Return the repository address from html_url, None without one, "" for an unusable one."""
     url = payload.get("html_url")
-    match = PULL_TARGET.fullmatch(url) if isinstance(url, str) else None
-    scheme, separator, repository = (match.group(1) if match else "").partition("//")
-    if not separator or scheme.lower() not in ("http:", "https:"):
+    if url is None:
         return None
-    return f"//{repository}".casefold()
+    match = PULL_TARGET.fullmatch(url) if isinstance(url, str) else None
+    prefix = match.group(1) if match else ""
+    if prefix.partition("//")[0].lower() not in DEFAULT_PORTS:
+        return ""
+    return _plain_address(prefix, "")
 
 
 def _is_foreign(prefix: str, repository: str | None) -> bool:
-    """Report whether an absolute link prefix names another repository than ours."""
-    if repository is None:
+    """Report whether a link prefix names another repository than ours; http is as https."""
+    if not repository or prefix == "../":
         return False
-    prefix = re.sub(r"^https?:", "", prefix, flags=re.IGNORECASE).casefold()
-    if prefix.startswith("//"):
-        return prefix != repository
-    return prefix.startswith("/") and prefix != "/" + repository[2:].partition("/")[2]
+    scheme, _, place = repository.partition("//")
+    if "//" in prefix:
+        return _plain_address(prefix, scheme).partition("//")[2] != place
+    return prefix.casefold() != "/" + place.partition("/")[2]
 
 
 def _link_fault(number: int, target: str, repository: str | None) -> str | None:
@@ -988,19 +1150,28 @@ def _link_fault(number: int, target: str, repository: str | None) -> str | None:
         return f"#{number}: write its link as [#{number}](../pulls/{number})"
     if int(pull.group(2)) != number:
         return f"#{number} links to #{int(pull.group(2))}: {target}"
+    if repository == "" and pull.group(1) != "../":
+        return (
+            f"#{number}: the html_url of the pull JSON is no pull address to compare {target} with"
+        )
     if _is_foreign(pull.group(1), repository):
         return f"#{number} links to #{number} in another repository: {target}"
     return None
 
 
-def _blank_wrong_members(shown: _Shown, repository: str | None) -> tuple[str, dict[int, str]]:
-    """Write #0 for each member whose link opens another pull; also return why, by number."""
+def _blank_wrong_members(
+    track: _Track, plain: str, repository: str | None
+) -> tuple[str, dict[int, str]]:
+    """Write #0 for each member whose link opens another pull; also return why, by number.
+
+    plain is the text of the track with one character for each of its characters.
+    """
     wrong: dict[int, str] = {}
 
     def blanked(member: re.Match[str]) -> str:
         """Return the member unchanged, or numbered 0 when a link on a digit is wrong."""
         number = int(member.group(1))
-        targets = {shown.target_at(place) for place in range(*member.span(1))} - {None}
+        targets = {track.target_at(place) for place in range(*member.span(1))} - {None}
         faults = [_link_fault(number, target, repository) for target in sorted(targets)]
         fault = next(filter(None, faults), None)
         if fault is None:
@@ -1008,7 +1179,7 @@ def _blank_wrong_members(shown: _Shown, repository: str | None) -> tuple[str, di
         wrong.setdefault(number, fault)
         return member.group(0).removesuffix(member.group(1)) + "0"
 
-    return DEPENDENCY_MEMBER.sub(blanked, "".join(shown.pieces)), wrong
+    return DEPENDENCY_MEMBER.sub(blanked, plain), wrong
 
 
 def _claims_or_none(plain: str) -> list[tuple[int, str]] | None:
@@ -1019,21 +1190,27 @@ def _claims_or_none(plain: str) -> list[tuple[int, str]] | None:
         return None
 
 
-def _check_claim_links(targets: list[tuple[str, str]], repository: str | None) -> None:
-    """Raise ValueError when a claimed number links to a pull other than the one read for it.
+def _check_text_links(label: str, text: str, repository: str | None) -> None:
+    """Raise ValueError for a wrong link on a claimed number of one text.
 
     Links count only when blanking their wrong members changes the claims read from the line.
     """
+    track = _show(text).body
+    plain = track.text()
+    blanked, wrong = _blank_wrong_members(track, plain, repository)
+    for before, after in zip(plain.split("\n"), blanked.split("\n"), strict=True):
+        claims = _claims_or_none(before) if wrong and before != after else None
+        if not claims or _claims_or_none(after) == claims:
+            continue
+        claimed = {number for number, _ in claims}
+        reasons = [reason for number, reason in wrong.items() if number in claimed]
+        raise ValueError(f"{label}: " + "; ".join(reasons))
+
+
+def _check_claim_links(targets: list[tuple[str, str]], repository: str | None) -> None:
+    """Raise ValueError when a claimed number links to a pull other than the one read for it."""
     for label, text in targets:
-        shown = _show(text)
-        blanked, wrong = _blank_wrong_members(shown, repository)
-        for before, after in zip(shown.lines(), shown.lines(blanked), strict=True):
-            claims = _claims_or_none(before) if wrong and before != after else None
-            if not claims or _claims_or_none(after) == claims:
-                continue
-            claimed = {number for number, _ in claims}
-            reasons = [reason for number, reason in wrong.items() if number in claimed]
-            raise ValueError(f"{label}: " + "; ".join(reasons))
+        _check_text_links(label, text, repository)
 
 
 def stale_claims(text: str, merge_base: str) -> list[str]:

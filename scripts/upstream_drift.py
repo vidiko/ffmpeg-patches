@@ -34,6 +34,7 @@ import re
 import sys
 import threading
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -174,7 +175,7 @@ def read_response(answer: object, url: str) -> bytes:
         answer.close()
         raise DriftError(
             f"{url}: short response: received {len(content)} of {declared} declared bytes"
-        )
+        ) from http.client.IncompleteRead(content, int(declared) - len(content))
     return content
 
 
@@ -254,13 +255,14 @@ def fetch_json(
     allow_list: bool = False,
     allow_null: bool = False,
     response_headers: dict[str, str] | None = None,
+    timeout: float = REQUEST_TIMEOUT,
 ) -> dict | list | None:
     """Fetch HTTPS JSON as an object, or a list when allow_list is set, or None when allow_null."""
     if urllib.parse.urlsplit(url).scheme != "https":
         raise DriftError(f"{url}: URL scheme must be https")
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
-        with open_url(request, timeout=REQUEST_TIMEOUT) as answer:
+        with open_url(request, timeout=timeout) as answer:
             if response_headers is not None:
                 response_headers.clear()
                 headers = getattr(answer, "headers", {})
@@ -276,6 +278,8 @@ def fetch_json(
                     response_headers["X-Total-Count"] = total
             data = json.loads(read_response(answer, url), object_pairs_hook=response_object)
     except (OSError, ValueError, RecursionError, http.client.HTTPException) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            exc.close()
         raise DriftError(f"{url}: {exc}") from exc
     if allow_list and isinstance(data, list):
         return data

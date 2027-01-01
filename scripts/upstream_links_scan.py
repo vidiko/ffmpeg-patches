@@ -10,11 +10,14 @@ if not __package__:
     import upstream_drift
     from upstream_links_forge import (
         MAX_CANDIDATES,
+        MAX_CLOSING_READS,
         MAX_FILE_PAGES,
-        MAX_PULL_PAGES,
+        PULL_PAGE_TRIES,
         Fetch,
         RequestBudget,
         _resolved_files,
+        max_closing_pages,
+        max_pull_pages,
         parse_forge_pull,
         pull_api_url,
         read_candidate_pulls,
@@ -24,11 +27,14 @@ else:
     from scripts import upstream_drift
     from scripts.upstream_links_forge import (
         MAX_CANDIDATES,
+        MAX_CLOSING_READS,
         MAX_FILE_PAGES,
-        MAX_PULL_PAGES,
+        PULL_PAGE_TRIES,
         Fetch,
         RequestBudget,
         _resolved_files,
+        max_closing_pages,
+        max_pull_pages,
         parse_forge_pull,
         pull_api_url,
         read_candidate_pulls,
@@ -37,8 +43,9 @@ else:
 
 
 def request_cap(own_pulls: int) -> int:
-    """Bound metadata, list pages and all accepted own and candidate file pages."""
-    return own_pulls + MAX_PULL_PAGES + (own_pulls + MAX_CANDIDATES) * MAX_FILE_PAGES
+    """Bound metadata, list pages with their retries and all own and candidate file pages."""
+    list_reads = PULL_PAGE_TRIES * (max_pull_pages() + MAX_CLOSING_READS * max_closing_pages())
+    return own_pulls + list_reads + (own_pulls + MAX_CANDIDATES) * MAX_FILE_PAGES
 
 
 def _candidate_eligible(own: dict, candidate: dict, recorded: set[int]) -> bool:

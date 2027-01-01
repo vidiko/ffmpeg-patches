@@ -24,9 +24,9 @@ except ModuleNotFoundError:
     from scripts import forge_settings, series
 
 PAGE_CACHE = {}
-REQUEST_TIMEOUT_S = 60
+REQUEST_TIMEOUT_S = forge_settings.PULL_LIST_TIMEOUT_S
 PULL_LIST_MAX = 200
-PULL_RETRY_PAUSE_S = 10
+PULL_RETRY_PAUSE_S = forge_settings.PULL_RETRY_PAUSE_S
 
 
 def api_url():

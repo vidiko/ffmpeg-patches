@@ -18,6 +18,9 @@ DEFAULT_HOST = "https://code.ffmpeg.org"
 DEFAULT_REPO = "FFmpeg/FFmpeg"
 DEFAULT_BOT_REVIEWER = "Forgejo_Fairy"
 DEFAULT_PULL_PAGE = "10"
+# Limits of one pull list page, shared by every reader of the list.
+PULL_LIST_TIMEOUT_S = 60
+PULL_RETRY_PAUSE_S = 10
 
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 LOGIN_PATTERN = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
@@ -64,7 +67,7 @@ def validate_login(raw: str) -> str:
 
 
 def pull_page() -> int:
-    """Return the validated number of own open pulls per list page."""
+    """Return the validated number of pulls per list page."""
     raw = os.environ.get("FFMPEG_FORGEJO_PULL_PAGE") or DEFAULT_PULL_PAGE
     if not PULL_PAGE_PATTERN.fullmatch(raw):
         raise ValueError(f"invalid FFMPEG_FORGEJO_PULL_PAGE (expected 1 to 50): {raw!r}")

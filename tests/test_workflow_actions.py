@@ -314,7 +314,8 @@ class WorkflowActionsTest(unittest.TestCase):
         """Size SCAN_BUDGET_SECONDS to cover the candidate cap at the measured CI pace."""
         manifest = json.loads((ROOT / "upstream-contributions.json").read_text(encoding="utf-8"))
         open_targets = sum(1 for row in manifest["contributions"] if row["state"] == "open")
-        pre_plan = open_targets + upstream_forge.MAX_PULL_PAGES
+        # The list pages and one closing read; lost pages are not part of the bound.
+        pre_plan = open_targets + upstream_forge.MAX_PULL_PAGES + 1
         listings = open_targets + upstream_forge.MAX_CANDIDATES
         need = pre_plan * CI_PRE_PLAN_SECONDS + listings * CI_FILE_LISTING_SECONDS
         usable = (

@@ -3945,11 +3945,13 @@ class PullListPageTest(unittest.TestCase):
                         upstream_forge.read_candidate_pulls("2026-11-01", fetch)
                 self.assertEqual(fetch.call_count, 101 if last == 9 else 100)
 
-    def moving_list(self, *moves: tuple[int, int]) -> tuple[list[int], int]:
-        """Scan 30 pulls while pull n is updated after request r; return numbers and requests."""
-        rows = [forge_pull(n) for n in range(130, 100, -1)]
-        for minute, row in enumerate(reversed(rows[:30])):
-            row["updated_at"] = f"2026-11-06T00:{minute:02}:00Z"
+    def moving_list(
+        self, *moves: tuple[int, int], total: int = 30
+    ) -> tuple[dict[int, object], int]:
+        """Scan pulls while pull n is updated after request r; return update times and requests."""
+        rows = [forge_pull(n) for n in range(100 + total, 100, -1)]
+        for age in range(total):
+            rows[-1 - age]["updated_at"] = f"2026-11-06T00:{age // 60:02}:{age % 60:02}Z"
         waiting, count = list(moves), 0
 
         def fetch(url: str) -> list:
@@ -3967,7 +3969,7 @@ class PullListPageTest(unittest.TestCase):
             return answer
 
         result = upstream_forge.read_candidate_pulls("2026-11-01", fetch)
-        return sorted(row["number"] for row in result), count
+        return {row["number"]: row["updated_at"] for row in result}, count
 
     def test_pull_updated_during_the_scan_is_read(self) -> None:
         """A pull that moves from an unread page to page 1 is found by the closing read."""
@@ -3978,9 +3980,23 @@ class PullListPageTest(unittest.TestCase):
             (((130, 1),), 5),
             (tuple((n, 1) for n in range(101, 111)), 7),
             (((105, 1), *((n, 5) for n in range(101, 105))), 5),
+            ((*((n, 1) for n in range(101, 111)), *((n, 5) for n in range(111, 121))), 10),
         ):
             with self.subTest(moves=moves):
-                self.assertEqual(self.moving_list(*moves), (everything, requests))
+                found, count = self.moving_list(*moves)
+                self.assertEqual((sorted(found), count), (everything, requests))
+
+    def test_last_reading_of_an_updated_pull_counts(self) -> None:
+        """A pull that is updated after its page was read keeps its new update time."""
+        found, _ = self.moving_list((129, 2))
+        self.assertEqual(found[129], "2026-11-06T01:58:00Z")
+
+    def test_closing_read_finds_49_updates_and_refuses_50(self) -> None:
+        """The 50 rows of a closing read hold 49 updates and the row that ends it."""
+        found, count = self.moving_list(*((n, 1) for n in range(101, 150)), total=70)
+        self.assertEqual((sorted(found), count), (list(range(101, 171)), 14))
+        with self.assertRaisesRegex(upstream_parse.DriftError, "closing read exceeds 5 pages"):
+            self.moving_list(*((n, 1) for n in range(101, 151)), total=70)
 
     def test_list_that_keeps_moving_stops_the_scan(self) -> None:
         """A list whose top changes by more than a page in every closing read is an error."""

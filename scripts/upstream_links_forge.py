@@ -77,8 +77,8 @@ PAGE_SIZE = 50
 MAX_PULL_ROWS = 1000
 # List pages at the default page size; max_pull_pages() follows the configured size.
 MAX_PULL_PAGES = MAX_PULL_ROWS // int(forge_settings.DEFAULT_PULL_PAGE)
-# Updates during the scan that one closing read of the list top may find.
-MAX_MOVED_ROWS = 50
+# Rows one closing read of the list top may use: the updates during the scan and the known row.
+MAX_CLOSING_ROWS = 50
 MAX_CLOSING_READS = 3
 MAX_FILE_PAGES = 30
 MAX_FILE_ROWS = PAGE_SIZE * MAX_FILE_PAGES
@@ -558,7 +558,7 @@ def max_pull_pages() -> int:
 
 def max_closing_pages() -> int:
     """Return the list pages that one closing read may use at the configured page size."""
-    return -(-MAX_MOVED_ROWS // pull_page_size())
+    return -(-MAX_CLOSING_ROWS // pull_page_size())
 
 
 def _read_pull_page(url: str, fetch: Fetch) -> dict | list | None:
@@ -619,15 +619,14 @@ def _read_pull_list(
                 fetch.candidates = len(candidates)
         if reached_older or _listing_complete(batch, read_count, url):
             return newest, page
-    raise DriftError(f"{repo_url}/pulls: exceeds {max_pages} pages")
+    read = "closing read " if known else ""
+    raise DriftError(f"{repo_url}/pulls: {read}exceeds {max_pages} pages")
 
 
 def _add_candidate(item: dict[str, object], candidates: dict[int, dict[str, object]]) -> None:
-    """Keep the first reading of a pull and refuse more pulls than MAX_PULL_ROWS."""
+    """Keep the last reading of a pull and refuse more pulls than MAX_PULL_ROWS."""
     num = int(item["number"])
-    if num in candidates:
-        return
-    if len(candidates) >= MAX_PULL_ROWS:
+    if num not in candidates and len(candidates) >= MAX_PULL_ROWS:
         raise DriftError(
             f"{upstream_drift.repo_api_url()}/pulls: candidate pulls exceed {MAX_PULL_ROWS}"
         )

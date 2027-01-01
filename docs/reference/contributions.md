@@ -148,9 +148,12 @@ The candidate list is sorted by update time, and an update moves a pull to page
 1. After a list of two or more pages the scan therefore reads page 1 again, so
 a pull that was updated before its page was read is not missed
 (`read_candidate_pulls`). This closing read ends at the page that holds the
-first row of the previous read or an older update. If it needs more than one
-page, it is repeated, at most three times; a list that still changes, or more
-than 50 updates at once at the default page size, stops the scan with exit 2.
+first row of the previous read or an older update, and the last reading of a
+pull counts. If it needs more than one page, it is repeated. A list that still
+changes after three closing reads, or 50 or more updates at once at the default
+page size, stops the scan with exit 2. Two rare cases stay open until the next
+run: a pull deleted during the scan moves the rows behind it up, and a pull
+updated in the same second as the first row may be listed behind it.
 File and candidate pagination stops on an empty page, a server `Link` header
 with relations but no next relation, or a reached `X-Total-Count`. Each Link
 entry's `rel` parameter is read independently of parameter order, case and
@@ -192,9 +195,10 @@ narrow a check's candidate window with `check --since YYYY-MM-DD`
 (`check_window` in `scripts/upstream_links.py`), or add check targets with
 `check --pull N` (`_check_targets` in `scripts/upstream_links.py`).
 Both commands derive their request cap as
-`N + 230 + (N + 1000) * 30` from the own-pull count, 100 list pages and 15
-closing pages with one retry each, 1000 candidate rows and 30 file pages per
-pull. The list pages follow the page size, so the list always holds 1000 rows. Before reading files, a progress
+`N + 230 + (N + 1000) * 30` at the default page size: the own-pull count, 100
+list pages and 15 closing pages with one retry each, 1000 candidate rows and 30
+file pages per pull. Both page counts follow the page size, so the list always
+holds 1000 rows. Before reading files, a progress
 line gives the candidate count, expected requests assuming one file page per
 pull and a file-page upper bound.
 The monotonic `SCAN_BUDGET_SECONDS` budget is 2160 seconds for network waits

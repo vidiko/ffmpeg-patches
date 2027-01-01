@@ -430,6 +430,6 @@ tree-sitter-c==0.24.2 \
     --hash=sha256:c098bedcd5ac86ff93fa734d51d1dd86aed40fd5ed7d634c7af11380a0469969 \
     --hash=sha256:e2b42e8e22202c251f8629306f9321233542e07a6e01611b5fe83489272143eb
     # via -r requirements-dev.in
-unittest-parallel==1.9.0 \
-    --hash=sha256:78ed034813a6a0aeb21f048d4b1334820076555e9762ef31f2c2106a47666581
+unittest-parallel==1.9.1 \
+    --hash=sha256:e315f612fafaf096686e6956ca2b495fe77fc479c059362ceb2cc6dda885f6ec
     # via -r requirements-dev.in

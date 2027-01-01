@@ -168,8 +168,13 @@ Pull requests on the FFmpeg forge that came out of this series and its consumers
 | [25893](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/25893) | `master` | open | avfilter/vf_hqdn3d: clamp the lowpass result to 16 bits | none |
 | [27253](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27253) | `master` | open | avcodec/libx264: keep mb_info rectangles inside the map | none |
 | [27268](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27268) | `master` | merged 2026-12-28 (`3aec909fd967`), in no release yet | avcodec/libx264: do not build an mb_info map that x264 will not free | none |
+| [27481](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27481) | `master` | open | avutil/vulkan: release a partly created execution pool | 0046 |
+| [27482](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27482) | `master` | open | avcodec/qsvdec: discard the right frames on MP4 edit lists | 0008 |
+| [27483](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27483) | `master` | open | fftools: support hwaccel options for loopback decoders | 0043 |
+| [27484](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27484) | `master` | open | avfilter/vf_tonemap_opencl: declare the output matrix and range | 0014 |
+| [27498](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27498) | `master` | open | avfilter/vf_tonemap: signal the peak of the tone-mapped output | none |
 
-State read from the FFmpeg forge on 2026-12-28.
+State read from the FFmpeg forge on 2026-12-31.
 <!-- upstream-contributions:end -->
 
 </details>

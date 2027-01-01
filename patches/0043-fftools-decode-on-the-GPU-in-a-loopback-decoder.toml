@@ -1,5 +1,5 @@
-status = "unsubmitted"
-upstream = ""
+status = "submitted"
+upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27483"
 consumers = ["vmafx"]
 origin = "the VMAFx fork, so an encoder's loopback decode output stays on the GPU instead of round-tripping through system memory"
 notes = """
@@ -10,8 +10,11 @@ always returned through system memory, so a pipeline that encodes and scores on 
 the GPU round-tripped every frame over the bus.
 
 Generic: carries no VMAFx identifiers and no downstream references; public cuda \
-and NVDEC names are upstream FFmpeg hwaccel vocabulary. Not sent upstream yet; \
-refreshed against the pinned base with every FFmpeg release."""
+and NVDEC names are upstream FFmpeg hwaccel vocabulary. Sent \
+upstream as FFmpeg pull request 27483 on 2026-12-30. The pull request does the \
+same in ffmpeg_dec.c and ffmpeg_demux.c on FFmpeg master; this patch keeps its \
+own helper file and is refreshed against the pinned base with every FFmpeg \
+release."""
 
 [[exceptions]]
 rule = "HISS-04"

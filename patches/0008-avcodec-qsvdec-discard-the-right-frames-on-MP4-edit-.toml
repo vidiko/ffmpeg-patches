@@ -1,5 +1,5 @@
-status = "unsubmitted"
-upstream = ""
+status = "submitted"
+upstream = "https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/27482"
 consumers = ["pelorus"]
 origin = "found while checking a QSV frame-count report on MP4 input; the report itself did not reproduce, edit-list MP4 files showed this defect"
 notes = """

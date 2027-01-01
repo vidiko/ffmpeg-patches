@@ -584,13 +584,14 @@ def _first(items: list[str | None]) -> str | None:
     return items[0]
 
 
-def _best_seconds(call: Callable[[], object], repeats: int = 3) -> float:
-    """Return the shortest wall time of repeated calls."""
-    best = float("inf")
+def _best_seconds(calls: tuple[Callable[[], object], ...], repeats: int = 3) -> list[float]:
+    """Return the shortest thread CPU time of each call; the calls take turns."""
+    best = [float("inf")] * len(calls)
     for _ in range(repeats):
-        start = time.perf_counter()
-        call()
-        best = min(best, time.perf_counter() - start)
+        for index, call in enumerate(calls):
+            start = time.thread_time()
+            call()
+            best[index] = min(best[index], time.thread_time() - start)
     return best
 
 
@@ -2225,8 +2226,12 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
         large = b"  x " + b"y" * 400_000
         for name, helper in helpers:
             with self.subTest(helper=name):
-                t_small = _best_seconds(lambda h=helper: [h(small) for _ in range(3000)])
-                t_large = _best_seconds(lambda h=helper: [h(large) for _ in range(3000)])
+                t_small, t_large = _best_seconds(
+                    (
+                        lambda h=helper: [h(small) for _ in range(3000)],
+                        lambda h=helper: [h(large) for _ in range(3000)],
+                    )
+                )
                 self.assertLess(t_large, 2.5 * max(t_small, 0.002))
         self.assertEqual(lex_mod._skip_spaces_tabs(b" \t x", 0), 3)
         self.assertEqual(lex_mod._skip_spaces(b" \t x", 0), 1)
@@ -2257,13 +2262,16 @@ class RawConfigureShapeTest(RawConfigureGuardBase):
         )
         for name, call, (small, large), unit, end in cases:
             head = b"" if unit == opener else b"cat 3<<<x "
-            seconds = {
-                n: _best_seconds(lambda c=call, r=head + unit * n + end: c(r), repeats=2)
-                for n in (small, large)
-            }
-            limit = 2.5 ** math.log2(large / small) * max(seconds[small], 0.01)
+            t_small, t_large = _best_seconds(
+                (
+                    lambda c=call, r=head + unit * small + end: c(r),
+                    lambda c=call, r=head + unit * large + end: c(r),
+                ),
+                repeats=2,
+            )
+            limit = 2.5 ** math.log2(large / small) * max(t_small, 0.01)
             with self.subTest(scan=name):
-                self.assertLess(seconds[large], limit)
+                self.assertLess(t_large, limit)
 
     def test_r12_shared_source_statement_is_charged_once(self) -> None:
         """Charge a source statement reached by an inline body and its twin once."""

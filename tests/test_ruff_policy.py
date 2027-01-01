@@ -89,3 +89,30 @@ class RuffPolicyTest(unittest.TestCase):
         result = run_ruff_fixture('value = ("left" "right")\nvalues = [value]\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("ISC004", result.stdout)
+
+    def test_fall_through_beside_value_fails(self) -> None:
+        """A function that returns a value or falls off its end must fail with RET503."""
+        result = run_ruff_fixture(
+            'def candidate(flag: bool) -> int | None:\n    """Fall through for a false flag."""\n'
+            "    if flag:\n        return 1\n"
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("RET503", result.stdout)
+
+    def test_bare_return_beside_value_fails(self) -> None:
+        """A bare return beside a returned value must fail with RET502."""
+        result = run_ruff_fixture(
+            'def candidate(flag: bool) -> int | None:\n    """Return nothing for a true flag."""\n'
+            "    if flag:\n        return\n    return 1\n"
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("RET502", result.stdout)
+
+    def test_explicit_return_on_every_path_passes(self) -> None:
+        """Explicit returns on every path must pass without RET502 or RET503."""
+        result = run_ruff_fixture(
+            'def candidate(flag: bool) -> int | None:\n    """Return explicitly on both paths."""\n'
+            "    if flag:\n        return 1\n    return None\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("RET50", result.stdout)

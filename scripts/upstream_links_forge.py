@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 
 if not __package__:
     import forge_settings
@@ -68,7 +68,8 @@ REQUEST_PAUSE_SECONDS = 0.5
 PULL_LIST_TIMEOUT = forge_settings.PULL_LIST_TIMEOUT_S
 PULL_RETRY_PAUSE_SECONDS = forge_settings.PULL_RETRY_PAUSE_S
 PULL_PAGE_TRIES = 2
-# The budget lets a complete scan at MAX_CANDIDATES finish at the measured CI pace with headroom.
+# The budget lets a complete scan at MAX_CANDIDATES finish at the measured CI pace with headroom,
+# at the default page size and without lost pages; a scan that runs out of time exits 2.
 # test_scan_budget_covers_candidate_cap_at_measured_ci_pace pins it.
 # upstream.yml gives the links job this budget plus 35 minutes.
 SCAN_BUDGET_SECONDS = 2160
@@ -76,6 +77,9 @@ PAGE_SIZE = 50
 MAX_PULL_ROWS = 1000
 # List pages at the default page size; max_pull_pages() follows the configured size.
 MAX_PULL_PAGES = MAX_PULL_ROWS // int(forge_settings.DEFAULT_PULL_PAGE)
+# Updates during the scan that one closing read of the list top may find.
+MAX_MOVED_ROWS = 50
+MAX_CLOSING_READS = 3
 MAX_FILE_PAGES = 30
 MAX_FILE_ROWS = PAGE_SIZE * MAX_FILE_PAGES
 MAX_CANDIDATES = MAX_PULL_ROWS
@@ -552,6 +556,11 @@ def max_pull_pages() -> int:
     return -(-MAX_PULL_ROWS // pull_page_size())
 
 
+def max_closing_pages() -> int:
+    """Return the list pages that one closing read may use at the configured page size."""
+    return -(-MAX_MOVED_ROWS // pull_page_size())
+
+
 def _read_pull_page(url: str, fetch: Fetch) -> dict | list | None:
     """Read one pull list page, trying once more after a network failure or HTTP error."""
     try:
@@ -576,14 +585,20 @@ def _read_pull_page(url: str, fetch: Fetch) -> dict | list | None:
     return fetch(url)
 
 
-def read_candidate_pulls(since: str, fetch: Fetch) -> list[dict[str, object]]:
-    """Read candidate metadata once, stopping at updates older than the run window."""
-    since_dt = parse_timestamp(since, "created_at")
-    repo_url = upstream_drift.repo_api_url()
-    candidates: list[dict[str, object]] = []
-    seen_numbers: set[int] = set()
+def _read_pull_list(
+    since: datetime,
+    known: tuple[object, object] | None,
+    fetch: Fetch,
+    candidates: dict[int, dict[str, object]],
+) -> tuple[tuple[object, object] | None, int]:
+    """Add the pulls updated since a time; return the first row's identity and the pages read.
+
+    A closing read names the known row, a number with its update time, and ends at its page.
+    """
+    repo_url, page_size = upstream_drift.repo_api_url(), pull_page_size()
+    max_pages = max_closing_pages() if known else max_pull_pages()
+    newest: tuple[object, object] | None = None
     read_count = 0
-    page_size, max_pages = pull_page_size(), max_pull_pages()
     for page in range(1, max_pages + 1):
         url = f"{repo_url}/pulls?state=all&sort=recentupdate&limit={page_size}&page={page}"
         batch = _read_pull_page(url, fetch)
@@ -593,21 +608,52 @@ def read_candidate_pulls(since: str, fetch: Fetch) -> list[dict[str, object]]:
         reached_older = False
         for raw in batch[:page_size]:
             item = parse_forge_pull(raw, partial_files=True, source=url)
-            if parse_timestamp(item["updated_at"], "updated_at") < since_dt:
+            identity = (item["number"], item["updated_at"])
+            newest = newest or identity
+            reached_older = reached_older or identity == known
+            if parse_timestamp(item["updated_at"], "updated_at") < since:
                 reached_older = True
                 continue
-            num = int(item["number"])
-            if num in seen_numbers:
-                continue
-            if len(candidates) >= MAX_PULL_ROWS:
-                raise DriftError(f"{repo_url}/pulls: candidate pulls exceed {MAX_PULL_ROWS}")
-            seen_numbers.add(num)
-            candidates.append(item)
+            _add_candidate(item, candidates)
             if isinstance(fetch, RequestBudget):
                 fetch.candidates = len(candidates)
         if reached_older or _listing_complete(batch, read_count, url):
-            return candidates
+            return newest, page
     raise DriftError(f"{repo_url}/pulls: exceeds {max_pages} pages")
+
+
+def _add_candidate(item: dict[str, object], candidates: dict[int, dict[str, object]]) -> None:
+    """Keep the first reading of a pull and refuse more pulls than MAX_PULL_ROWS."""
+    num = int(item["number"])
+    if num in candidates:
+        return
+    if len(candidates) >= MAX_PULL_ROWS:
+        raise DriftError(
+            f"{upstream_drift.repo_api_url()}/pulls: candidate pulls exceed {MAX_PULL_ROWS}"
+        )
+    candidates[num] = item
+
+
+def read_candidate_pulls(since: str, fetch: Fetch) -> list[dict[str, object]]:
+    """Read candidate metadata, stopping at updates older than the run window.
+
+    An update moves a pull to page 1, so a list of several pages can lose an unread pull.
+    Read the top of the list again until one page holds every later update.
+    """
+    candidates: dict[int, dict[str, object]] = {}
+    since_dt = parse_timestamp(since, "created_at")
+    newest, pages = _read_pull_list(since_dt, None, fetch, candidates)
+    for _ in range(MAX_CLOSING_READS):
+        if newest is None or pages == 1:
+            return list(candidates.values())
+        start = parse_timestamp(newest[1], "updated_at")
+        newest, pages = _read_pull_list(start, newest, fetch, candidates)
+    if pages == 1:
+        return list(candidates.values())
+    raise DriftError(
+        f"{upstream_drift.repo_api_url()}/pulls: still changing after {MAX_CLOSING_READS} "
+        "closing reads"
+    )
 
 
 def memoized_files(

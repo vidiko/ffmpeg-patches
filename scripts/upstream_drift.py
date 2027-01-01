@@ -34,6 +34,7 @@ import re
 import sys
 import threading
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
@@ -277,6 +278,8 @@ def fetch_json(
                     response_headers["X-Total-Count"] = total
             data = json.loads(read_response(answer, url), object_pairs_hook=response_object)
     except (OSError, ValueError, RecursionError, http.client.HTTPException) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            exc.close()
         raise DriftError(f"{url}: {exc}") from exc
     if allow_list and isinstance(data, list):
         return data

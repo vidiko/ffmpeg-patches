@@ -18,6 +18,7 @@ import tempfile
 import threading
 import unittest
 import unittest.mock
+import urllib.error
 import urllib.request
 import urllib.response
 from collections.abc import Iterator
@@ -1048,14 +1049,14 @@ class RequestCostTest(unittest.TestCase):
         before = self.path.read_bytes()
         with page_sizes(2):
             forge = FakeForge(answers)
-            with unittest.mock.patch.object(upstream_links, "request_cap", return_value=13):
+            with unittest.mock.patch.object(upstream_links, "request_cap", return_value=14):
                 rc, out, err = run_cli(self.root, forge, "fill")
             self.assertEqual((rc, out), (2, ""))
-            self.assertIn("count 14, cap 13", err)
+            self.assertIn("count 15, cap 14", err)
             self.assertEqual(self.path.read_bytes(), before)
             forge = FakeForge(answers)
             self.assertEqual(run_cli(self.root, forge, "fill")[0], 0)
-            self.assertEqual(len(forge.read), 14)
+            self.assertEqual(len(forge.read), 15)
             self.assertEqual(len(set(forge.read)), 14)
 
     def test_check_skips_files_for_already_recorded_candidates(self) -> None:
@@ -1447,23 +1448,23 @@ class MeasuredWindowTest(unittest.TestCase):
         self.path = write_manifest(self.root, [manifest_entry(10), manifest_entry(20)])
 
     def test_measured_window_fill_and_check_finish_under_derived_caps(self) -> None:
-        """Finish both 556-row scans with exactly 563 paced requests instead of budget errors."""
+        """Finish both 556-row scans with exactly 564 paced requests instead of budget errors."""
         for command in ("fill", "check"):
             with self.subTest(command=command):
                 write_manifest(self.root, [manifest_entry(10), manifest_entry(20)])
                 forge, pauses = measured_window_forge(), []
                 rc, out, err = run_cli(self.root, forge, command, sleep=pauses.append)
                 self.assertEqual((rc, err), (int(command == "check"), ""))
-                self.assertEqual(len(forge.read), 2 + 56 + 2 + 503)
-                self.assertEqual(len(forge.read), len(set(forge.read)))
-                self.assertEqual(pauses, [0.5] * 563)
+                self.assertEqual(len(forge.read), 2 + 56 + 1 + 2 + 503)
+                self.assertEqual(len(set(forge.read)), 563)
+                self.assertEqual(pauses, [0.5] * 564)
                 self.assertLessEqual(len(forge.read), upstream_scans.request_cap(2))
                 self.assertIn("1000", out)
                 self.assertTrue(
                     all(
                         f"/pulls/{n}/files?" not in url
                         for n in range(1503, 1556)
-                        for url in forge.read[:563]
+                        for url in forge.read[:564]
                     )
                 )
 
@@ -1489,12 +1490,12 @@ class MeasuredWindowTest(unittest.TestCase):
         self.assertEqual((rc, errors.getvalue()), (1, ""))
         expected = (
             "window 2026-11-05T00:00:00+00:00: candidates 556, file candidates 503; "
-            "expected requests 563 (one page per file listing), at most 15208; cap 30262; "
+            "expected requests 564 (one page per file listing), at most 15209; cap 30292; "
             "same-patch-id not checked live\n"
         )
         self.assertEqual(at_files[0], expected)
         self.assertEqual(output.getvalue().count("expected requests"), 1)
-        self.assertEqual(len(forge.read), 564)
+        self.assertEqual(len(forge.read), 565)
 
     def test_progress_line_is_flushed_before_the_first_files_request(self) -> None:
         """Flush the request plan so a piped or logged run shows it before the scan starts."""
@@ -1564,6 +1565,7 @@ class MeasuredWindowTest(unittest.TestCase):
         }
         with (
             unittest.mock.patch.object(upstream_scans, "max_pull_pages", return_value=1),
+            unittest.mock.patch.object(upstream_scans, "MAX_CLOSING_READS", 0),
             unittest.mock.patch.object(upstream_scans, "MAX_CANDIDATES", 1),
             unittest.mock.patch.object(upstream_scans, "MAX_FILE_PAGES", 1),
         ):
@@ -1597,7 +1599,7 @@ class MeasuredWindowTest(unittest.TestCase):
         self.assertEqual([row["number"] for row in data["contributions"][0]["related"]], [1000])
         repeated = measured_window_forge()
         self.assertEqual(run_cli(self.root, repeated, "check"), (0, "", ""))
-        self.assertEqual(len(repeated.read), 2 + 56 + 2 + 502)
+        self.assertEqual(len(repeated.read), 2 + 56 + 1 + 2 + 502)
         self.assertNotIn(f"{API}/pulls/1000/files?limit=50&page=1", repeated.read)
         before = self.path.read_bytes()
         page = f"{API}/pulls?state=all&sort=recentupdate&limit=10&page=1"
@@ -1639,13 +1641,13 @@ class FillAgeWindowTest(unittest.TestCase):
                     self.root, forge, "fill", *flags, sleep=pauses.append, keep_progress=True
                 )
             self.assertEqual((rc, err), (0, ""))
-            self.assertEqual(len(forge.read), 8)
+            self.assertEqual(len(forge.read), 9)
             self.assertEqual(len(set(forge.read)), 8)
-            self.assertEqual(pauses, [0.5] * 8)
+            self.assertEqual(pauses, [0.5] * 9)
             self.assertEqual(
                 out.splitlines()[0],
                 "window 2026-10-29T00:00:00+00:00: candidates 2, file candidates 2; "
-                "expected requests 8 (one page per file listing), at most 124; cap 31062; "
+                "expected requests 9 (one page per file listing), at most 125; cap 31212; "
                 "same-patch-id not checked live",
             )
             self.assertEqual(
@@ -1703,8 +1705,8 @@ class FillAgeWindowTest(unittest.TestCase):
         with page_sizes(2):
             rc, out, err = run_cli(self.root, forge, "fill", "--pull", "10", keep_progress=True)
         self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(len(forge.read), 6)
-        self.assertIn("expected requests 6 (one page per file listing), at most 93; cap 31031", out)
+        self.assertEqual(len(forge.read), 7)
+        self.assertIn("expected requests 7 (one page per file listing), at most 94; cap 31181", out)
         self.assertEqual(out.count("not read"), 1)
         self.assertNotIn(f"{API}/pulls/20", forge.read)
         rows = json.loads(self.path.read_text(encoding="utf-8"))["contributions"]
@@ -1728,7 +1730,7 @@ class FillAgeWindowTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             lines = upstream_fills.fill_manifest(self.root, forge, today=TODAY)
-        self.assertEqual(len(forge.read), 8)
+        self.assertEqual(len(forge.read), 9)
         self.assertEqual(sum("not read" in line for line in lines[:3]), 1)
         data = json.loads(self.path.read_text(encoding="utf-8"))
         self.assertEqual(data["checked"], "2026-11-12")
@@ -1743,7 +1745,7 @@ class FillAgeWindowTest(unittest.TestCase):
             rc, out, err = run_cli(self.root, forge, "fill")
         self.assertEqual((rc, err), (0, ""))
         self.assertNotIn("not read", out)
-        self.assertEqual(len(forge.read), 8)
+        self.assertEqual(len(forge.read), 9)
 
     def test_notice_and_undecided_do_not_truncate_fill_change_line(self) -> None:
         """The bounded output includes the new notice alongside undecided and changed rows."""
@@ -1773,9 +1775,9 @@ class FillAgeWindowTest(unittest.TestCase):
                 self.root, forge, "fill", "--max-age-days", "30", keep_progress=True
             )
         self.assertEqual((rc, err), (0, ""))
-        self.assertEqual(len(forge.read), 9)
+        self.assertEqual(len(forge.read), 10)
         self.assertIn(
-            "expected requests 9 (one page per file listing), at most 154; cap 31062", out
+            "expected requests 10 (one page per file listing), at most 155; cap 31212", out
         )
         self.assertIn("10: candidates updated before 2026-10-13T00:00:00+00:00 not read", out)
         rows = json.loads(self.path.read_text(encoding="utf-8"))["contributions"]
@@ -1846,7 +1848,7 @@ class FillAgeWindowTest(unittest.TestCase):
         self.assertEqual(
             out.splitlines()[0],
             "window 2026-06-24T00:00:00+00:00: candidates 1, file candidates 1; "
-            "expected requests 6 (one page per file listing), at most 93; cap 31062; "
+            "expected requests 6 (one page per file listing), at most 93; cap 31212; "
             "same-patch-id not checked live",
         )
         self.assertEqual(len(forge.read), 6)
@@ -3722,10 +3724,11 @@ class ServerPaginationTest(unittest.TestCase):
 
     def test_short_pull_pages_without_headers_continue_to_empty(self) -> None:
         """Later candidate metadata remains visible after the server caps page size."""
-        fetch = unittest.mock.Mock(side_effect=[[forge_pull(101)], [forge_pull(102)], []])
+        first = [forge_pull(101)]
+        fetch = unittest.mock.Mock(side_effect=[first, [forge_pull(102)], [], first])
         rows = upstream_forge.read_candidate_pulls("2026-11-01", fetch)
         self.assertEqual([row["number"] for row in rows], [101, 102])
-        self.assertEqual(fetch.call_count, 3)
+        self.assertEqual(fetch.call_count, 4)
 
     def test_headers_prove_completion_or_require_a_next_page(self) -> None:
         """Both listing readers respect next links and total row counts."""
@@ -3742,6 +3745,7 @@ class ServerPaginationTest(unittest.TestCase):
                 pages = [
                     HeaderPage(batches[0], headers),
                     HeaderPage(batches[1], {"X-Total-Count": "2"}),
+                    *([batches[0]] if candidates else []),
                 ]
                 fetch = unittest.mock.Mock(side_effect=pages)
                 if candidates:
@@ -3749,7 +3753,7 @@ class ServerPaginationTest(unittest.TestCase):
                 else:
                     rows = upstream_forge.read_pull_files(f"{API}/pulls/10", fetch)
                 self.assertEqual(len(rows), 2)
-                self.assertEqual(fetch.call_count, 2)
+                self.assertEqual(fetch.call_count, 2 + candidates)
 
     def test_next_link_relation_case_cannot_turn_into_completion(self) -> None:
         """A mixed-case next relation must continue both listings rather than hide rows."""
@@ -3765,6 +3769,7 @@ class ServerPaginationTest(unittest.TestCase):
                     side_effect=[
                         HeaderPage(batches[0], headers),
                         HeaderPage(batches[1], {"X-Total-Count": "2"}),
+                        *([batches[0]] if candidates else []),
                     ]
                 )
                 if candidates:
@@ -3772,7 +3777,7 @@ class ServerPaginationTest(unittest.TestCase):
                 else:
                     rows = upstream_forge.read_pull_files(f"{API}/pulls/10", fetch)
                 self.assertEqual(len(rows), 2)
-                self.assertEqual(fetch.call_count, 2)
+                self.assertEqual(fetch.call_count, 2 + candidates)
 
     def test_fetch_forge_preserves_listing_headers_without_changing_json_callers(self) -> None:
         """The shared fetcher exposes headers only through its optional output mapping."""
@@ -3930,14 +3935,82 @@ class PullListPageTest(unittest.TestCase):
                 pages = [rows[start : start + 10] for start in range(0, 990, 10)]
                 tail = rows[990:]
                 headers = {"X-Total-Count": "999"} if last == 9 else {}
-                fetch = unittest.mock.Mock(side_effect=[*pages, HeaderPage(tail, headers)])
+                answers = [*pages, HeaderPage(tail, headers), pages[0]]
+                fetch = unittest.mock.Mock(side_effect=answers)
                 if last == 9:
                     rows = upstream_forge.read_candidate_pulls("2026-11-01", fetch)
                     self.assertEqual(len(rows), expected)
                 else:
                     with self.assertRaisesRegex(upstream_parse.DriftError, expected):
                         upstream_forge.read_candidate_pulls("2026-11-01", fetch)
-                self.assertEqual(fetch.call_count, 100)
+                self.assertEqual(fetch.call_count, 101 if last == 9 else 100)
+
+    def moving_list(self, *moves: tuple[int, int]) -> tuple[list[int], int]:
+        """Scan 30 pulls while pull n is updated after request r; return numbers and requests."""
+        rows = [forge_pull(n) for n in range(130, 100, -1)]
+        for minute, row in enumerate(reversed(rows[:30])):
+            row["updated_at"] = f"2026-11-06T00:{minute:02}:00Z"
+        waiting, count = list(moves), 0
+
+        def fetch(url: str) -> list:
+            """Serve one page of the list in its present order, then apply the next update."""
+            nonlocal count
+            count += 1
+            page = int(url.rpartition("=")[2])
+            answer = [dict(row) for row in rows[(page - 1) * 10 : page * 10]]
+            while waiting and waiting[0][1] == count:
+                moved = next(row for row in rows if row["number"] == waiting[0][0])
+                moved["updated_at"] = f"2026-11-06T01:{59 - len(waiting):02}:00Z"
+                rows.remove(moved)
+                rows.insert(0, moved)
+                waiting.pop(0)
+            return answer
+
+        result = upstream_forge.read_candidate_pulls("2026-11-01", fetch)
+        return sorted(row["number"] for row in result), count
+
+    def test_pull_updated_during_the_scan_is_read(self) -> None:
+        """A pull that moves from an unread page to page 1 is found by the closing read."""
+        everything = list(range(101, 131))
+        for moves, requests in (
+            ((), 5),
+            (((105, 1),), 5),
+            (((130, 1),), 5),
+            (tuple((n, 1) for n in range(101, 111)), 7),
+            (((105, 1), *((n, 5) for n in range(101, 105))), 5),
+        ):
+            with self.subTest(moves=moves):
+                self.assertEqual(self.moving_list(*moves), (everything, requests))
+
+    def test_list_that_keeps_moving_stops_the_scan(self) -> None:
+        """A list whose top changes by more than a page in every closing read is an error."""
+        turns = iter(range(1, 50))
+
+        def fetch(url: str) -> list:
+            """Serve a first page that is new each time and older rows behind it."""
+            if url.endswith("page=1"):
+                turn = next(turns)
+                rows = [forge_pull(1000 * turn + n) for n in range(10)]
+                for row in rows[:10]:
+                    row["updated_at"] = f"2026-11-06T00:{turn:02}:00Z"
+                return rows
+            return [forge_pull(7) | {"updated_at": "2026-10-01T00:00:00Z"}]
+
+        with self.assertRaisesRegex(upstream_parse.DriftError, "still changing after 3 closing"):
+            upstream_forge.read_candidate_pulls("2026-11-01", fetch)
+
+    def test_error_answer_is_closed_before_the_second_try(self) -> None:
+        """An HTTP error keeps no response body open while the page is read once more."""
+        body = io.BytesIO(b"busy")
+        failed = urllib.error.HTTPError(self.url, 503, "busy", email.message.Message(), body)
+        whole = io.BytesIO(json.dumps([forge_pull(101)]).encode())
+        whole.headers = {"X-Total-Count": "1"}
+        opener = unittest.mock.Mock(side_effect=[failed, whole])
+        with unittest.mock.patch.object(upstream_forge.upstream_drift, "open_url", opener):
+            fetch, _, result, _ = self.read_with(upstream_forge.fetch_forge)
+        self.assertEqual([row["number"] for row in result], [101])
+        self.assertEqual(fetch.call_count, 2)
+        self.assertTrue(body.closed)
 
     def test_only_the_list_gets_the_longer_limit(self) -> None:
         """The pull list may take 60 seconds; pulls and file listings keep 30."""
@@ -4016,7 +4089,8 @@ class PaginationLimitTest(unittest.TestCase):
         for candidates in (False, True):
             with self.subTest(candidates=candidates):
                 batch = [forge_pull(101)] if candidates else [{"filename": "a.c"}]
-                fetch = unittest.mock.Mock(side_effect=[HeaderPage(batch, {"Link": link}), []])
+                answers = [HeaderPage(batch, {"Link": link}), [], batch]
+                fetch = unittest.mock.Mock(side_effect=answers)
                 cap = 2 if continues else 1
                 with (
                     page_sizes(1),
@@ -4030,7 +4104,7 @@ class PaginationLimitTest(unittest.TestCase):
                         rows = upstream_forge.read_pull_files(f"{API}/pulls/10", fetch)
                         self.assertEqual(rows, ["a.c"])
                         self.assertTrue(rows.complete)
-                self.assertEqual(fetch.call_count, cap)
+                self.assertEqual(fetch.call_count, cap + (continues and candidates))
 
     def test_terminal_relation_parameters_ignore_order_case_and_quotes(self) -> None:
         """A relation after other parameters proves completion on the last allowed page."""

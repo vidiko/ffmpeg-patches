@@ -144,6 +144,13 @@ not recorded as a relation, and `check` exits 1 for the undecided comparison
 (0 with `--warn-file`).
 A proven shared file in a partial prefix remains a relation, with an explicit
 incomplete-files diagnostic. Same-files matching remains a broad signal.
+The candidate list is sorted by update time, and an update moves a pull to page
+1. After a list of two or more pages the scan therefore reads page 1 again, so
+a pull that was updated before its page was read is not missed
+(`read_candidate_pulls`). This closing read ends at the page that holds the
+first row of the previous read or an older update. If it needs more than one
+page, it is repeated, at most three times; a list that still changes, or more
+than 50 updates at once at the default page size, stops the scan with exit 2.
 File and candidate pagination stops on an empty page, a server `Link` header
 with relations but no next relation, or a reached `X-Total-Count`. Each Link
 entry's `rel` parameter is read independently of parameter order, case and
@@ -167,14 +174,16 @@ names the page and exits 2.
 File listings keep pages of 50. A first fill costs `N + P + F`
 requests for `N` own pulls, `P` list pages and `F` total fetched file pages
 across distinct own and eligible candidate pulls (with one file page per
-pull, the measured two-pull window of 556 candidates needs 56 list pages, at
-most 563 requests and 281.5 seconds of pauses plus network time, before author and memo savings).
+pull, the measured two-pull window of 556 candidates needs 56 list pages and
+one closing read, at most 564 requests and 282 seconds of pauses plus network
+time, before author and memo savings). Each list page that is read a second
+time adds one request and 10.5 seconds of pauses to these numbers.
 `RequestBudget.__call__` in `scripts/upstream_links_forge.py` admits a request
 only while more than `REQUEST_TIMEOUT` plus the 0.5-second pause (30.5 seconds)
-of the scan budget remains; a list page needs 60.5 seconds. Before request 563
-the scan has paused 562 times (281 seconds), so 1848.5 seconds remain (2160
-minus the 30.5-second reserve minus 281) for the network and local work of the
-562 earlier requests, about 3.3 seconds each. At 25 ms per request, all 563
+of the scan budget remains; a list page needs 60.5 seconds. Before request 564
+the scan has paused 563 times (281.5 seconds), so 1848 seconds remain (2160
+minus the 30.5-second reserve minus 281.5) for the network and local work of the
+563 earlier requests, about 3.3 seconds each. At 25 ms per request, all 564
 requests are admitted, and the
 window still exits 2 when the earlier requests average more than about 3.3
 seconds; narrow a fill with
@@ -183,9 +192,9 @@ narrow a check's candidate window with `check --since YYYY-MM-DD`
 (`check_window` in `scripts/upstream_links.py`), or add check targets with
 `check --pull N` (`_check_targets` in `scripts/upstream_links.py`).
 Both commands derive their request cap as
-`N + 200 + (N + 1000) * 30` from the own-pull count, 100 list pages with one
-retry each, 1000 candidate rows and 30 file pages per pull. The list pages
-follow the page size, so the list always holds 1000 rows. Before reading files, a progress
+`N + 230 + (N + 1000) * 30` from the own-pull count, 100 list pages and 15
+closing pages with one retry each, 1000 candidate rows and 30 file pages per
+pull. The list pages follow the page size, so the list always holds 1000 rows. Before reading files, a progress
 line gives the candidate count, expected requests assuming one file page per
 pull and a file-page upper bound.
 The monotonic `SCAN_BUDGET_SECONDS` budget is 2160 seconds for network waits
@@ -194,15 +203,19 @@ before publishing.
 
 That 2160-second budget (2129.5 usable seconds after the 30.5-second reserve)
 is sized from the 1000-candidate cap: for `N` open targets in
-`upstream-contributions.json`, a cap-sized scan makes at most `N + 100`
-pre-plan requests (retries not counted) and `N + 1000` single-page file listings. At the pace
+`upstream-contributions.json`, a cap-sized scan makes `N + 101`
+pre-plan requests at the default page size when no page is lost and the list
+needs one closing request, and at most `N + 1000` single-page file listings. At the pace
 measured in one scheduled `upstream.yml` run on 2026-11-24 (about 3.6 seconds
 per pre-plan request and 1.08 seconds per file listing, 0.5-second pacing
 included; its list pages held 50 rows), the 23 open targets of that run need
-1547.64 seconds, or 1857.17 seconds with a 1.2 headroom factor.
+1551.24 seconds, or 1861.49 seconds with a 1.2 headroom factor.
 `test_scan_budget_covers_candidate_cap_at_measured_ci_pace` in
-`tests/test_workflow_actions.py` pins this bound and turns red at 72 open
-targets.
+`tests/test_workflow_actions.py` pins this bound and turns red at 71 open
+targets. Lost pages, further closing reads and a smaller
+`FFMPEG_FORGEJO_PULL_PAGE` use the headroom; page size 1 needs up to 1000 list
+requests. A scan that runs out of time prints `incomplete scan` and exits 2; it
+never returns a shorter list.
 
 Admission reserves pacing and a full network-operation
 timeout, and elapsed time is checked again after pacing and each fetch.
@@ -217,8 +230,8 @@ not a hard whole-run time limit. On detected expiry no further fetch is
 admitted; the process can exit while the outstanding read finishes. Overlaps run
 in a separate workflow job, independent of drift, with a timeout of that
 budget plus 35 minutes (71 minutes); a workflow test pins this relationship.
-The maximum 4096 own pulls admit 157176 requests:
-78588 seconds of pacing, or 4799868 seconds including one blocking operation
+The maximum 4096 own pulls admit 157206 requests:
+78603 seconds of pacing, or 4801683 seconds including one blocking operation
 of 30 seconds per request (60 per list page), so the request cap alone cannot bound job time.
 A request above the cap exits 2 with its
 count, cap, window start, candidate count and narrowing option. A failure

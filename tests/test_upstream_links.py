@@ -3885,12 +3885,12 @@ class PullListPageTest(unittest.TestCase):
             with self.subTest(left=left):
                 clock = unittest.mock.Mock(return_value=0.0)
                 page = HeaderPage([forge_pull(101)], {"X-Total-Count": "1"})
-                answers = [self.lost, page]
+                answers = iter((self.lost, page))
 
                 def answer(_: str, clock=clock, left=left, answers=answers) -> object:
                     """Leave the given seconds of the budget once the first request is out."""
                     clock.return_value = upstream_forge.SCAN_BUDGET_SECONDS - left
-                    result = answers.pop(0)
+                    result = next(answers)
                     if isinstance(result, Exception):
                         raise result
                     return result

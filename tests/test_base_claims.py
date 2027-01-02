@@ -2676,11 +2676,34 @@ class BaseClaimsTest(unittest.TestCase):
             ("https://[2001:db8::1]:8443", "//[2001:db8::1]:8443", "https://[2001:db8::1]"),
             ("https://h.org", "https://h.org:", "https://[2001:db8::1]"),
             ("https://[:::]", "//[:::]:443", "https://[::]"),
+            ("https://h.org", "https://h.org:0443", "https://h.org:4430"),
+            ("https://h.org:08443", "//h.org:8443", "https://h.org:0443"),
+            ("https://[2001:db8::1]", "//[2001:db8::1]:00443", "https://[2001:db8::1]:000"),
+            ("http://h.org:0080", "http://h.org", "http://h.org:0"),
+            ("https://h.org:0", "https://h.org:000", "https://h.org"),
         ):
             own_url = f"{own}/o/r/pulls/1"
             self.assert_link_case(claim.format(same), None, own_url)
             self.assert_link_case(claim.format(other), "in another repository", own_url)
         self.assert_link_case(claim.format("https://[::x]"), "write its link as", None)
+
+    def test_dependency_link_is_read_as_it_is_written(self) -> None:
+        """An escape in a link target is refused, for a browser may open another address."""
+        for host in (
+            "https://%5B2001:db8::1%5D",
+            "https://[2001:db8::1%5D",
+            "//%5b2001:db8::1]",
+            "https://%5B2001:db8::1%5D:443",
+            "https://h%2Eorg",
+        ):
+            for own in ("https://[2001:db8::1]/o/r/pulls/1", "https://h.org/o/r/pulls/1", None):
+                target = f"{host}/o/r/pulls/12"
+                for text in (
+                    f"Depends on [#12]({target}) (head aaaaaaa)",
+                    f"Depends on [#12](<{target}>) (head aaaaaaa)",
+                    f"Depends on [#12][d] (head aaaaaaa)\n\n[d]: {target}",
+                ):
+                    self.assert_link_case(text, "write its link as", own)
 
     def test_dependency_link_to_the_named_pull_is_read(self) -> None:
         """Links to the named pull, to no pull, or outside the claim stay accepted."""

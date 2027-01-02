@@ -90,9 +90,8 @@ PULL_TARGET = re.compile(
     r"(?:\?[\w=&.-]*+)?(?:#[\w.-]*+)?",
     re.ASCII | re.IGNORECASE,
 )
-# The parser escapes the brackets of an IPv6 host.
-ESCAPED_HOST = re.compile(r"(//)%5B([0-9a-f:.]++)%5D", re.IGNORECASE)
-DEFAULT_PORTS = {"http:": ":80", "https:": ":443"}
+PORT = re.compile(r":([0-9]*+)$", re.ASCII)
+DEFAULT_PORTS = {"http:": "80", "https:": "443"}
 # The sign of a quote at a line start, also behind the markers of list items.
 QUOTE_SIGN = re.compile(r"\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*>")
 LINE_BREAK = re.compile(r"\r\n?|\n")
@@ -928,7 +927,7 @@ class _Shown:
                 readings = _raw_readings(token.content, is_open=self.raw)
                 self.raw = any(reading.is_open for reading in readings)
             if token.type == "link_open" and not piece.in_image:
-                self.linked = ESCAPED_HOST.sub(r"\1[\2]", str(token.attrGet("href") or ""), count=1)
+                self.linked = str(token.attrGet("href") or "")
             elif token.type == "link_close" and not piece.in_image:
                 self.linked = None
             text = piece.text(quoted)
@@ -975,7 +974,15 @@ def _markdown_parser() -> MarkdownIt:
         from markdown_it import MarkdownIt, rules_inline  # noqa: PLC0415 - the import can fail.
     except ModuleNotFoundError as error:
         raise ValueError("markdown-it-py is missing: install requirements-dev.txt") from error
-    parser = MarkdownIt("commonmark", {"maxNesting": MAX_NESTING}).enable("table")
+
+    class Parser(MarkdownIt):
+        """Keeps each link target as it is written."""
+
+        def normalizeLink(self, url: str) -> str:  # noqa: N802 - the name is the parser's.
+            """Return url; an escape added here would hide whether the text has it."""
+            return url
+
+    parser = Parser("commonmark", {"maxNesting": MAX_NESTING}).enable("table")
     # These drop the line breaks inside them from the text.
     parser.inline.ruler.at("backticks", _count_breaks(rules_inline.backtick))
     parser.inline.ruler.at("link", _count_breaks(rules_inline.link))
@@ -1112,13 +1119,15 @@ def _plain_address(prefix: str, scheme: str) -> str:
     given, _, place = prefix.casefold().partition("//")
     authority, _, path = place.partition("/")
     scheme = given or scheme
-    host = authority.removesuffix(DEFAULT_PORTS[scheme]).removesuffix(":")
+    host, *digits = PORT.split(authority)[:2]
+    # Port 0443 is 443, and port 000 is 0.
+    port = "".join(digits).lstrip("0") or "".join(digits)[:1]
+    port = "" if port in {"", DEFAULT_PORTS[scheme]} else f":{port}"
     if host.startswith("["):
-        literal, _, port = host[1:].partition("]")
         # A literal that is no address stays as written and equals only the same text.
         with contextlib.suppress(ValueError):
-            host = f"[{ipaddress.IPv6Address(literal).compressed}]{port}"
-    return f"{scheme}//{host}/{path}"
+            host = f"[{ipaddress.IPv6Address(host[1:-1]).compressed}]"
+    return f"{scheme}//{host}{port}/{path}"
 
 
 def _pull_repository(payload: dict[str, object]) -> str | None:

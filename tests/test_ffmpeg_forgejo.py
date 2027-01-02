@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import subprocess  # nosec B404 - fixed git and helper argv in temporary test repositories.
+import sys
 import tempfile
 import threading
 import unittest
@@ -195,6 +196,7 @@ class Stub:
     pull_status: answer GET /pulls/1 with this HTTP status instead of a pull.
     paginate_large_comments: paginate comment rows normally even when there are more than 1000.
     on_pull: optional callback run on GET /pulls/1 before building the reply.
+    on_dependency: optional callback run with the number before a dependency pull reply.
     pull_author: login of the pull author (default: the token login).
     pull_state: state of the pull ("open" by default); a PATCH with state closed
         sets it unless ignore_close.
@@ -225,6 +227,7 @@ class Stub:
         self.dependency_pulls: dict[int, tuple[int, dict]] = {}
         self.pull_body = ""
         self.on_pull = None
+        self.on_dependency = None
         self.fail_status = bool(kwargs.get("fail_status", False))
         self.pull_status = pull_status
         self.reviewers = reviewers or [[]]
@@ -427,6 +430,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return True
         number = url.path.rsplit("/pulls/", 1)[-1]
         if number.isdecimal() and int(number) in stub.dependency_pulls:
+            if stub.on_dependency is not None:
+                stub.on_dependency(int(number))
             self.reply(*stub.dependency_pulls[int(number)])
             return True
         return False
@@ -1537,6 +1542,65 @@ class EditBodyTest(ForgejoTest):
         self.assertEqual(self.patches(stub), [body])
         self.assertIn(("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/12", ""), stub.requests)
 
+    def checkout_with_python(self, script: str) -> Path:
+        """Make a checkout whose .venv interpreter is a shell script, and use its helper."""
+        checkout = self.tmp / "checkout"
+        (checkout / "scripts").mkdir(parents=True)
+        (checkout / ".venv/bin").mkdir(parents=True)
+        for name in ("ffmpeg-forgejo", "base_claims.py", "forge_text.py"):
+            shutil.copyfile(HELPER.parent / name, checkout / "scripts" / name)
+        python = checkout / ".venv/bin/python3"
+        python.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+        python.chmod(0o755)
+        (self.tmp / "body.md").write_text("Depends on #12 (head aaaaaaa).\n", encoding="utf-8")
+        self.helper = checkout / "scripts/ffmpeg-forgejo"
+        return checkout
+
+    def test_edit_body_reads_claims_with_the_interpreter_of_its_checkout(self) -> None:
+        """The claim reader runs under the checkout's .venv, where its Markdown parser is."""
+        checkout = self.checkout_with_python("echo checkout python >&2; exit 2")
+        for is_repository in (False, True):
+            if is_repository:
+                git(checkout, "init", "-q")
+            stub = Stub([A], {A: [[label("success")]]})
+            with self.subTest(is_repository=is_repository):
+                proc = self.run_command(
+                    stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+                )
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn("checkout python", proc.stderr)
+                self.assertIn("dependency listing exited 2", proc.stderr)
+                self.assertEqual(self.patches(stub), [])
+
+    def test_edit_body_does_not_run_an_interpreter_that_git_tracks(self) -> None:
+        """A .venv that a change brings along cannot approve the claims of that change."""
+        mark = self.tmp / "tracked-python-ran"
+        checkout = self.checkout_with_python(f"touch {shlex.quote(str(mark))}; exit 0")
+        git(checkout, "init", "-q")
+        git(checkout, "add", "-f", ".venv")
+        stub = Stub([A], {A: [[label("success")]]})
+        stub.dependency_pulls[12] = (200, {"head": {"sha": "b" * 40}})
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(mark.exists())
+        self.assertEqual(self.patches(stub), [])
+
+    def test_edit_body_does_not_run_an_interpreter_git_cannot_judge(self) -> None:
+        """A checkout whose repository Git cannot read uses python3, not its .venv."""
+        mark = self.tmp / "unjudged-python-ran"
+        checkout = self.checkout_with_python(f"touch {shlex.quote(str(mark))}; exit 0")
+        (checkout / ".git").write_text("gitdir: /nonexistent\n", encoding="utf-8")
+        stub = Stub([A], {A: [[label("success")]]})
+        stub.dependency_pulls[12] = (200, {"head": {"sha": "b" * 40}})
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(mark.exists())
+        self.assertEqual(self.patches(stub), [])
+
     def test_edit_body_ambiguous_dependency_list_names_the_listing(self) -> None:
         """A dependency list the reader refuses stops the write at the listing step."""
         body = "Depends on #11 and #12 (head aaaaaaa).\n"
@@ -2597,6 +2661,60 @@ class TestClaimHeadTest(ForgejoTest):
                 self.assertEqual(proc.returncode, 76, proc.stderr)
                 self.assertIn(message, proc.stderr)
                 self.assertIn(("GET", "/api/v1/repos/FFmpeg/FFmpeg/pulls/12", ""), stub.requests)
+                self.assertEqual(self.posts(stub), [])
+
+    def dependency_move_stub(self) -> Stub:
+        """Return a stub where pull 12 gets a new head while pull 13 is being read."""
+
+        stub = Stub([LIVE], {LIVE: [[label("success")]]})
+        stub.dependency_pulls[12] = (200, {"head": {"sha": A}})
+        stub.dependency_pulls[13] = (200, {"head": {"sha": B}})
+
+        def move(number: int) -> None:
+            """Move the head of pull 12 once pull 13 is read."""
+            if number == 13:
+                stub.dependency_pulls[12] = (200, {"head": {"sha": "d" * 40}})
+
+        stub.on_dependency = move
+        return stub
+
+    def test_comment_dependency_moving_during_another_read_exits_80(self) -> None:
+        """A dependency that moves while a later one is read refuses the comment."""
+
+        stub = self.dependency_move_stub()
+        stub.pull_body = "Depends on #12 (head aaaaaaa) and #13 (head bbbbbbb).\n"
+        proc = self.comment(stub, "--tested-head", LIVE, "--evidence", self.evidence(LIVE))
+        self.assertEqual(proc.returncode, 80, proc.stderr)
+        self.assertIn(f"#12 moved from {A} to {'d' * 40}", proc.stderr)
+        self.assertEqual(self.posts(stub), [])
+
+    def test_edit_body_dependency_moving_during_another_read_exits_80(self) -> None:
+        """A dependency that moves while a later one is read refuses the body PATCH."""
+
+        body = "Depends on #12 (head aaaaaaa) and #13 (head bbbbbbb).\n"
+        (self.tmp / "body.md").write_text(body, encoding="utf-8")
+        stub = self.dependency_move_stub()
+        proc = self.run_command(
+            stub, "edit-body", "--no-test-claims", "1", str(self.tmp / "body.md")
+        )
+        self.assertEqual(proc.returncode, 80, proc.stderr)
+        self.assertIn(f"#12 moved from {A} to {'d' * 40}", proc.stderr)
+        self.assertEqual(self.patches(stub), [])
+
+    def test_comment_live_body_change_during_dependency_read_exits_76(self) -> None:
+        """A live PR body replaced after the base check read it refuses the comment."""
+
+        for changed in ("Depends on #12 (head bbbbbbb).\n", "Other text.\n"):
+            with self.subTest(changed=changed):
+                stub = Stub([LIVE])
+                stub.pull_body = "Depends on #12 (head aaaaaaa).\n"
+                stub.dependency_pulls[12] = (200, {"head": {"sha": A}})
+                stub.on_dependency = lambda _, stub=stub, changed=changed: setattr(
+                    stub, "pull_body", changed
+                )
+                proc = self.comment(stub, "--tested-head", LIVE, "--evidence", self.evidence(LIVE))
+                self.assertEqual(proc.returncode, 76, proc.stderr)
+                self.assertIn("live PR body changed", proc.stderr)
                 self.assertEqual(self.posts(stub), [])
 
     def test_comment_live_body_with_many_headless_members_is_posted(self) -> None:
@@ -5458,6 +5576,10 @@ def mutant_case(
         shutil.copyfile(HELPER.parent / "base_claims.py", scripts / "base_claims.py")
         shutil.copyfile(HELPER.parent / "forge_text.py", scripts / "forge_text.py")
         copy_sweep_validator(scripts)
+        python = checkout / ".venv/bin/python3"
+        python.parent.mkdir(parents=True)
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n', encoding="utf-8")
+        python.chmod(0o755)
         mutant = scripts / "ffmpeg-forgejo"
         mutant.write_text(source.replace(old, new), encoding="utf-8")
         yield type(name, (base,), {"helper": mutant})

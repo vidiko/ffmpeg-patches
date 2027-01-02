@@ -16,3 +16,5 @@ tree-sitter-c==0.24.2
 tree-sitter-bash==0.25.1
 # unittest-parallel: class tasks and singleton forgejo methods share the Makefile test worker pool (series.yml check job).
 unittest-parallel==1.9.1
+# markdown-it-py: scripts/base_claims.py reads dependency claims from the rendered text.
+markdown-it-py==4.2.0

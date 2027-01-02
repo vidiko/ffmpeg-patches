@@ -38,10 +38,11 @@ INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", re.DOTALL)
 def _load_base_claims() -> ModuleType:
     """Load the sibling fence parser even when isolated Python omits the script directory."""
     path = Path(__file__).resolve().with_name("base_claims.py")
-    spec = importlib.util.spec_from_file_location("base_claims", path)
+    spec = importlib.util.spec_from_file_location("_ffmpeg_base_claims", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load fence parser: {path}")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses look their module up here
     spec.loader.exec_module(module)
     return module
 
